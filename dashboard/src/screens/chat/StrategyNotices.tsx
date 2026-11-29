@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Button, Pill } from "@/design";
 import { useI18n } from "@/i18n";
-import { strategyCodeApi, type CodeRow } from "@/api/strategyCode";
+import { reasonOf, strategyCodeApi, type CodeRow } from "@/api/strategyCode";
 
 const POLL_MS = 15_000;
 
@@ -17,7 +17,7 @@ export function StrategyNotices() {
   const [asking, setAsking] = useState<number | null>(null);
   const [rejecting, setRejecting] = useState<number | null>(null);
   const [note, setNote] = useState("");
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
 
   const refresh = useCallback(() => {
     strategyCodeApi.generated().then((list) => setRows(Array.isArray(list?.rows) ? list.rows : [])).catch(() => undefined);
@@ -29,7 +29,7 @@ export function StrategyNotices() {
   }, [refresh]);
 
   const answer = (row: CodeRow, how: Answer) => {
-    setFailed(false);
+    setFailed(null);
     const call = how === "approved" ? strategyCodeApi.approve(row.rule_version_id) : strategyCodeApi.reject(row.rule_version_id, note.trim());
     call
       .then(() => {
@@ -40,12 +40,12 @@ export function StrategyNotices() {
         setNote("");
         refresh();
       })
-      .catch(() => setFailed(true));
+      .catch((e) => setFailed(reasonOf(e, t("strategy.notice.error"))));
   };
 
   const toggleCode = (row: CodeRow) => {
     if (open?.id === row.rule_version_id) return setOpen(null);
-    strategyCodeApi.read(row.rule_version_id).then((detail) => setOpen({ id: row.rule_version_id, code: detail.code })).catch(() => setFailed(true));
+    strategyCodeApi.read(row.rule_version_id).then((detail) => setOpen({ id: row.rule_version_id, code: detail.code })).catch((e) => setFailed(reasonOf(e, t("strategy.notice.error"))));
   };
 
   const where = (row: CodeRow) => (row.origin.kind === "hokma" ? t("strategy.notice.hokma") : row.origin.desk_name ?? t("strategy.notice.desk"));
@@ -64,8 +64,8 @@ export function StrategyNotices() {
         <section key={row.rule_version_id} className="strategy-notice" data-testid="strategy-notice">
           <h4>{t("strategy.notice.title", { name: row.title })} <span className="strategy-notice-origin">({t("strategy.notice.origin", { where: where(row) })})</span></h4>
           {row.summary ? <p>{row.summary}</p> : null}
-          <p>{t("strategy.notice.reviewed", { reviewer: row.reviewer ?? "", count: String(row.tests) })}</p>
-          <p>{t("strategy.notice.ready")}</p>
+          <p>{row.tests === null || row.tests === undefined ? t("strategy.notice.reviewedNoCount", { reviewer: row.reviewer ?? "" }) : t("strategy.notice.reviewed", { reviewer: row.reviewer ?? "", count: String(row.tests) })}</p>
+          <p>{row.needs_review ? t("strategy.notice.waitingBen") : t("strategy.notice.ready")}</p>
           <div className="strategy-notice-actions">
             <Button size="sm" variant="ghost" onClick={() => toggleCode(row)}>
               {open?.id === row.rule_version_id ? t("strategy.notice.hideCode") : t("strategy.notice.viewCode")}
@@ -84,7 +84,7 @@ export function StrategyNotices() {
               </>
             ) : (
               <>
-                <Button size="sm" variant="primary" onClick={() => setAsking(row.rule_version_id)}>{t("strategy.notice.approve")}</Button>
+                {row.needs_review ? null : <Button size="sm" variant="primary" onClick={() => setAsking(row.rule_version_id)}>{t("strategy.notice.approve")}</Button>}
                 <Button size="sm" variant="ghost" onClick={() => setRejecting(row.rule_version_id)}>{t("strategy.notice.reject")}</Button>
               </>
             )}
@@ -92,7 +92,7 @@ export function StrategyNotices() {
           {open?.id === row.rule_version_id ? <pre className="strategy-notice-code" tabIndex={0}>{open.code}</pre> : null}
         </section>
       ))}
-      {failed ? <div className="chat-notice" role="alert"><Pill tone="bad">{t("strategy.notice.error")}</Pill></div> : null}
+      {failed ? <div className="chat-notice" role="alert"><Pill tone="bad">{failed}</Pill></div> : null}
     </div>
   );
 }

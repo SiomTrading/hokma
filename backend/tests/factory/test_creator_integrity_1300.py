@@ -26,8 +26,8 @@ def test_the_creator_has_the_tools_of_its_module_no_tool_of_the_engine_and_nothi
     meta = parse_frontmatter((AGENTS / "strategy-creator.md").read_text(encoding="utf-8"))
     assert meta["name"] == meta["slug"] == creator.AGENT_SLUG == "strategy-creator" and meta["reports_to"] == "hokma" and meta["model"] == creator.DEFAULT_MODEL
     tools = tools_of("strategy-creator")
-    assert tools == [creator.MCP_PREFIX + t for t in creator.TOOLS]
-    assert not {"Read", "Write", "Edit", "Bash", "Agent", "Glob", "Grep"} & set(tools)                     # no Write, no path: the spec and the code go inside the call
+    assert tools == list(creator.ENGINE_TOOLS) + [creator.MCP_PREFIX + t for t in creator.TOOLS] and creator.ENGINE_TOOLS == ("Agent",)
+    assert not {"Read", "Write", "Edit", "Bash", "Glob", "Grep"} & set(tools) and "Agent" in tools                     # no Write, no path: the spec and the code go inside the call
     assert {"mcp__hokma__strategy_dry_run", "mcp__hokma__strategy_create"} <= set(tools)
     assert not any(re.search(FORBIDDEN_TOOLS, t) for t in tools)
     assert not any(t.startswith("mcp__hokma__strategy_code_") and t.endswith(("save", "verdict")) for t in tools)

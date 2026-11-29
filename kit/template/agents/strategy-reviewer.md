@@ -27,6 +27,8 @@ A strategy reaches you after Hokma checked that it has the format, runs, decides
 
 ## How
 
+The Creator launches you right after he creates a strategy, with the number, the registry_id and your review task id. First `task_claim` that task.
+
 1. Read the spec and the code with `strategy_code_get` (rule_version_id of your task). The spec is the numbered spec.md.
 2. Take the rules of the spec one by one: market and session, entry long and short, exit, stop, target, parameters. Find each one in the code. Note anything the code does that the spec does not say.
 3. Check what a table of bars hides: the anchor of a daily value (session_id or is_rth) is the one the spec names; the stop is a price on the right side; an exit and an entry of the same bar do what the spec says; the defaults and the ranges of PARAMS make sense for the idea.

@@ -333,6 +333,14 @@ def evaluate(strategy_id: str, version: int) -> JSONResponse:
     return JSONResponse({"job_id": started.id, "state": started.state}, status_code=202)
 
 
+@router.post("/api/verdict/{strategy_id}/{version}/rerun", dependencies=ASOWNER)
+def rerun(strategy_id: str, version: int) -> JSONResponse:
+    """"Evaluate again" from the screen: queue a NEW backtest of the version with the configuration of its last run (the data asked again to the provider, ending today when
+    the last run ended in the past) and then its evaluation. It is the same function as the tool `backtest_run`. The answer is the id of the job, like `evaluate`."""
+    started = service.BOARD.submit(strategy_id, version, actor=OWNER, services=_services(), rerun=True)
+    return JSONResponse({"job_id": started.id, "state": started.state}, status_code=202)
+
+
 @router.get("/api/verdict/{strategy_id}/{version}")
 def latest(strategy_id: str, version: int, request: Request) -> dict[str, Any]:
     svc = _services()

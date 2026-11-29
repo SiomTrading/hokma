@@ -14,7 +14,7 @@ const ROW = {
 };
 
 let calls: Array<{ url: string; method: string; body: unknown; headers: Record<string, string> }> = [];
-let listed = [ROW];
+let listed: Array<Record<string, unknown>> = [ROW];
 
 function respond(body: unknown, status = 200) {
   return Promise.resolve(new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } }));
@@ -96,5 +96,26 @@ describe("the notice of a strategy written as code", () => {
     const { container } = renderWithApp(<StrategyNotices />);
     await waitFor(() => expect(calls.length).toBeGreaterThan(0));
     expect(container.querySelector(".strategy-notices")).toBeNull();
+  });
+
+  it("waits for the reviewer: no Approve button, the text says so and no number of tests is made up", async () => {
+    listed = [{ ...ROW, tests: null as unknown as number, needs_review: true, reviewer: "hokma-checks" }];
+    renderWithApp(<StrategyNotices />);
+    expect(await screen.findByText(/Waiting for Ben's review before real money/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Reject" })).toBeTruthy();
+    expect(screen.queryByText(/null tests|0 tests/)).toBeNull();
+  });
+
+  it("shows the real reason of the server when the answer is refused", async () => {
+    const original = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn((url: string, init?: { method?: string }) => {
+      if (url.endsWith("/approve")) return respond({ detail: { code: "agent_review_required", message: "the reviewer (Ben) must approve its logic first" } }, 409);
+      return (original as unknown as (u: string, i?: unknown) => Promise<Response>)(url, init);
+    }));
+    renderWithApp(<StrategyNotices />);
+    await userEvent.click(await screen.findByRole("button", { name: "Approve" }));
+    await userEvent.click(screen.getByRole("button", { name: "Yes, approve" }));
+    expect(await screen.findByText("the reviewer (Ben) must approve its logic first")).toBeTruthy();
   });
 });

@@ -1,6 +1,7 @@
 """1.3.0 (task 3433), E: the strategy of the new flow in the bank, the registry, the backtest and the optimizer; Ben before paper and real money, the owner after him; the old format keeps running.
 
 Real money is protected twice: the code of the owner decision and a trigger of the base. A strategy that only passed the checks of Hokma is available to the backtest and the optimizer and nowhere else."""
+import json
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal as D
 
@@ -157,3 +158,18 @@ def test_the_old_format_keeps_loading_and_running_in_the_backtest_and_the_optimi
     found = backtest.optimize(spec, build_space(space), method="grid", n_trials=3, objective="net_pnl", presweep=False, services=services)
     assert found.best is not None
     assert pandas_flow.space_for(approved["registry_id"]) is None                                 # an old strategy has no PARAMS space: the agent gives its own
+
+
+def test_the_list_says_a_pandas_version_waits_for_ben_until_he_approves_and_counts_the_points_of_the_checks(db):
+    """1.3.4 (task 3443): the notice offers Approve only when the server will accept it, and does not say 0 tests for the four points of the dry run."""
+    _bank, _rule, stored = make_pandas_version(db)
+    vid = stored["rule_version_id"]
+    [row] = [r for r in user_rules.list_code(stage="generated", db=db)["rows"] if r["rule_version_id"] == vid]
+    assert row["needs_review"] is True and row["tests"] is None                                 # the report of this version has no stage: no number is made up
+    ok("strategy_code_verdict", {"rule_version_id": vid, "verdict": "approved"}, caller(BEN))
+    [row] = [r for r in user_rules.list_code(stage="generated", db=db)["rows"] if r["rule_version_id"] == vid]
+    assert row["needs_review"] is False
+    done = pandas_flow.checks_count(pandas_flow.manifest_of(()), '{"stats": {"stage": "done", "cuts": 5}}')
+    assert done == pandas_flow.CHECK_POINTS == 4
+    assert pandas_flow.checks_count(pandas_flow.manifest_of(()), '{"stats": {"stage": "run"}}') is None
+    assert pandas_flow.checks_count(json.dumps({"engine": "x"}), '{"stats": {"stage": "done"}}') is None

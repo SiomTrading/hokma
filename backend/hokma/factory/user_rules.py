@@ -558,13 +558,16 @@ def list_code(*, bank_id: int | None = None, stage: str | None = None, origin: s
     elif origin == "desk":
         where.append("v.origin_desk_id IS NOT NULL")
     with _db(db).read() as u:
-        rows = u.session.query("SELECT v.id, v.rule_id, v.version, v.registry_id, v.status, v.code_sha256, v.origin_desk_id, v.origin_desk_name, v.created_at, v.test_json, r.slug, r.title, r.bank_id, "
+        rows = u.session.query("SELECT v.id, v.rule_id, v.version, v.registry_id, v.status, v.code_sha256, v.manifest_json, v.origin_desk_id, v.origin_desk_name, v.created_at, v.test_json, r.slug, r.title, r.bank_id, "
                                "b.brief_json, (SELECT x.reviewer FROM user_rule_reviews x WHERE x.rule_version_id = v.id ORDER BY x.id DESC LIMIT 1) AS reviewer "
                                "FROM user_rule_versions v JOIN user_rules r ON r.id = v.rule_id LEFT JOIN user_rule_briefs b ON b.id = v.brief_id WHERE " + " AND ".join(where) + " ORDER BY v.id DESC LIMIT :limit", params)
+        from hokma.factory import pandas_flow
+
+        waiting = {int(r["id"]): pandas_flow.is_pandas(r["manifest_json"]) and not pandas_flow.ben_approved(u.session, int(r["id"]), r["code_sha256"]) for r in rows}
     return {"rows": [{"rule_version_id": int(r["id"]), "rule_id": int(r["rule_id"]), "bank_id": int(r["bank_id"]), "slug": r["slug"], "title": r["title"], "version": int(r["version"]),
                       "registry_id": r["registry_id"], "stage": r["status"], "code_sha256": r["code_sha256"], "origin": origin_of(r), "created_at": str(r["created_at"]),
-                      "summary": json.loads(r["brief_json"])["summary"] if r["brief_json"] else None, "tests": len(json.loads(r["test_json"] or "{}").get("tests", [])),
-                      "reviewer": r["reviewer"]} for r in rows]}
+                      "summary": json.loads(r["brief_json"])["summary"] if r["brief_json"] else None, "tests": pandas_flow.checks_count(r["manifest_json"], r["test_json"]) if pandas_flow.is_pandas(r["manifest_json"]) else len(json.loads(r["test_json"] or "{}").get("tests", [])),
+                      "reviewer": r["reviewer"], "needs_review": waiting[int(r["id"])]} for r in rows]}
 
 
 def origin_of(row: Mapping[str, Any]) -> dict[str, Any]:

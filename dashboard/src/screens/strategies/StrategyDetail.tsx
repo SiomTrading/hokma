@@ -4,7 +4,7 @@ import { useI18n } from "@/i18n";
 import { useShell } from "@/shell/useShell";
 import { strategyBankApi } from "@/api/strategyBank";
 import type { BankDetail } from "@/api/strategyBank";
-import { strategyCodeApi } from "@/api/strategyCode";
+import { reasonOf, strategyCodeApi } from "@/api/strategyCode";
 import type { CodeRow } from "@/api/strategyCode";
 import { locators, ruleLines } from "./rules";
 
@@ -22,6 +22,7 @@ export function StrategyDetail({ bankId, onBack }: { bankId: number; onBack: () 
   const [code, setCode] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const [asking, setAsking] = useState(false);
+  const [reason, setReason] = useState<string | null>(null);
   const [answer, setAnswer] = useState<"approved" | "error" | "copied" | null>(null);
 
   const load = useCallback(() => {
@@ -66,7 +67,10 @@ export function StrategyDetail({ bankId, onBack }: { bankId: number; onBack: () 
         setAsking(false);
         load();
       })
-      .catch(() => setAnswer("error"));
+      .catch((e) => {
+        setReason(reasonOf(e, t("strategy.notice.error")));
+        setAnswer("error");
+      });
   };
   const optimize = () => {
     const text = optimizeText(detail);
@@ -103,7 +107,7 @@ export function StrategyDetail({ bankId, onBack }: { bankId: number; onBack: () 
           <Button size="sm" variant="primary" disabled={!waiting} title={waiting ? undefined : t("strategies.approve.unavailable")} onClick={() => setAsking(true)}>{t("strategy.notice.approve")}</Button>
         )}
         {answer === "approved" ? <Pill tone="ok">{t("strategy.notice.approved")}</Pill> : null}
-        {answer === "error" ? <Pill tone="bad">{t("strategy.notice.error")}</Pill> : null}
+        {answer === "error" ? <Pill tone="bad">{reason ?? t("strategy.notice.error")}</Pill> : null}
       </div>
       {answer === "copied" ? <p className="str-note" role="status">{t("strategies.optimize.copied")}</p> : null}
 

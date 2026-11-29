@@ -237,7 +237,7 @@ describe("States of the screen (7.3)", () => {
     mockApi(
       routes({
         "GET /api/verdict/ema_cross_nq/3": () => (phase === 0 ? makeVerdict() : makeVerdict({ evaluating: { done: 3, total: 12 } })),
-        "POST /api/verdict/ema_cross_nq/3/evaluate": () => {
+        "POST /api/verdict/ema_cross_nq/3/rerun": () => {
           phase = 1;
           return { job_id: 9 };
         },

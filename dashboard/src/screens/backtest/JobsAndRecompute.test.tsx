@@ -51,7 +51,7 @@ describe("An evaluation that fails or has not counted its neighbors yet", () => 
     vi.useFakeTimers({ shouldAdvanceTime: true });
     mockApi(
       routes({
-        "POST /api/verdict/ema_cross_nq/3/evaluate": { job_id: 9, state: "queued" },
+        "POST /api/verdict/ema_cross_nq/3/rerun": { job_id: 9, state: "queued" },
         "GET /api/verdict/jobs/9": job({ state: "failed", error: { code: "data_changed", message: "data_changed: the bars changed" } }),
       }),
     );
@@ -59,7 +59,7 @@ describe("An evaluation that fails or has not counted its neighbors yet", () => 
     renderWithApp(<BacktestScreen {...PROPS} />);
     await screen.findByText(t("verdict.variant.no_go"));
     await user.click(screen.getByRole("button", { name: t("verdict.evaluate") }));
-    await screen.findByText(t("verdict.screen.evaluating"));
+    await screen.findByText(t("verdict.screen.rerunning"));
     await act(async () => {
       await vi.advanceTimersByTimeAsync(POLL_MS + 100);
     });
@@ -72,7 +72,7 @@ describe("An evaluation that fails or has not counted its neighbors yet", () => 
     vi.useFakeTimers({ shouldAdvanceTime: true });
     mockApi(
       routes({
-        "POST /api/verdict/ema_cross_nq/3/evaluate": { job_id: 9, state: "queued" },
+        "POST /api/verdict/ema_cross_nq/3/rerun": { job_id: 9, state: "queued" },
         "GET /api/verdict/jobs/9": job({ state: "failed", error: { code: "something_new", message: "something_new: x" } }),
       }),
     );
@@ -86,12 +86,12 @@ describe("An evaluation that fails or has not counted its neighbors yet", () => 
     expect(await screen.findByRole("alert")).toHaveTextContent(t("verdict.error.generic"));
   });
 
-  it("with total 0 it says it is preparing the neighbors, never 0 of 0, and then shows the count", async () => {
+  it("with total 0 it says it is running the backtest again, never 0 of 0, and then shows the count", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let current = job({ state: "running", done: 0, total: 0 });
     mockApi(
       routes({
-        "POST /api/verdict/ema_cross_nq/3/evaluate": { job_id: 9, state: "queued" },
+        "POST /api/verdict/ema_cross_nq/3/rerun": { job_id: 9, state: "queued" },
         "GET /api/verdict/jobs/9": () => current,
       }),
     );
@@ -102,7 +102,7 @@ describe("An evaluation that fails or has not counted its neighbors yet", () => 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(POLL_MS + 100);
     });
-    expect(await screen.findByText(t("verdict.screen.preparing"))).toBeInTheDocument();
+    expect(await screen.findByText(t("verdict.screen.rerunning"))).toBeInTheDocument();
     expect(screen.queryByText(t("verdict.screen.progress", { k: 0, n: 0 }))).toBeNull();
     expect(screen.queryByRole("progressbar")).toBeNull();
     current = job({ state: "running", done: 2, total: 8 });
@@ -113,13 +113,43 @@ describe("An evaluation that fails or has not counted its neighbors yet", () => 
     expect(screen.getByRole("progressbar")).toHaveAttribute("value", "2");
   });
 
+  it("Evaluar de nuevo asks for a new backtest, says it is running, and shows the new run when it is done", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let step = 0;
+    const calls = mockApi(
+      routes({
+        "GET /api/verdict/ema_cross_nq/3": () => (step === 0 ? makeVerdict() : makeVerdict({ verdict_id: 78, runs: { run: 913, walkforward: null, optimize: null, montecarlo: null } })),
+        "POST /api/verdict/ema_cross_nq/3/rerun": () => {
+          step = 1;
+          return { job_id: 9, state: "queued" };
+        },
+        "GET /api/verdict/jobs/9": () => (step === 1 ? job({ state: "running" }) : job({ state: "done", verdict_id: 78 })),
+        "GET /api/verdict/runs/913/summary": SUMMARY,
+      }),
+    );
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    renderWithApp(<BacktestScreen {...PROPS} />);
+    await screen.findByText(t("verdict.variant.no_go"));
+    expect(screen.getByText(new RegExp(t("verdict.header.run", { run: 812 })))).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: t("verdict.evaluate") }));
+    expect(await screen.findByText(t("verdict.screen.rerunning"))).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: t("verdict.evaluate") })).toBeDisabled();
+    step = 2;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(POLL_MS + 100);
+    });
+    await screen.findByText(new RegExp(t("verdict.header.run", { run: 913 })));
+    expect(screen.queryByText(t("verdict.screen.rerunning"))).toBeNull();
+    expect(calls.filter((c) => c.method === "POST").map((c) => c.path)).toEqual(["/api/verdict/ema_cross_nq/3/rerun"]);
+  });
+
   it("a done job brings the new verdict in", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let step = 0;
     mockApi(
       routes({
         "GET /api/verdict/ema_cross_nq/3": () => (step === 0 ? makeVerdict() : makeVerdict({ verdict_id: 77, verdict: "go" })),
-        "POST /api/verdict/ema_cross_nq/3/evaluate": () => {
+        "POST /api/verdict/ema_cross_nq/3/rerun": () => {
           step = 1;
           return { job_id: 9, state: "queued" };
         },

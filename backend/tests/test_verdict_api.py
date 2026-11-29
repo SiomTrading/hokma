@@ -120,6 +120,7 @@ OWNER_CALLS = [
     ("post", "/api/verdict/thresholds/DT/restore/1", None),
     ("post", "/api/verdict/thresholds/LP/copy-from/SWC", None),
     ("post", "/api/verdict/runs/1/montecarlo", None),
+    ("post", "/api/verdict/cross/1/rerun", None),
 ]
 
 
@@ -167,6 +168,44 @@ def test_evaluate_goes_to_the_queue_and_the_verdict_has_the_shape_the_screen_rea
     listed = {r["strategy_id"]: r for r in get(client, "/api/verdict/strategies").json()}
     assert (listed["cross"]["verdict"], listed["cross"]["verdict_id"]) == (verdict["verdict"], verdict["verdict_id"]) and listed["cross"]["evaluated_at"] == verdict["created_at"]
     assert listed["nowalk"]["verdict"] is None
+
+
+def test_evaluate_again_runs_a_new_backtest_from_scratch_asks_the_data_again_and_evaluates_that_run(client, world, monkeypatch):
+    from datetime import datetime, timezone
+
+    from hokma.market import api as market_api
+
+    dropped = []
+
+    class Source:
+        def drop_cached(self, symbol):
+            dropped.append(symbol)
+
+    monkeypatch.setattr(market_api, "get_source", lambda: Source())
+    before = world.inputs(bundle=False).run_id
+    runs_before = count(world, "backtest_runs")
+    started = client.post("/api/verdict/cross/1/rerun", headers=OWNER)
+    assert started.status_code == 202 and set(started.json()) == {"job_id", "state"}
+    done = wait_for_job(client, started.json()["job_id"])
+    assert done["state"] == "done" and done["error"] is None and done["verdict_id"], done
+    fresh = world.inputs(bundle=False).run_id
+    assert fresh > before and count(world, "backtest_runs") > runs_before
+    old, new = (json.loads(rows(world, "SELECT spec_json FROM backtest_runs WHERE id = :i", i=i)[0]["spec_json"]) for i in (before, fresh))
+    today = datetime.now(timezone.utc).date().isoformat()
+    assert new["end"][:10] == today and new["as_of"] == new["end"] and old["end"][:10] != today
+    assert {k: v for k, v in new.items() if k not in ("start", "end", "as_of")} == {k: v for k, v in old.items() if k not in ("start", "end", "as_of")}
+    assert datetime.fromisoformat(new["end"]) - datetime.fromisoformat(new["start"]) == datetime.fromisoformat(old["end"]) - datetime.fromisoformat(old["start"])
+    assert dropped, "the cache of the market was not dropped before the data was asked again"
+    assert get(client, "/api/verdict/cross/1").json()["runs"]["run"] == fresh
+
+
+def test_evaluate_again_that_cannot_run_answers_at_once_or_fails_the_job_with_its_code(client, world):
+    error(client.post("/api/verdict/nothing/1/rerun", headers=OWNER), 404, "no_spec")
+    from hokma.factory import spec as factory_spec
+    from factory.test_spec import text
+
+    factory_spec.save_draft(text(strategy_id="norunagain"), db=world.db)
+    error(client.post("/api/verdict/norunagain/1/rerun", headers=OWNER), 404, "no_run")
 
 
 def test_the_language_of_the_panel_decides_the_language_of_the_sentences(client):

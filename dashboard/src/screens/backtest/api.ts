@@ -100,6 +100,8 @@ export const verdictApi = {
   strategies: () => api.get<StrategyRow[]>("/api/verdict/strategies"),
   latest: (strategy: string, version: number) => api.get<Verdict>(`/api/verdict/${enc(strategy)}/${version}`),
   evaluate: (strategy: string, version: number) => api.post<EvaluateResponse>(`/api/verdict/${enc(strategy)}/${version}/evaluate`),
+  /** "Evaluate again": a NEW backtest of the version with the configuration of its last run and fresh data, then its evaluation (owner). */
+  rerun: (strategy: string, version: number) => asOwner(() => api.post<EvaluateResponse>(`/api/verdict/${enc(strategy)}/${version}/rerun`)),
   job: (jobId: number) => api.get<JobStatus>(`/api/verdict/jobs/${jobId}`),
   exclude: (verdictId: number, keys: string[], reason?: string) =>
     asOwner(() => api.post<Verdict>(`/api/verdict/${verdictId}/exclude`, reason ? { keys, reason } : { keys })),

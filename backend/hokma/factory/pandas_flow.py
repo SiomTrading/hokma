@@ -85,6 +85,20 @@ def ben_verdict(database: Database, row: Any, who: str, verdict: str, items: lis
     return {"verdict": verdict, "status": "rejected" if verdict == "rejected" else "generated", "rule_version_id": int(row["id"]), "registry_id": row["registry_id"], "ben_approved": verdict == "approved"}
 
 
+CHECK_POINTS = 4                                  # runs, decides, is deterministic, does not look at the future: the four points of the dry run
+
+
+def checks_count(manifest_json: str | None, test_json: str | None) -> int | None:
+    """How many points the checks of a pandas version passed: all of them when the dry run reached its last stage, None when the report does not say so."""
+    if not is_pandas(manifest_json):
+        return None
+    try:
+        stats = json.loads(test_json or "{}").get("stats") or {}
+    except ValueError:
+        return None
+    return CHECK_POINTS if isinstance(stats, dict) and stats.get("stage") == "done" else None
+
+
 def ben_approved(session: Any, rule_version_id: int, code_sha256: str) -> bool:
     """The last review of the version is an approval of this code by someone who is not the automatic checks."""
     last = session.one("SELECT verdict, reviewer, code_sha256 FROM user_rule_reviews WHERE rule_version_id = :i ORDER BY id DESC LIMIT 1", {"i": rule_version_id})

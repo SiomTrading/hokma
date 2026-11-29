@@ -146,7 +146,7 @@ def create(*, title: str, summary: str, spec: str, code: str, caller: str, origi
             "status": "generated", "folder": user_rules.rel_folder(folder), "spec_path": user_rules.rel_folder(folder) + "/spec.md",
             "code_path": user_rules.rel_folder(user_rules.version_folder(bank_ref, slug, number)) + "/strategy.py", "params": [p["name"] for p in report.to_data()["params"]],
             "checks": report.stats, "tasks": tasks,
-            "next": f"{registry_id} is ready for backtest_run and backtest_optimize (without a space, the optimizer walks PARAMS). The review of Ben (task {tasks['review']}) comes before paper or real money; the owner approves real money.",
+            "next": f"{registry_id} is ready for backtest_run and backtest_optimize (without a space, the optimizer walks PARAMS). NOW launch Ben with Agent (subagent_type strategy-reviewer) and the review task {tasks['review']}, wait for his verdict and tell the owner in one line. The review of Ben comes before paper or real money; the owner approves real money.",
             "measure": measure}
 
 

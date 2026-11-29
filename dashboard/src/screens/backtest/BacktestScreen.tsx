@@ -51,6 +51,7 @@ export function BacktestScreen({ params }: ScreenProps) {
   const [thresholdsOpen, setThresholdsOpen] = useState(false);
   const [questionsOpen, setQuestionsOpen] = useState(false);
   const [evaluating, setEvaluating] = useState<{ baseId: number | null; jobId: number | null } | null>(null);
+  const [rerunning, setRerunning] = useState(false);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [evalError, setEvalError] = useState<{ text: string; noRun: boolean } | null>(null);
 
@@ -60,6 +61,7 @@ export function BacktestScreen({ params }: ScreenProps) {
   useEffect(() => setLocal(null), [latest.data, sel]);
   useEffect(() => {
     setEvaluating(null);
+    setRerunning(false);
     setProgress(null);
     setEvalError(null);
     setQuestionsOpen(false);
@@ -131,11 +133,12 @@ export function BacktestScreen({ params }: ScreenProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [evaluating, sel]);
 
-  const evaluate = async () => {
+  const evaluate = async (again = false) => {
     if (!sel) return;
     setEvalError(null);
     try {
-      const started = await verdictApi.evaluate(sel.strategy, sel.version);
+      const started = again ? await verdictApi.rerun(sel.strategy, sel.version) : await verdictApi.evaluate(sel.strategy, sel.version);
+      setRerunning(again);
       setEvaluating({ baseId: verdict?.verdict_id ?? null, jobId: typeof started?.job_id === "number" ? started.job_id : null });
     } catch (cause) {
       setEvalError({ text: errorText(cause, t("verdict.error.generic")), noRun: hasCode(cause, "no_run") });
@@ -185,7 +188,7 @@ export function BacktestScreen({ params }: ScreenProps) {
               ))}
             </Select>
           </label>
-          <Button onClick={() => void evaluate()} disabled={!sel || running || noRun}>
+          <Button onClick={() => void evaluate(true)} disabled={!sel || running || noRun || ownerBlocked}>
             {t("verdict.evaluate")}
           </Button>
           <Button onClick={() => setThresholdsOpen((open) => !open)} disabled={line === null} aria-expanded={thresholdsOpen}>
@@ -205,7 +208,13 @@ export function BacktestScreen({ params }: ScreenProps) {
       {running ? (
         <div className="bt-progress" role="status">
           <span className="p">
-            {shownProgress ? (shownProgress.total > 0 ? t("verdict.screen.progress", { k: shownProgress.done, n: shownProgress.total }) : t("verdict.screen.preparing")) : t("verdict.screen.evaluating")}
+            {shownProgress && shownProgress.total > 0
+              ? t("verdict.screen.progress", { k: shownProgress.done, n: shownProgress.total })
+              : rerunning
+                ? t("verdict.screen.rerunning")
+                : shownProgress
+                  ? t("verdict.screen.preparing")
+                  : t("verdict.screen.evaluating")}
           </span>
           {shownProgress && shownProgress.total > 0 ? <progress max={shownProgress.total} value={shownProgress.done} aria-label={t("verdict.screen.evaluating")} /> : null}
           {verdict ? <span className="p">{t("verdict.screen.evaluatingKeep")}</span> : null}
@@ -244,7 +253,7 @@ export function BacktestScreen({ params }: ScreenProps) {
             icon="backtest"
             title={t("verdict.screen.noVerdict")}
             action={
-              <Button variant="primary" onClick={() => void evaluate()} disabled={running}>
+              <Button variant="primary" onClick={() => void evaluate(false)} disabled={running}>
                 {t("verdict.evaluate.first")}
               </Button>
             }

@@ -166,6 +166,7 @@ class Job:
     done: int = 0                          # neighbors finished
     total: int = 0                         # neighbors of the step being run
     verdict_id: int | None = None
+    rerun: bool = False                    # the version is run again from scratch before it is evaluated
     code: str | None = None
     message: str | None = None
 
@@ -191,9 +192,10 @@ class JobBoard:
         self._next = 1
         self._pool: ThreadPoolExecutor | None = None
 
-    def submit(self, strategy_id: str, version: int, *, actor: str, services: Any) -> Job:
+    def submit(self, strategy_id: str, version: int, *, actor: str, services: Any, rerun: bool = False) -> Job:
         """Queue `verdict.evaluate`. What can be known before it runs is checked here, so the caller hears it at once: `no_spec`, `no_run` and
-        `no_thresholds`. An evaluation of the same version that is already open is the answer, not a second one."""
+        `no_thresholds`. An evaluation of the same version that is already open is the answer, not a second one. With `rerun` the job first runs a NEW backtest of the version
+        (`backtest_tools.rerun_last`: the configuration of its last run, the data asked again to the provider) and then evaluates the run it made."""
         thresholds.current(evidence_bridge.line_of(strategy_id, version, services=services), db=services.database())      # the order of `verdict.evaluate`
         evidence_bridge.gather(strategy_id, version, services=services, bundle=False)
         with self._lock:
@@ -202,7 +204,7 @@ class JobBoard:
                     return job
             if sum(1 for j in self._jobs.values() if j.open) >= limits.MAX_OPEN_JOBS:
                 raise Busy(f"{limits.MAX_OPEN_JOBS} evaluations are already open: wait for one to finish")
-            job = Job(self._next, strategy_id, version, actor)
+            job = Job(self._next, strategy_id, version, actor, rerun=rerun)
             self._next += 1
             self._jobs[job.id] = job
             while len(self._jobs) > MAX_FINISHED_JOBS and not next(iter(self._jobs.values())).open:
@@ -220,6 +222,10 @@ class JobBoard:
 
         token = evidence_bridge.NEIGHBOR_PROGRESS.set(hook)
         try:
+            if job.rerun:
+                from hokma.kit import backtest_tools
+
+                backtest_tools.rerun_last(job.strategy_id, job.version, services_of=lambda: services)
             job.verdict_id = factory_verdict.evaluate(job.strategy_id, job.version, actor=job.actor, services=services).id
             job.state = "done"
         except Exception as exc:                                    # noqa: BLE001 - nobody awaits this thread: the failure is the state of the job

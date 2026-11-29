@@ -58,7 +58,8 @@ def test_the_main_agent_and_the_desk_chief_hold_the_creator_tools_and_the_creato
     assert "Agent" not in tools_of("agents/desk-chief.md") and "Agent" in tools_of("agents/hokma.md")
     for name in ("agents/strategy-reviewer.md", "agents/strategy-creator.md"):
         assert not {"mcp__hokma__order_place", "mcp__hokma__order_preview", "mcp__hokma__desk_configure"} & tools_of(name), name
-        assert not {"Read", "Write", "Edit", "Bash", "Agent"} & tools_of(name), name          # 1.3.0: the spec and the code go inside the call, no file and no path
+        assert not {"Read", "Write", "Edit", "Bash"} & tools_of(name), name          # 1.3.0: the spec and the code go inside the call, no file and no path
+        assert ("Agent" in tools_of(name)) == (name == "agents/strategy-creator.md"), name          # 1.3.4: only the Creator launches (Ben)
     rule = "launch strategy-creator (the Creator) right away"
     assert rule in (ROOT / "kit" / "template" / "agents" / "desk-chief.md").read_text(encoding="utf-8")          # the chief has no dispatch tool: it assigns a task to the Creator
     for name in ("CLAUDE.md", "desks/CLAUDE.desk.md"):

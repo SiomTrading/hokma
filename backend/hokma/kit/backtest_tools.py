@@ -323,6 +323,65 @@ def _run(**a: Any) -> dict[str, Any]:
         return _summary(backtest.run(spec, services=services()))
 
 
+def _drop_market_cache(spec: Any) -> None:
+    """Forget what the market chain kept on disk and in memory for the symbols this spec reads, so the rerun asks the provider again (Schwab when it is connected) and
+    never reads a series that an older run kept from another source. A source without `drop_cached` (a replay) has nothing to forget."""
+    try:
+        from hokma.backtest.data_feed import market_symbol
+        from hokma.contracts import expiry
+        from hokma.market import api as market_api
+
+        drop = getattr(market_api.get_source(), "drop_cached", None)
+        if drop is None:
+            return
+        names: set[str] = set()
+        for instrument in spec.instruments:
+            if instrument.startswith("CONT:"):
+                root = instrument[5:].upper()
+                names.add(f"{root}=F")
+                first, last = spec.start.date() - timedelta(days=120), spec.end.date() + timedelta(days=120)
+                names.update(market_symbol(f"FUT:{root}:{m.year:04d}-{m.month:02d}") for m in expiry.listed_months(root, first, last))
+            else:
+                names.add(market_symbol(instrument))
+        for name in names:
+            drop(name)
+    except Exception:                                                     # noqa: BLE001 - a cache that cannot be dropped only means the run may be served from it
+        return
+
+
+def rerun_last(strategy_id: str, version: int, *, services_of: Any = None, now: Any = None) -> dict[str, Any]:
+    """A NEW run of a version with the configuration of its last finished run (instrument, bar, costs, parameters, capital), asking the provider for the data again.
+    A run that ended in the past ends now and keeps its length, so the data reach today. It goes through the same `backtest.run` as `backtest_run` and answers the same summary;
+    a run that fails in a stage raises its classified error instead of being returned as a failed row."""
+    from dataclasses import replace
+    from datetime import datetime, timezone
+
+    from hokma import backtest
+    from hokma.backtest import runner, walkforward
+    from hokma.backtest.runner import StageError
+
+    svc = (services_of or services)()
+    last = walkforward._latest(svc.database(), "run", _text_id(strategy_id, "strategy_id"), _whole(version, "version", 1, 100_000))
+    if last is None:
+        raise ToolError("no_data", f"no_run: {strategy_id} version {version} has no finished run: run it first")
+    prior = runner.spec_from_canonical(json.loads(last["spec_json"]))
+    moment = now or datetime.now(timezone.utc)
+    if prior.end.tzinfo is None:
+        prior = replace(prior, start=prior.start.replace(tzinfo=timezone.utc), end=prior.end.replace(tzinfo=timezone.utc), as_of=prior.as_of.replace(tzinfo=timezone.utc))
+    end = prior.end
+    start = prior.start
+    if end.date() < moment.date():
+        start, end = moment - (prior.end - prior.start), moment
+    spec = replace(prior, start=start, end=end, as_of=end)
+    _drop_market_cache(spec)
+    with _slot():
+        result = backtest.run(spec, services=svc)
+    if result.status not in ("done", "account_blown"):
+        found = {w.split(":", 1)[0]: w.split(":", 1)[1] for w in result.warnings if ":" in w}
+        raise StageError(found.get("failed_stage", "data"), found.get("failed_code", "no_data"), f"run {result.run_id} failed in {found.get('failed_stage', 'a stage')}: {found.get('failed_code', 'no_data')}")
+    return _summary(result)
+
+
 def _row(run_id: int) -> dict[str, Any]:
     with services().database().read() as u:
         row = u.session.one("SELECT id, parent_id, kind, status, strategy_id, strategy_version, spec_hash, data_hash, engine_version, seed, error, "
