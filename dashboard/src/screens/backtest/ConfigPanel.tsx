@@ -1,8 +1,16 @@
+import { useRef, useState } from "react";
 import { Button, Field, Input, Select } from "@/design";
 import { useI18n } from "@/i18n";
-import { BARS } from "./useConfigForm";
+import { AssetSearchPopover } from "../chart/AssetSearch";
+import { IntervalBar } from "../chart/IntervalBar";
+import { ConfigSplitter } from "./ConfigSplitter";
+import { instrumentLabel } from "./instrument";
+import { MAX_CONTRACTS } from "./useConfigForm";
 import type { ConfigForm } from "./useConfigForm";
-import type { LineId } from "./types";
+import type { DataSource, FeeTable, LineId } from "./types";
+
+/** The 4h button the panel always shows next to the favorites of the chart (the "+" opens any other time frame). */
+const EXTRA_BARS = ["4h"];
 
 /** One version the owner can run: the ones that have a finished run and the approved ones that never ran. */
 export interface Choice {
@@ -24,18 +32,38 @@ interface Props {
   running: boolean;
   ownerBlocked: boolean;
   onExecute: () => void;
+  /** The commission tables of the server; null while they load or when the list could not be read. */
+  feeTables: FeeTable[] | null;
+  /** The sources of bars connected now; null while they load. */
+  sources: DataSource[] | null;
+  /** The width of the column, which the owner changes by dragging its right edge. */
+  width: number;
+  onResize: (width: number, final: boolean) => void;
 }
 
+type Popup = { kind: "asset" | "bar"; top: number } | null;
+
 /** The left column of the screen (SPEC-064 2.1): strategy, instrument, time frame, dates, parameters, mode, the closed Advanced section and Ejecutar. */
-export function ConfigPanel({ form, choices, selected, onSelect, noAxes, running, ownerBlocked, onExecute }: Props) {
+export function ConfigPanel({ form, choices, selected, onSelect, noAxes, running, ownerBlocked, onExecute, feeTables, sources, width, onResize }: Props) {
   const { t } = useI18n();
   const { state } = form;
   const known = selected ? choices.some((c) => keyOf(c) === keyOf(selected)) : true;
-  const bars = BARS.includes(state.bar) ? BARS : [...BARS, state.bar];
   const ready = form.plan() !== null;
   const optimizing = state.mode === "optimize";
+  const [popup, setPopup] = useState<Popup>(null);
+  const wrap = useRef<HTMLDivElement>(null);
+  const instrumentRef = useRef<HTMLButtonElement>(null);
+  const barRef = useRef<HTMLDivElement>(null);
+  // The popups of the chart are absolute: they hang from the wrapper (not from the scrolling column, which would cut them), under the field that opened them.
+  const below = (anchor: HTMLElement | null) => (anchor && wrap.current ? anchor.getBoundingClientRect().bottom - wrap.current.getBoundingClientRect().top + 4 : 80);
+  const sourceList = sources ?? [];
+  const defaultSource = sourceList.find((s) => s.default)?.id ?? "";
+  const shownSource = state.dataSource || defaultSource;
+  const fee = feeTables?.find((f) => f.id === state.fees);
+  const sizes = selected?.strategy.startsWith("u_") ?? false;
 
   return (
+    <div className="bt-config-wrap" ref={wrap}>
     <aside className="pane bt-config" aria-label={t("verdict.cfg.title")}>
       <h2 className="h2 bt-config-title">{t("verdict.cfg.title")}</h2>
       <Field label={t("verdict.select.label")}>
@@ -51,22 +79,85 @@ export function ConfigPanel({ form, choices, selected, onSelect, noAxes, running
           </Select>
         )}
       </Field>
-      <Field label={t("verdict.cfg.instrument")}>{(p) => <Input {...p} value={state.instrument} onChange={(event) => form.set({ instrument: event.target.value })} />}</Field>
-      <Field label={t("verdict.cfg.bar")}>
+      <Field label={t("verdict.cfg.instrument")}>
         {(p) => (
-          <Select {...p} value={state.bar} onChange={(event) => form.set({ bar: event.target.value })}>
-            {bars.map((bar) => (
-              <option key={bar} value={bar}>
-                {bar}
+          <button
+            {...p}
+            ref={instrumentRef}
+            type="button"
+            className="in bt-pick"
+            aria-haspopup="dialog"
+            aria-expanded={popup?.kind === "asset"}
+            onClick={() => setPopup(popup?.kind === "asset" ? null : { kind: "asset", top: below(instrumentRef.current) })}
+          >
+            {state.instrument ? instrumentLabel(state.instrument) : t("verdict.cfg.instrument.pick")}
+          </button>
+        )}
+      </Field>
+      {state.unsupported ? (
+        <p className="err bt-hint" role="alert" data-line="instrument-unsupported">
+          {t("verdict.cfg.instrument.unsupported", { symbol: state.unsupported })}
+        </p>
+      ) : null}
+      {popup?.kind === "asset" ? (
+        <AssetSearchPopover onPick={form.pickSymbol} onClose={() => setPopup(null)} triggerRef={instrumentRef} style={{ top: popup.top, left: 12 }} />
+      ) : null}
+      <div className="bt-field-bar" ref={barRef}>
+        <span className="lbl">{t("verdict.cfg.bar")}</span>
+        <div className="bt-bar-row">
+          <IntervalBar
+            value={state.bar}
+            onChange={(bar) => form.set({ bar })}
+            open={popup?.kind === "bar"}
+            onOpenChange={(open) => setPopup(open ? { kind: "bar", top: below(barRef.current) } : null)}
+            secondsDisabledReason={t("verdict.cfg.bar.seconds")}
+            ticksDisabledReason={t("verdict.cfg.bar.range")}
+            boxStyle={{ top: popup?.kind === "bar" ? popup.top : 80, left: 12 }}
+            extraFavorites={EXTRA_BARS}
+          />
+        </div>
+        {form.barProblem ? (
+          <p className="err bt-hint" role="alert" data-line="bar-problem">
+            {form.barProblem === "range" ? t("verdict.cfg.bar.range") : form.barProblem === "seconds" ? t("verdict.cfg.bar.seconds") : t("verdict.cfg.bar.invalid")}
+          </p>
+        ) : null}
+      </div>
+      <Field label={t("verdict.cfg.source")}>
+        {(p) => (
+          <Select {...p} value={shownSource} disabled={sourceList.length === 0} onChange={(event) => form.set({ dataSource: event.target.value })}>
+            {sourceList.length === 0 ? <option value="">{t("verdict.cfg.source.none")}</option> : null}
+            {shownSource && !sourceList.some((s) => s.id === shownSource) ? <option value={shownSource}>{shownSource}</option> : null}
+            {sourceList.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
               </option>
             ))}
           </Select>
         )}
       </Field>
+      <p className="p bt-hint">{t("verdict.cfg.source.hint")}</p>
       <div className="bt-config-dates">
         <Field label={t("verdict.cfg.from")}>{(p) => <Input {...p} type="date" value={state.from} onChange={(event) => form.set({ from: event.target.value })} />}</Field>
         <Field label={t("verdict.cfg.to")}>{(p) => <Input {...p} type="date" value={state.to} onChange={(event) => form.set({ to: event.target.value })} />}</Field>
       </div>
+
+      <Field label={t("verdict.cfg.contracts")}>
+        {(p) => (
+          <Input
+            {...p}
+            type="number"
+            min={1}
+            max={MAX_CONTRACTS}
+            step={1}
+            inputMode="numeric"
+            disabled={!sizes}
+            value={state.contracts}
+            aria-invalid={form.contracts === null ? true : undefined}
+            onChange={(event) => form.set({ contracts: event.target.value })}
+          />
+        )}
+      </Field>
+      <p className="p bt-hint">{sizes ? (optimizing ? t("verdict.cfg.contracts.fixed") : t("verdict.cfg.contracts.hint")) : t("verdict.cfg.contracts.own")}</p>
 
       <fieldset className="bt-config-params">
         <legend className="lbl">{t("verdict.cfg.params")}</legend>
@@ -132,7 +223,19 @@ export function ConfigPanel({ form, choices, selected, onSelect, noAxes, running
       <details className="bt-config-adv">
         <summary>{t("verdict.cfg.advanced")}</summary>
         <Field label={t("verdict.cfg.capital")}>{(p) => <Input {...p} inputMode="decimal" value={state.capital} onChange={(event) => form.set({ capital: event.target.value })} />}</Field>
-        <Field label={t("verdict.cfg.fees")}>{(p) => <Input {...p} value={state.fees} onChange={(event) => form.set({ fees: event.target.value })} />}</Field>
+        <Field label={t("verdict.cfg.fees")}>
+          {(p) => (
+            <Select {...p} value={state.fees} onChange={(event) => form.set({ fees: event.target.value })}>
+              {!feeTables || !fee ? <option value={state.fees}>{state.fees}</option> : null}
+              {(feeTables ?? []).map((table) => (
+                <option key={table.id} value={table.id} title={table.reference}>
+                  {table.name}
+                </option>
+              ))}
+            </Select>
+          )}
+        </Field>
+        {fee ? <p className="p bt-hint bt-fee-ref">{fee.reference}</p> : null}
       </details>
 
       <Button variant="primary" onClick={onExecute} disabled={!selected || running || ownerBlocked || !ready}>
@@ -140,5 +243,7 @@ export function ConfigPanel({ form, choices, selected, onSelect, noAxes, running
       </Button>
       {selected && !ready ? <p className="p bt-hint">{t("verdict.cfg.invalid")}</p> : null}
     </aside>
+    <ConfigSplitter width={width} onChange={onResize} />
+    </div>
   );
 }

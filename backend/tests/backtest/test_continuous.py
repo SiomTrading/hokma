@@ -153,3 +153,24 @@ def test_the_chain_is_limited_by_the_cells_of_the_quant_limits(monkeypatch):
     monkeypatch.setattr(continuous.limits, "MAX_INPUT_CELLS", 10)
     with pytest.raises(BadInput):
         continuous.build(chain(), RollRule.days_before(8))
+
+
+def test_days_after_the_last_bar_of_the_chain_are_not_a_hole_task_3447():
+    """The run of NQ that ends today: December is the contract in force, its roll day (8 days before expiry) is still ahead and the provider has no bars past Friday
+    2025-11-28. The days from 2025-12-01 to the roll day are the future, not a data_gap; March has nothing to serve yet."""
+    days = list(pd.bdate_range("2025-11-03", "2025-11-28"))
+    dec = daily({d.strftime("%Y-%m-%d"): 26000.0 + i for i, d in enumerate(days)})
+    mar = daily({d.strftime("%Y-%m-%d"): 26100.0 + i for i, d in enumerate(days)})
+    series = continuous.build([ContractBars(DEC, dec), ContractBars(MAR, mar)], RollRule.days_before(8), Adjustment.DIFFERENCE)
+    assert series.rolls == () and set(series.frame["contract"]) == {DEC}
+    assert series.frame.index[-1] == pd.Timestamp("2025-11-28", tz="UTC")
+    assert list(series.frame["close"]) == list(dec["close"])                                       # nothing moved: there was no roll yet
+
+
+def test_a_real_hole_before_the_last_bar_still_fails_when_the_data_end_early_task_3447():
+    days = [d for d in pd.bdate_range("2025-11-03", "2025-11-28") if d != pd.Timestamp("2025-11-12")]
+    dec = daily({d.strftime("%Y-%m-%d"): 26000.0 + i for i, d in enumerate(days)})
+    mar = daily({d.strftime("%Y-%m-%d"): 26100.0 + i for i, d in enumerate(days)})
+    with pytest.raises(ChainError) as error:
+        continuous.build([ContractBars(DEC, dec), ContractBars(MAR, mar)], RollRule.days_before(8))
+    assert error.value.code == "data_gap" and error.value.day == date(2025, 11, 12)

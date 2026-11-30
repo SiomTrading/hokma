@@ -127,6 +127,23 @@ export interface RunConfig {
   capital_usd: string | number;
   fee_table: string;
   params: Record<string, number | string | boolean>;
+  /** The one source of bars of that run; null or absent when it used the chain of the chart. */
+  data_source?: string | null;
+}
+
+/** GET /api/verdict/fee-tables: a commission table of the list of the panel (task 3447). `id` is what a run sends as `fee_table`. */
+export interface FeeTable {
+  id: string;
+  name: string;
+  reference: string;
+  currency: string;
+}
+
+/** GET /api/verdict/data-sources: a source of bars the owner has connected, the one in use today first with `default` (task 3447). */
+export interface DataSource {
+  id: string;
+  name: string;
+  default: boolean;
 }
 
 export interface StrategyRow {
@@ -339,6 +356,8 @@ export interface RunRequest {
   capital_usd: number;
   fee_table: string;
   params: Record<string, number | string | boolean>;
+  /** The one source the run reads its bars from, and no other. */
+  data_source?: string;
 }
 
 export interface OptimizeRequest extends RunRequest {

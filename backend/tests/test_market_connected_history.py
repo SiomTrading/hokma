@@ -240,3 +240,43 @@ def test_a_redirect_to_another_host_does_not_carry_the_alpaca_headers():
     assert other.get_header("Accept") == "application/json"
     same = handler.redirect_request(request, None, 302, "Found", {}, "https://data.alpaca.markets/v2/other")
     assert same.get_header("Apca-api-key-id") == "AKTESTKEYID12345" and same.get_header("Apca-api-secret-key") == "s3cret"
+
+
+# ---- task 3447: a run that was told its source asks that one only ------------------------------------------------------------------------------
+
+def test_connected_lists_the_providers_that_serve_bars_and_are_on(tmp_path):
+    source, _, _ = chain(tmp_path, {"alpaca": KEY, "finnhub": "finnhub-key-value-13579"}, off=("finnhub",))
+    assert [pid for pid, _ in source.connected()] == ["alpaca", "coinbase"]        # Coinbase needs no key; Finnhub is off; Schwab has no session
+    assert ("alpaca", "Alpaca Trading") in source.connected() and all(name for _, name in source.connected())
+    assert "alpaca" not in dict(chain(tmp_path)[0].connected())
+
+
+def test_history_from_asks_one_source_and_never_falls_to_another(tmp_path):
+    source, yahoo, net = chain(tmp_path, {"alpaca": KEY, "finnhub": "finnhub-key-value-13579"})
+    assert source.history_from("alpaca", "AAPL", "5m").source == "Alpaca Trading"
+    with pytest.raises(MarketError):                                      # Finnhub does not serve stocks: no answer, and Yahoo is not asked in its place
+        source.history_from("finnhub", "AAPL", "5m")
+    with pytest.raises(MarketError):                                      # a source that is not connected
+        source.history_from("schwab", "AAPL", "5m")
+    net.status["data.alpaca.markets"] = -1
+    source._cache.drop("alpaca|AAPL|1m")
+    with pytest.raises(MarketError):                                      # the source fails: the run fails, it does not read Yahoo
+        source.history_from("alpaca", "AAPL", "1m")
+    assert yahoo.calls == []
+    assert source.history_from("yahoo", "AAPL", "5m").source == "Yahoo Finance" and ("AAPL", "5m") in yahoo.calls
+
+
+def test_a_run_with_a_chosen_source_reads_only_that_source_and_says_why_when_it_has_nothing(tmp_path):
+    from hokma.backtest import data_feed
+
+    source, yahoo, net = chain(tmp_path, {"alpaca": KEY})
+    api.set_source(source)
+    try:
+        start, end = datetime.fromtimestamp(OPEN, timezone.utc), datetime.fromtimestamp(NOW, timezone.utc)
+        loaded = data_feed.load("EQ:AAPL", "5m", start=start, end=end, as_of=end, fetch=data_feed.source_fetch("alpaca"))
+        assert loaded.source == "Alpaca Trading" and yahoo.calls == []
+        with pytest.raises(data_feed.DataFeedError) as error:
+            data_feed.load("EQ:AAPL", "5m", start=start, end=end, as_of=end, fetch=data_feed.source_fetch("finnhub"))
+        assert error.value.code == "no_data" and "source_finnhub_has_no_bars" in str(error.value) and yahoo.calls == []
+    finally:
+        api.set_source(None)

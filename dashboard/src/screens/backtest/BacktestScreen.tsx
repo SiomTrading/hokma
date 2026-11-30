@@ -21,8 +21,9 @@ import { errorText, hasCode, jobErrorText, paths, useOwnerBlocked, verdictApi } 
 import { describeParams } from "./format";
 import { execute } from "./runFlow";
 import type { Phase, Plan } from "./runFlow";
+import { loadConfigWidth, saveConfigWidth } from "./configPrefs";
 import { useConfigForm } from "./useConfigForm";
-import type { LineId, MonteCarloData, ParamAxis, RunSummary, RunTrades, StrategyRow, ThresholdSet, Verdict, WalkForwardData } from "./types";
+import type { DataSource, FeeTable, LineId, MonteCarloData, ParamAxis, RunSummary, RunTrades, StrategyRow, ThresholdSet, Verdict, WalkForwardData } from "./types";
 import type { CodeRow } from "@/api/strategyCode";
 import "./backtest.css";
 
@@ -60,6 +61,8 @@ export function BacktestScreen({ params }: ScreenProps) {
   const ownerBlocked = useOwnerBlocked();
   const strategies = useApiQuery<StrategyRow[]>(paths.strategies);
   const approved = useApiQuery<{ rows: CodeRow[] }>(paths.codeStrategies);
+  const feeTables = useApiQuery<FeeTable[]>(paths.feeTables);
+  const dataSources = useApiQuery<DataSource[]>(paths.dataSources);
   const [sel, setSel] = useState<Selection | null>(() => fromParams(params));
   const [local, setLocal] = useState<Verdict | null>(null);
   const [thresholdsOpen, setThresholdsOpen] = useState(false);
@@ -73,6 +76,7 @@ export function BacktestScreen({ params }: ScreenProps) {
   const [pick, setPick] = useState<{ runId: number | null; params: Params } | null>(null);
   const [chatWidth, setChatWidth] = useState(() => loadChatWidth("backtest"));
   const [chatHidden, setChatHidden] = useState(() => loadChatHidden("backtest"));
+  const [configWidth, setConfigWidth] = useState(loadConfigWidth);
 
   const latest = useApiQuery<Verdict>(sel ? paths.latest(sel.strategy, sel.version) : null);
   const verdict = local && sel && local.strategy_id === sel.strategy && local.strategy_version === sel.version ? local : (latest.data ?? null);
@@ -103,7 +107,7 @@ export function BacktestScreen({ params }: ScreenProps) {
   const line: LineId | null = verdict?.line ?? row?.line ?? null;
   const axesQuery = useApiQuery<ParamAxis[]>(sel ? paths.params(sel.strategy) : null);
   const axes = sel === null ? [] : (axesQuery.data ?? (axesQuery.error ? [] : null));
-  const form = useConfigForm(sel, row?.config ?? null, axes);
+  const form = useConfigForm(sel, row?.config ?? null, axes, dataSources.data?.find((s) => s.default)?.id ?? "");
 
   const thresholds = useApiQuery<ThresholdSet>(line ? paths.thresholds(line) : null);
   const noThresholds = line !== null && lineHasNoThresholds(thresholds);
@@ -223,6 +227,10 @@ export function BacktestScreen({ params }: ScreenProps) {
     setChatWidth(width);
     if (final) saveChatWidth("backtest", width);
   };
+  const resizeConfig = (width: number, final: boolean) => {
+    setConfigWidth(width);
+    if (final) saveConfigWidth(width);
+  };
   const showChat = (visible: boolean) => {
     setChatHidden(!visible);
     saveChatHidden("backtest", !visible);
@@ -232,7 +240,7 @@ export function BacktestScreen({ params }: ScreenProps) {
 
   return (
     <section className="bt-screen" aria-label={t("verdict.screen.title")}>
-      <div className={chatHidden ? "bt-layout nochat" : "bt-layout"} style={{ "--chat-w": `${chatWidth}px` } as React.CSSProperties}>
+      <div className={chatHidden ? "bt-layout nochat" : "bt-layout"} style={{ "--chat-w": `${chatWidth}px`, "--cfg-w": `${configWidth}px` } as React.CSSProperties}>
         <ConfigPanel
           form={form}
           choices={choices}
@@ -242,6 +250,10 @@ export function BacktestScreen({ params }: ScreenProps) {
           running={busy}
           ownerBlocked={ownerBlocked}
           onExecute={() => void run(form.plan())}
+          feeTables={feeTables.data ?? null}
+          sources={dataSources.data ?? null}
+          width={configWidth}
+          onResize={resizeConfig}
         />
 
         <div className="bt-center">

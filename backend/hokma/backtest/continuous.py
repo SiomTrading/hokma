@@ -186,6 +186,12 @@ def build(contracts: Sequence[ContractBars], rule: RollRule, adjustment: Adjustm
     roll_days = [_roll_day(rule, ordered[i], ordered[i + 1], tz) for i in range(len(ordered) - 1)]
     if any(b <= a for a, b in zip(roll_days, roll_days[1:])):
         raise ChainError("bad_chain", "the roll days are not increasing", roll_days[0])
+    # The data end where the provider has delivered the last bar (today, still open, or the last session it closed). A contract whose turn starts after that day has nothing to
+    # serve yet, and the contract in force then is the last one with data: the days between its last bar and its own roll day are the future, not a hole (task 3447).
+    horizon = max(day_of[-1] for day_of in days)
+    serving = 1 + sum(1 for roll_day in roll_days if roll_day <= horizon)
+    if serving < len(ordered):
+        ordered, frames, days, roll_days = ordered[:serving], frames[:serving], days[:serving], roll_days[:serving - 1]
     pieces, rolls = [], []
     for i, (item, frame, day_of) in enumerate(zip(ordered, frames, days)):
         start = roll_days[i - 1] if i else None

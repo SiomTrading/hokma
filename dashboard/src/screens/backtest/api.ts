@@ -142,6 +142,8 @@ export const paths = {
   params: (strategy: string) => `/api/verdict/strategies/${enc(strategy)}/params`,
   trades: (runId: number) => `/api/verdict/runs/${runId}/trades`,
   trials: (optId: number) => `/api/verdict/optimizations/${optId}/trials`,
+  feeTables: "/api/verdict/fee-tables",
+  dataSources: "/api/verdict/data-sources",
   codeStrategies: "/api/strategy-code?stage=owner_reviewed",
   latest: (strategy: string, version: number) => `/api/verdict/${enc(strategy)}/${version}`,
   questions: (strategy: string, version: number) => `/api/verdict/${enc(strategy)}/${version}/questions`,

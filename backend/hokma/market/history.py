@@ -377,6 +377,36 @@ class ConnectedSource:
             out.append(pid)
         return out
 
+    def connected(self) -> list[tuple[str, str]]:
+        """(id, name) of the providers that serve bars and are connected now (enabled, with their key, signed in): the ones the chart can draw from. The first one is
+        the one the owner chose as the source of live data when it is among them (task 3447)."""
+        out = []
+        for pid in self._fetchers:
+            spec = self._catalog.get(pid)
+            if spec is None or pid not in HISTORY_CLASSES or not self._config.is_enabled(pid) or (spec.needs_key and not self._config.has_key(pid)):
+                continue
+            if spec.auth == "oauth" and not getattr(self._config, "signed_in", lambda _id: True)(pid):
+                continue
+            out.append((pid, spec.name))
+        chosen = getattr(self._config, "data_source", lambda: None)()
+        return sorted(out, key=lambda item: item[0] != chosen)
+
+    def history_from(self, source_id: str, symbol: str, timeframe: str) -> Series:
+        """The candles of ONE source and no other: a source that does not have the symbol or the length raises, it never falls to the next one (task 3447)."""
+        self._ready()
+        if source_id == "yahoo":
+            return self.fallback.history(symbol, timeframe)
+        asset = symbol_map.classify(symbol)
+        if source_id not in dict(self.connected()) or asset is None or asset not in HISTORY_CLASSES.get(source_id, ()):
+            raise MarketError(UNKNOWN_SYMBOL, 404)
+        try:
+            series = self._from(source_id, symbol, asset, timeframe)
+        except Denied as error:
+            raise MarketError(UPSTREAM, 502) from error
+        if series is None:
+            raise MarketError(UNKNOWN_SYMBOL, 404)
+        return series
+
     def drop_cached(self, symbol: str) -> None:
         """Forget what the chain kept for a symbol, so the next read asks the provider again (the closed candle of the source, SPEC-016 3.3)."""
         for pid in self._fetchers:

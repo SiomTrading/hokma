@@ -168,10 +168,14 @@ def default_source(*, fetch: Callable[..., Any] | None = None, catalog: Catalog 
     """The source of a run: bars through `data_feed` (and the catalog when there is one), continuous futures through `continuous`."""
     def source(instrument: str, spec: BacktestSpec) -> InstrumentData:
         sheet = sheet_of(instrument, spec.end.date())
+        # A run that was told its source asks that one only, and never reads the catalog of bars (it does not know where a saved series came from) (task 3447).
+        chosen = spec.data_source is not None and fetch is None
+        use_fetch = data_feed.source_fetch(spec.data_source) if chosen else fetch
+        use_catalog = None if chosen else catalog
         if instrument.startswith(CONTINUOUS):
-            frame, warnings, origin = _continuous(instrument[len(CONTINUOUS):].upper(), spec, fetch, catalog)
+            frame, warnings, origin = _continuous(instrument[len(CONTINUOUS):].upper(), spec, use_fetch, use_catalog)
             return InstrumentData(instrument, bars_of(frame), data_feed.data_hash(frame), sheet, warnings, origin)
-        loaded = data_feed.load(instrument, spec.bar, start=spec.start, end=spec.end, as_of=spec.as_of, fetch=fetch, catalog=catalog)
+        loaded = data_feed.load(instrument, spec.bar, start=spec.start, end=spec.end, as_of=spec.as_of, fetch=use_fetch, catalog=use_catalog)
         return InstrumentData(instrument, bars_of(loaded.frame), loaded.data_hash, sheet, loaded.warnings, loaded.source)
     return source
 
@@ -583,7 +587,7 @@ def spec_from_canonical(body: Mapping[str, Any]) -> BacktestSpec:
             body["strategy_id"], int(body["strategy_version"]), dict(body["params"]), body["line"], tuple(body["instruments"]), body["bar"],
             datetime.fromisoformat(body["start"]), datetime.fromisoformat(body["end"]), datetime.fromisoformat(body["as_of"]), Decimal(body["capital_usd"]),
             CostModel(**body["costs"]), FillRules(**body["fill"]), body["oms"], body["qty_mode"], body["on_conflict"], body["finalize"], body["session"],
-            body["desk_id"], body["accumulate"], int(body["seed"]))
+            body["desk_id"], body["accumulate"], int(body["seed"]), body.get("data_source"))
     except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
         raise SpecError(f"bad_spec: the saved spec cannot be read: {type(exc).__name__}: {exc}") from exc
 

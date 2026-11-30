@@ -128,13 +128,23 @@
 }
 
 /* SPEC-064: the screen like the Strategy Analyzer: setup | results in tabs | chat. */
-.bt-layout { flex: 1; min-height: 0; display: grid; grid-template-columns: 280px minmax(0, 1fr) var(--chat-w, 380px); gap: 10px; }
-.bt-layout.nochat { grid-template-columns: 280px minmax(0, 1fr) auto; }
+.bt-layout { flex: 1; min-height: 0; display: grid; grid-template-columns: var(--cfg-w, 300px) minmax(0, 1fr) var(--chat-w, 380px); gap: 10px; }
+.bt-layout.nochat { grid-template-columns: var(--cfg-w, 300px) minmax(0, 1fr) auto; }
 .bt-layout .dterm-chat, .bt-layout .dterm-split { grid-row: 1; }
 .bt-layout .dterm-chat { min-height: 0; }
-.bt-config { grid-column: 1; grid-row: 1; display: flex; flex-direction: column; gap: 10px; padding: 12px; overflow-y: auto; min-height: 0; }
+/* The wrapper holds the column, its drag bar and the popups of the chart (absolute, so the scrolling column cannot cut them). */
+.bt-config-wrap { grid-column: 1; grid-row: 1; position: relative; display: flex; min-height: 0; min-width: 0; }
+.bt-config { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px; padding: 12px; overflow-y: auto; min-height: 0; }
+.bt-config-split { position: absolute; top: 0; bottom: 0; right: -10px; width: 10px; cursor: col-resize; touch-action: none; z-index: 1; }
+.bt-config-split::after { content: ""; position: absolute; left: 4px; width: 2px; top: 0; bottom: 0; border-radius: 2px; background: transparent; transition: background 150ms ease; }
+.bt-config-split:hover::after, .bt-config-split:focus-visible::after { background: var(--acc); }
+.bt-config-split:focus-visible { outline: none; }
+.bt-pick { text-align: left; cursor: pointer; width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bt-field-bar { display: flex; flex-direction: column; gap: 4px; }
+.bt-bar-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.bt-fee-ref { margin: 0; }
 .bt-config-title { font-size: 14px; margin: 0; }
-.bt-config-dates { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.bt-config-dates { display: flex; flex-direction: column; gap: 10px; }
 .bt-config-params { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 .bt-params { width: 100%; border-collapse: collapse; font-size: 12px; }
 .bt-params th { text-align: left; font: 600 11px Montserrat, sans-serif; color: var(--t3); padding: 2px 4px; }
@@ -186,7 +196,8 @@
 
 @media (max-width: 1100px) {
   .bt-layout, .bt-layout.nochat { grid-template-columns: minmax(0, 1fr); }
-  .bt-config, .bt-center, .bt-chat-tab { grid-column: 1; grid-row: auto; }
+  .bt-config-wrap, .bt-center, .bt-chat-tab { grid-column: 1; grid-row: auto; }
+  .bt-config-split { display: none; }
   .bt-layout .dterm-chat { grid-column: 1; grid-row: auto; min-height: 420px; }
   .bt-layout .dterm-split { display: none; }
   .bt-chat-tab { writing-mode: horizontal-tb; }

@@ -1,4 +1,6 @@
 import type {
+  DataSource,
+  FeeTable,
   HeatmapResponse,
   ParamAxis,
   RunConfig,
@@ -271,12 +273,26 @@ export function fail(status: number, code: string, detail = code): Response {
 }
 
 /** The routes of a strategy with every run of the verdict 41 saved (the screen of SPEC-064 reads these). */
+/** The lists of the panel (task 3447): the commission tables and the connected sources of bars, the one in use today first. */
+export const FEE_TABLES: FeeTable[] = [
+  { id: "ibkr_futures", name: "Interactive Brokers, futuros", reference: "Interactive Brokers, US futures, per contract per side, all in", currency: "USD" },
+  { id: "schwab", name: "Charles Schwab", reference: "Public price list of the broker, per side", currency: "USD" },
+  { id: "zero", name: "Sin comisión", reference: "No commission at all", currency: "USD" },
+];
+export const DATA_SOURCES: DataSource[] = [
+  { id: "schwab", name: "Charles Schwab", default: true },
+  { id: "alpaca", name: "Alpaca Trading", default: false },
+  { id: "yahoo", name: "Yahoo Finance", default: false },
+];
+
 export function backtestRoutes(extra: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     "GET /api/verdict/strategies": STRATEGIES,
     "GET /api/verdict/strategies/ema_cross_nq/params": AXES,
     "GET /api/verdict/ema_cross_nq/3": makeVerdict(),
     "GET /api/verdict/thresholds/DT": THRESHOLDS_V4,
+    "GET /api/verdict/fee-tables": FEE_TABLES,
+    "GET /api/verdict/data-sources": DATA_SOURCES,
     "GET /api/verdict/runs/812/summary": SUMMARY,
     "GET /api/verdict/runs/812/trades": TRADES,
     "GET /api/verdict/runs/812/report": () => html("<html><body>report</body></html>"),

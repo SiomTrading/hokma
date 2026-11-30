@@ -4,7 +4,7 @@ import { Segmented } from "@/design";
 import { useI18n } from "@/i18n";
 import { loadFavorites, toggleFavorite } from "./favorites";
 import { IntervalBox } from "./IntervalBox";
-import { intervalLabel } from "./intervals";
+import { compareIntervals, intervalLabel } from "./intervals";
 
 export interface IntervalBarProps {
   /** The active interval, canonical. */
@@ -21,6 +21,8 @@ export interface IntervalBarProps {
   returnFocusRef?: RefObject<HTMLElement | null>;
   /** Where the box sits: it is `position: absolute` against the nearest positioned ancestor. */
   boxStyle?: CSSProperties;
+  /** Intervals that always show as buttons next to the favorites (the panel Backtest adds 4h), without becoming favorites of the chart. */
+  extraFavorites?: readonly string[];
 }
 
 /**
@@ -28,17 +30,18 @@ export interface IntervalBarProps {
  * interval of the grammar (`2m`, `3h`, `2D`, `1W`, ranges). The Chart screen and the Terminal of a desk both use it,
  * so they always offer the same intervals. The favorites are shared and kept in this browser.
  */
-export function IntervalBar({ value, onChange, open, initialText, onOpenChange, secondsDisabledReason, ticksDisabledReason, returnFocusRef, boxStyle }: IntervalBarProps) {
+export function IntervalBar({ value, onChange, open, initialText, onOpenChange, secondsDisabledReason, ticksDisabledReason, returnFocusRef, boxStyle, extraFavorites }: IntervalBarProps) {
   const { t } = useI18n();
   const [favorites, setFavorites] = useState<string[]>(loadFavorites);
   const moreRef = useRef<HTMLButtonElement>(null);
+  const shown = [...favorites, ...(extraFavorites ?? []).filter((tf) => !favorites.includes(tf))].sort(compareIntervals);
   return (
     <>
       <Segmented
         label={t("chart.timeframe")}
         value={value}
         onChange={onChange}
-        options={favorites.map((tf) => ({ value: tf, label: intervalLabel(tf, t) }))}
+        options={shown.map((tf) => ({ value: tf, label: intervalLabel(tf, t) }))}
       />
       <button
         ref={moreRef}

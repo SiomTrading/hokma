@@ -5,6 +5,7 @@ same fingerprint, the same data and the same seed give the same result byte for 
 """
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -81,6 +82,7 @@ class BacktestSpec:
     desk_id: int | None = None        # when set, the desk's limits and guards apply through guards_bridge (L-48, N-20)
     accumulate: bool = False          # a second entry on the same side adds to the position only when True (V-10)
     seed: int = 0
+    data_source: str | None = None    # the one source of bars of the run (schwab, alpaca, yahoo...); None is the chain of the chart. Saved only when set (task 3447)
 
     def __post_init__(self) -> None:
         validate(self)
@@ -99,7 +101,10 @@ class BacktestSpec:
             if hasattr(value, "__dataclass_fields__"):
                 return {k: plain(getattr(value, k)) for k in value.__dataclass_fields__}
             return value
-        return plain(self)
+        out = plain(self)
+        if out.get("data_source") is None:                # a spec with no chosen source keeps the fingerprint it always had
+            out.pop("data_source", None)
+        return out
 
     def fingerprint(self) -> str:
         return content_hash(self.canonical())
@@ -149,6 +154,8 @@ def validate(spec: "BacktestSpec") -> None:
         raise SpecError("costs.slippage_ticks and fill.next_open_ticks describe the same tick against: they must be equal")
     if not spec.instruments:
         raise SpecError("a backtest needs at least one instrument")
+    if spec.data_source is not None and not (isinstance(spec.data_source, str) and re.fullmatch(r"[a-z0-9_]{1,40}", spec.data_source)):
+        raise SpecError("data_source is the id of a source: lowercase letters, digits and underscores")
 
 
 def round_qty(qty: Decimal, sheet: ContractSheet, *, mode: str = "integer", lot: Decimal = Decimal(1)) -> tuple[Decimal, tuple[str, ...]]:

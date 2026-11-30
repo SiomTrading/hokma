@@ -84,7 +84,7 @@ describe("Chat fijo de Backtest", () => {
     await mount();
     await userEvent.setup().click(screen.getByRole("button", { name: t("desks.chat.hide") }));
     expect(screen.queryByRole("textbox", { name: t("desks.chat.input") })).toBeNull();
-    expect(screen.queryByRole("separator")).toBeNull();
+    expect(screen.queryByRole("separator", { name: t("desks.terminal.resize") })).toBeNull();
     expect(localStorage.getItem("hokma.desk.backtest.chatHidden")).toBe("1");
     cleanup();
     mockApi(routes());

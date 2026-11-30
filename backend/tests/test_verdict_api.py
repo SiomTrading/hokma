@@ -507,7 +507,7 @@ def test_the_strategies_carry_the_setup_of_their_last_run_for_the_panel(client, 
     spec = json.loads(rows(world, "SELECT spec_json FROM backtest_runs WHERE kind = 'run' AND strategy_id = :s ORDER BY id DESC LIMIT 1", s=first["strategy_id"])[0]["spec_json"])
     assert first["run_id"] == rows(world, "SELECT MAX(id) AS i FROM backtest_runs WHERE kind = 'run' AND strategy_id = :s AND parent_id IS NULL", s=first["strategy_id"])[0]["i"]
     assert first["config"] == {"instruments": spec["instruments"], "bar": spec["bar"], "start": spec["start"], "end": spec["end"], "capital_usd": spec["capital_usd"],
-                               "fee_table": spec["costs"]["fee_table"], "params": spec["params"]}
+                               "fee_table": spec["costs"]["fee_table"], "params": spec["params"], "data_source": spec.get("data_source")}
 
 
 def test_a2_run_makes_a_new_run_with_fresh_data_and_says_why_when_it_cannot(client, world, monkeypatch):
@@ -638,3 +638,50 @@ def test_a7_the_chat_of_a_version_is_one_conversation_and_another_version_has_it
     assert body["agent_slug"] == "hokma" and body["title"] == "Backtest cross v1" and body["model"] == "sonnet"
     stored = rows(world, "SELECT agent_slug, title, project_id FROM conversations WHERE id = :i", i=body["conversation_id"])[0]
     assert (stored["agent_slug"], stored["title"], stored["project_id"]) == ("hokma", "Backtest cross v1", None)
+
+
+# ---- task 3447: commission tables, sources of data ------------------------------------------------------------------------------------------------
+
+def test_the_fee_tables_come_as_a_list_with_a_readable_name_and_a_short_reference(client):
+    from hokma.broker import fees
+
+    assert client.get("/api/verdict/fee-tables").status_code == 401
+    es = get(client, "/api/verdict/fee-tables", headers={**TOKEN, "Accept-Language": "es"}).json()
+    assert [row["id"] for row in es] == list(fees.tables())
+    by_id = {row["id"]: row for row in es}
+    assert by_id["ibkr_futures"]["name"] == "Interactive Brokers, futuros" and by_id["zero"]["name"] == "Sin comisión"
+    assert by_id["ibkr_futures"]["reference"].startswith("Interactive Brokers, US futures") and len(by_id["schwab"]["reference"]) <= 160
+    assert all(row["name"] and row["reference"] for row in es)
+    en = get(client, "/api/verdict/fee-tables", headers={**TOKEN, "Accept-Language": "en"}).json()
+    assert {row["id"]: row["name"] for row in en}["ibkr_futures"] == "Interactive Brokers, futures"
+
+
+def test_the_sources_list_has_the_one_in_use_first_and_a_run_asks_only_what_is_in_it(client, world, monkeypatch):
+    from hokma.market import api as market_api
+
+    class Chain:
+        name = "Yahoo Finance"
+
+        def connected(self):
+            return [("schwab", "Charles Schwab"), ("alpaca", "Alpaca Trading")]
+
+    monkeypatch.setattr(market_api, "get_source", lambda: Chain())
+    assert client.get("/api/verdict/data-sources").status_code == 401
+    listed = get(client, "/api/verdict/data-sources").json()
+    assert listed == [{"id": "schwab", "name": "Charles Schwab", "default": True}, {"id": "alpaca", "name": "Alpaca Trading", "default": False},
+                      {"id": "yahoo", "name": "Yahoo Finance", "default": False}]
+    before = count(world, "backtest_runs")
+    error(client.post("/api/verdict/run", headers=OWNER, json={**RUN, "data_source": "finnhub"}), 400, "bad_input")
+    error(client.post("/api/verdict/run", headers=OWNER, json={**RUN, "data_source": "NOT A SOURCE"}), 400, "bad_input")
+    assert count(world, "backtest_runs") == before
+
+
+def test_a_spec_without_a_source_keeps_its_fingerprint_and_one_with_it_saves_it():
+    from hokma.backtest import runner
+
+    spec = backtest_tools.build_spec({**RUN, "start": "2026-01-05", "end": "2026-02-05", "line": "DT", "version": 1})
+    assert "data_source" not in spec.canonical() and spec.data_source is None
+    chosen = backtest_tools.build_spec({**RUN, "start": "2026-01-05", "end": "2026-02-05", "line": "DT", "data_source": "schwab"})
+    assert chosen.canonical()["data_source"] == "schwab" and chosen.fingerprint() != spec.fingerprint()
+    assert runner.spec_from_canonical(json.loads(json.dumps(chosen.canonical()))).data_source == "schwab"
+    assert runner.spec_from_canonical(spec.canonical()).data_source is None

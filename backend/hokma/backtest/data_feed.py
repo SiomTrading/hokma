@@ -57,7 +57,7 @@ def data_hash(frame: pd.DataFrame) -> str:
 
 
 def market_symbol(symbol: str) -> str:
-    """The symbol the market source understands: a share or an ETF canonical id (`EQ:AAPL`, `ETF:SPY`) is asked as its ticker, and an exact future
+    """The symbol the market source understands: a share or an ETF canonical id (`EQ:AAPL`, `ETF:SPY`) and a crypto pair (`CRY:BTC-USD`) are asked as their ticker, and an exact future
     (`FUT:NQ:2026-12`) as the key of the broker for that contract (`/NQZ26`, `hokma.contracts.symbols`). Any other id goes as it is
     (the market source answers unknown_symbol and the run says so)."""
     kind, _, rest = symbol.partition(":")
@@ -68,13 +68,28 @@ def market_symbol(symbol: str) -> str:
             return contract_symbols.to_provider(symbol, "schwab")
         except Exception:                                   # noqa: BLE001 - an id that cannot be written for the provider goes as it is
             return symbol
-    return rest if kind in ("EQ", "ETF") and rest and ":" not in rest else symbol
+    return rest if kind in ("EQ", "ETF", "CRY") and rest and ":" not in rest else symbol
 
 
 def _default_fetch(symbol: str, interval: str, *, start: datetime, end: datetime, as_of: datetime) -> DataResult:
     import hokma.data as hokma_data
 
     return hokma_data.bars(market_symbol(symbol), interval, start=start, end=end, as_of=as_of)
+
+
+def source_fetch(source_id: str) -> Callable[..., DataResult]:
+    """The fetch of a run that was told its source (the list "Fuente de datos" of the panel): the bars come from that one source of `hokma.market` and from no other. A source
+    that does not have the asset or the length answers no data, and the run says which source and why; nothing falls to another source (task 3447)."""
+    def fetch(symbol: str, interval: str, *, start: datetime, end: datetime, as_of: datetime) -> DataResult:
+        from dataclasses import replace
+
+        from hokma.data.providers import BarService
+
+        service = BarService({source_id: ohlcv.market_fetcher_for(source_id)})
+        result = ohlcv.bars(f"{source_id}|{market_symbol(symbol)}", interval, start=start, end=end, as_of=as_of, service=service)
+        name = result.meta.get("market_source") if result.ok else None
+        return replace(result, source=str(name)) if name else result
+    return fetch
 
 
 def _checked(symbol: str, interval: str, *, start: datetime, end: datetime, as_of: datetime, fetch: Callable[..., DataResult] | None) -> tuple[pd.DataFrame, DataResult]:

@@ -37,15 +37,32 @@ def normalize_interval(interval: str) -> str:
 # ---------------------------------------------------------------------------------------------------- the market source
 def market_fetcher(symbol: str, interval: str) -> RawBars:
     """The bar source behind `bars()`: the public API of `hokma.market`. One call, no connection of its own."""
+    return _market_fetch(None, symbol, interval)
+
+
+def market_fetcher_for(source_id: str) -> Callable[[str, str], RawBars]:
+    """The bar source of ONE provider of `hokma.market` (`schwab`, `alpaca`, `yahoo`...): when it has no bars the answer is no data, never another provider (task 3447)."""
+    return lambda symbol, interval: _market_fetch(source_id, symbol, interval)
+
+
+def _market_fetch(source_id: str | None, symbol: str, interval: str) -> RawBars:
     from hokma.market import api as market_api
     from hokma.market.errors import (BAD_RESPONSE, INTERVAL_UNAVAILABLE, NETWORK, RATE_LIMITED, UNKNOWN_SYMBOL, UPSTREAM,
                                      MarketError)
 
     try:
-        series = market_api.get_source().history(symbol, interval)
+        source = market_api.get_source()
+        if source_id is None:
+            series = source.history(symbol, interval)
+        elif hasattr(source, "history_from"):
+            series = source.history_from(source_id, symbol, interval)
+        elif source_id == "yahoo":
+            series = source.history(symbol, interval)
+        else:
+            raise MarketError(UNKNOWN_SYMBOL, 404)
     except MarketError as error:
         if error.code in (UNKNOWN_SYMBOL, INTERVAL_UNAVAILABLE):
-            raise NoDataError(symbol, None, error.code) from error
+            raise NoDataError(symbol, None, f"source_{source_id}_has_no_bars:{error.code}" if source_id else error.code) from error
         reason = sentinels.REASON_RATE_LIMITED if error.code == RATE_LIMITED else sentinels.REASON_UNREACHABLE
         if error.code not in (RATE_LIMITED, NETWORK, UPSTREAM, BAD_RESPONSE):
             reason = error.code

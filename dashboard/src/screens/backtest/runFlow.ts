@@ -31,7 +31,7 @@ export async function execute(plan: Plan, hooks: Hooks): Promise<number | null> 
     const found = await verdictApi.optimize({ ...plan.base, space: plan.space });
     if (!found.best) throw new ApiError(400, "no_valid_trial", "");
     hooks.optimized(found.run_id);
-    params = found.best.params;
+    params = { ...plan.base.params, ...found.best.params };       // what the grid leaves fixed (the contracts) stays with the best point
   }
   hooks.phase("running");
   const ran = await verdictApi.run({ ...plan.base, params });

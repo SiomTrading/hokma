@@ -211,6 +211,15 @@ def _line_of(strategy_id: str, version: int, asked: Any) -> str:
     return asked
 
 
+def _source_id(value: Any) -> str | None:
+    """The source of the bars the run was told to use (task 3447): an id of the list of sources, or none."""
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str) or not re.fullmatch(r"[a-z0-9_]{1,40}", value):
+        raise ToolError("bad_input", "data_source is the id of a source such as schwab or yahoo")
+    return value
+
+
 def build_spec(a: Mapping[str, Any]):
     """The `BacktestSpec` of the arguments. The cut in time is the end of the run, the line comes from the saved spec and the fill rules are checked
     by `FillRules` itself."""
@@ -237,7 +246,8 @@ def build_spec(a: Mapping[str, Any]):
     ticks = _whole(a.get("slippage_ticks", 1), "slippage_ticks", 0, 100)
     return BacktestSpec(strategy_id, version, _params(a.get("params")), _line_of(strategy_id, version, a.get("line")), tuple(instruments), a["bar"], start, end,
                         end, _money(a["capital_usd"], "capital_usd"), CostModel(a["fee_table"], ticks, a.get("impact", "none")), _fill(a.get("fill"), ticks),
-                        finalize=a.get("finalize", "mark_to_market"), session=a.get("session"), seed=_whole(a.get("seed", 0), "seed", 0, 2**31 - 1))
+                        finalize=a.get("finalize", "mark_to_market"), session=a.get("session"), seed=_whole(a.get("seed", 0), "seed", 0, 2**31 - 1),
+                        data_source=_source_id(a.get("data_source")))
 
 
 def _space_of(a: Mapping[str, Any]):

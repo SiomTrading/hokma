@@ -7,7 +7,8 @@ import type { Call } from "@/screens/system/testkit";
 import { renderWithApp } from "@/test/utils";
 import { BacktestScreen } from "./BacktestScreen";
 import { resetOwnerGate } from "./api";
-import { backtestRoutes, fail } from "./testkit";
+import { CONFIG_WIDTH_DEFAULT } from "./configPrefs";
+import { AXES, STRATEGIES, backtestRoutes, fail, makeVerdict } from "./testkit";
 
 beforeEach(() => {
   setLocale("es");
@@ -29,8 +30,8 @@ describe("Panel Configuracion", () => {
     renderWithApp(<BacktestScreen {...PROPS} />);
     expect(await ready()).toHaveValue("12");
     expect(screen.getByRole("textbox", { name: "slow " + t("verdict.cfg.param.value") })).toHaveValue("40");
-    expect(screen.getByRole("textbox", { name: t("verdict.cfg.instrument") })).toHaveValue("CONT:NQ");
-    expect(screen.getByRole("combobox", { name: t("verdict.cfg.bar") })).toHaveValue("5m");
+    expect(screen.getByText("NQ (cont.)")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "5m" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByLabelText(t("verdict.cfg.to"))).toHaveValue(DAY);
     expect((document.querySelector(".bt-config-adv") as HTMLDetailsElement).open).toBe(false);
     await userEvent.click(screen.getByRole("radio", { name: t("verdict.cfg.mode.optimize") }));
@@ -46,11 +47,12 @@ describe("Panel Configuracion", () => {
     renderWithApp(<BacktestScreen {...PROPS} />);
     await userEvent.clear(await ready());
     await userEvent.type(await ready(), "14");
+    await waitFor(() => expect(screen.getByRole("combobox", { name: t("verdict.cfg.source") })).toHaveValue("schwab"));
     await userEvent.click(screen.getByRole("button", { name: t("verdict.cfg.execute") }));
     await waitFor(() => expect(writes(calls).map((c) => c.path)).toEqual(["/api/verdict/run", "/api/verdict/ema_cross_nq/3/evaluate"]));
     expect(writes(calls)[0]?.body).toEqual({
       strategy_id: "ema_cross_nq", version: 3, instruments: ["CONT:NQ"], bar: "5m", start: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/), end: DAY, capital_usd: 100000, fee_table: "ibkr_futures",
-      params: { fast: 14, slow: 40 },
+      params: { fast: 14, slow: 40 }, data_source: "schwab",
     });
     expect(calls.some((c) => c.path.endsWith("/rerun") || c.path.endsWith("/recompute"))).toBe(false);
     expect(await screen.findByText(t("verdict.screen.evaluating"))).toBeInTheDocument();
@@ -120,7 +122,146 @@ describe("Panel Configuracion", () => {
     expect(calls.some((c) => c.path === "/api/strategy-code?stage=owner_reviewed")).toBe(true);
     await userEvent.selectOptions(select, "u_str012_v3@1");
     expect(await screen.findByRole("textbox", { name: "length " + t("verdict.cfg.param.value") })).toHaveValue("20");
-    expect(screen.getByRole("textbox", { name: t("verdict.cfg.instrument") })).toHaveValue("CONT:NQ");
+    expect(screen.getByText("NQ (cont.)")).toBeInTheDocument();
     expect(screen.getByLabelText(t("verdict.cfg.capital"))).toHaveValue("100000");
+  });
+
+  it("the panel widens by dragging its edge or with the arrow keys, and the next visit remembers the width", async () => {
+    mockApi(backtestRoutes());
+    localStorage.removeItem("hokma.backtest.configWidth");
+    const first = renderWithApp(<BacktestScreen {...PROPS} />);
+    await ready();
+    const layout = () => document.querySelector(".bt-layout") as HTMLElement;
+    expect(layout().style.getPropertyValue("--cfg-w")).toBe(`${CONFIG_WIDTH_DEFAULT}px`);
+    const bar = screen.getByRole("separator", { name: t("verdict.cfg.resize") });
+    bar.focus();
+    await userEvent.keyboard("{ArrowRight}{ArrowRight}");
+    expect(layout().style.getPropertyValue("--cfg-w")).toBe(`${CONFIG_WIDTH_DEFAULT + 40}px`);
+    expect(localStorage.getItem("hokma.backtest.configWidth")).toBe(String(CONFIG_WIDTH_DEFAULT + 40));
+    first.unmount();
+    renderWithApp(<BacktestScreen {...PROPS} />);
+    await ready();
+    expect(layout().style.getPropertyValue("--cfg-w")).toBe(`${CONFIG_WIDTH_DEFAULT + 40}px`);
+    localStorage.removeItem("hokma.backtest.configWidth");
+  });
+
+  it("Desde and Hasta are two fields one under the other, both reachable", async () => {
+    mockApi(backtestRoutes());
+    renderWithApp(<BacktestScreen {...PROPS} />);
+    await ready();
+    const dates = document.querySelector(".bt-config-dates") as HTMLElement;
+    expect(within(dates).getByLabelText(t("verdict.cfg.from"))).toBeInTheDocument();
+    expect(within(dates).getByLabelText(t("verdict.cfg.to"))).toBeInTheDocument();
+  });
+
+  it("the instrument is picked with the search of the chart, one asset, and the run names it by its canonical id", async () => {
+    const calls = mockApi(
+      backtestRoutes({
+        "GET /api/market/symbols": { items: [{ symbol: "AAPL", name: "Apple Inc.", kind: "equity", exchange: "NASDAQ", asset_class: "equity" }, { symbol: "^GSPC", name: "S&P 500", kind: "index", exchange: "SNP" }], suggested: true, live_classes: [] },
+        "POST /api/verdict/run": { run_id: 915, status: "done" },
+        "POST /api/verdict/ema_cross_nq/3/evaluate": { job_id: 9, state: "queued" },
+      }),
+    );
+    renderWithApp(<BacktestScreen {...PROPS} />);
+    await ready();
+    await userEvent.click(screen.getByText("NQ (cont.)"));
+    await userEvent.click(await screen.findByText("^GSPC"));
+    expect(await screen.findByText(/no se puede correr en un backtest/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: t("verdict.cfg.execute") })).toBeDisabled();
+    await userEvent.click(screen.getByText(t("verdict.cfg.instrument.pick")));
+    await userEvent.click(await screen.findByText("AAPL"));
+    expect(screen.queryByText(/no se puede correr en un backtest/)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: t("verdict.cfg.execute") }));
+    await waitFor(() => expect(writes(calls)[0]?.body).toMatchObject({ instruments: ["EQ:AAPL"] }));
+  });
+
+  it("the time frame is the one of the chart with 4h and the + box; a range says that the source gives none and turns Ejecutar off", async () => {
+    const calls = mockApi(backtestRoutes({ "POST /api/verdict/run": { run_id: 916, status: "done" }, "POST /api/verdict/ema_cross_nq/3/evaluate": { job_id: 9, state: "queued" } }));
+    renderWithApp(<BacktestScreen {...PROPS} />);
+    await ready();
+    await userEvent.click(screen.getByRole("button", { name: "4h" }));
+    await userEvent.click(screen.getByRole("button", { name: t("verdict.cfg.execute") }));
+    await waitFor(() => expect(writes(calls)[0]?.body).toMatchObject({ bar: "4h" }));
+    await userEvent.click(screen.getByTestId("interval-more"));
+    await userEvent.type(await screen.findByRole("combobox", { name: t("chart.interval.label") }), "2.5rp{Enter}");
+    expect(await screen.findByText(t("verdict.cfg.bar.range"))).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: t("verdict.cfg.execute") })).toBeDisabled();
+  });
+
+  it("the commissions are a list with every table of the server, readable name and its short reference", async () => {
+    const calls = mockApi(backtestRoutes({ "POST /api/verdict/run": { run_id: 917, status: "done" }, "POST /api/verdict/ema_cross_nq/3/evaluate": { job_id: 9, state: "queued" } }));
+    renderWithApp(<BacktestScreen {...PROPS} />);
+    await ready();
+    await userEvent.click(screen.getByText(t("verdict.cfg.advanced")));
+    const select = await screen.findByRole("combobox", { name: t("verdict.cfg.fees") });
+    expect(within(select).getAllByRole("option").map((o) => o.textContent)).toEqual(["Interactive Brokers, futuros", "Charles Schwab", "Sin comisión"]);
+    expect(screen.getByText("Interactive Brokers, US futures, per contract per side, all in")).toBeInTheDocument();
+    await userEvent.selectOptions(select, "schwab");
+    expect(screen.getByText("Public price list of the broker, per side")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: t("verdict.cfg.execute") }));
+    await waitFor(() => expect(writes(calls)[0]?.body).toMatchObject({ fee_table: "schwab" }));
+  });
+
+  it("the data source is a list of the connected ones with the one in use first; the run carries it and only it", async () => {
+    const calls = mockApi(backtestRoutes({ "POST /api/verdict/run": { run_id: 918, status: "done" }, "POST /api/verdict/ema_cross_nq/3/evaluate": { job_id: 9, state: "queued" } }));
+    renderWithApp(<BacktestScreen {...PROPS} />);
+    await ready();
+    const select = await screen.findByRole("combobox", { name: t("verdict.cfg.source") });
+    await waitFor(() => expect(select).toHaveValue("schwab"));
+    expect(within(select).getAllByRole("option").map((o) => o.textContent)).toEqual(["Charles Schwab", "Alpaca Trading", "Yahoo Finance"]);
+    await userEvent.selectOptions(select, "alpaca");
+    await userEvent.click(screen.getByRole("button", { name: t("verdict.cfg.execute") }));
+    await waitFor(() => expect(writes(calls)[0]?.body).toMatchObject({ data_source: "alpaca" }));
+  });
+
+  it("the contracts go to the run as the sizer fixed_contracts, stay fixed when optimizing, and must be a whole number from 1", async () => {
+    const calls = mockApi(
+      backtestRoutes({
+        "GET /api/verdict/strategies": [{ ...STRATEGIES[0]!, strategy_id: "u_str001_v1" }],
+        "GET /api/verdict/strategies/u_str001_v1/params": AXES,
+        "GET /api/verdict/u_str001_v1/3": makeVerdict({ strategy_id: "u_str001_v1" }),
+        "POST /api/verdict/optimize": { run_id: 819, status: "done", best: { params: { fast: 8, slow: 20 }, status: "done", objective: 1, run_id: 5, source: "run", error: null } },
+        "POST /api/verdict/run": { run_id: 914, status: "done" },
+        "POST /api/verdict/u_str001_v1/3/evaluate": { job_id: 9, state: "queued" },
+      }),
+    );
+    renderWithApp(<BacktestScreen {...PROPS} params={{ strategy: "u_str001_v1", version: "3" }} />);
+    await ready();
+    const field = screen.getByLabelText(t("verdict.cfg.contracts"));
+    expect(field).toHaveValue(1);
+    await userEvent.clear(field);
+    await userEvent.type(field, "0");
+    expect(screen.getByRole("button", { name: t("verdict.cfg.execute") })).toBeDisabled();
+    await userEvent.clear(field);
+    await userEvent.type(field, "3");
+    await userEvent.click(screen.getByRole("button", { name: t("verdict.cfg.execute") }));
+    await waitFor(() => expect(writes(calls)[0]?.body).toMatchObject({ params: { fast: 12, slow: 40, sizer: "fixed_contracts", sizer_n: 3 } }));
+  });
+
+  it("an optimization leaves the contracts fixed: they are not an axis, they go with the grid and with the final run", async () => {
+    const calls = mockApi(
+      backtestRoutes({
+        "GET /api/verdict/strategies": [{ ...STRATEGIES[0]!, strategy_id: "u_str001_v1" }],
+        "GET /api/verdict/strategies/u_str001_v1/params": AXES,
+        "GET /api/verdict/u_str001_v1/3": makeVerdict({ strategy_id: "u_str001_v1" }),
+        "POST /api/verdict/optimize": { run_id: 819, status: "done", best: { params: { fast: 8, slow: 20 }, status: "done", objective: 1, run_id: 5, source: "run", error: null } },
+        "POST /api/verdict/run": { run_id: 914, status: "done" },
+        "POST /api/verdict/u_str001_v1/3/evaluate": { job_id: 9, state: "queued" },
+      }),
+    );
+    renderWithApp(<BacktestScreen {...PROPS} params={{ strategy: "u_str001_v1", version: "3" }} />);
+    await ready();
+    const field = screen.getByLabelText(t("verdict.cfg.contracts"));
+    await userEvent.clear(field);
+    await userEvent.type(field, "3");
+    await userEvent.click(screen.getByRole("radio", { name: t("verdict.cfg.mode.optimize") }));
+    expect(screen.queryByRole("textbox", { name: /sizer_n/ })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: t("verdict.cfg.execute") }));
+    await waitFor(() => expect(writes(calls).map((c) => c.path)).toEqual(["/api/verdict/optimize", "/api/verdict/run", "/api/verdict/u_str001_v1/3/evaluate"]));
+    const grid = writes(calls).find((c) => c.path === "/api/verdict/optimize");
+    expect((grid?.body as { params: unknown }).params).toMatchObject({ sizer: "fixed_contracts", sizer_n: 3 });
+    expect(((grid?.body as { space: { axes: { name: string }[] } }).space.axes).map((a) => a.name)).toEqual(["fast", "slow"]);
+    const final = writes(calls).filter((c) => c.path === "/api/verdict/run").at(-1);
+    expect((final?.body as { params: unknown }).params).toEqual({ fast: 8, slow: 20, sizer: "fixed_contracts", sizer_n: 3 });
   });
 });

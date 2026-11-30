@@ -24,7 +24,7 @@ from hokma.factory import library_catalog, questions, thresholds
 from hokma.factory import verdict as factory_verdict
 from hokma.i18n import t
 from hokma.status.auth import require_token
-from hokma.verdict import service
+from hokma.verdict import panel_lists, service
 
 OWNER = "owner"
 CHAT_AGENT, CHAT_MODEL = "hokma", "sonnet"                     # the chat of the panel Backtest is the main agent, who has the tools `backtest_result` and `backtest_status`
@@ -142,6 +142,7 @@ class RunBody(BaseModel):
     capital_usd: float | str
     fee_table: str = Field(min_length=1, max_length=40)
     params: dict[str, Any] | None = Field(default=None, max_length=32)
+    data_source: str | None = Field(default=None, max_length=40)       # the one source of the bars (task 3447); none is the chain of the chart
 
 
 class OptimizeBody(RunBody):
@@ -161,7 +162,7 @@ _LAST_VERDICTS = ("SELECT v.id, v.strategy_id, v.strategy_version, v.verdict, v.
 def _config_of(spec: dict[str, Any]) -> dict[str, Any]:
     """What the panel Configuration shows first for a version: the setup of its last run (SPEC-064 2.1)."""
     return {"instruments": spec["instruments"], "bar": spec["bar"], "start": spec["start"], "end": spec["end"], "capital_usd": spec["capital_usd"],
-            "fee_table": spec["costs"]["fee_table"], "params": spec["params"]}
+            "fee_table": spec["costs"]["fee_table"], "params": spec["params"], "data_source": spec.get("data_source")}
 
 
 @router.get("/api/verdict/strategies")
@@ -192,6 +193,27 @@ def strategy_params(strategy_id: str) -> list[dict[str, Any]]:
         return []
     defaults = pandas_flow.defaults_for(strategy_id)
     return [{**axis.to_dict(), "default": defaults.get(axis.name)} for axis in found.axes]
+
+
+@router.get("/api/verdict/fee-tables")
+def fee_tables(request: Request) -> list[dict[str, Any]]:
+    """Every commission table for the list of the panel: its file name (`id`, what a run sends as `fee_table`), the readable name of the broker and the first sentence of its
+    reference. Read only (task 3447)."""
+    return panel_lists.fee_tables(_language(request))
+
+
+@router.get("/api/verdict/data-sources")
+def data_sources_list() -> list[dict[str, Any]]:
+    """The sources of bars the owner can pick for a run, the one in use today first (task 3447)."""
+    return panel_lists.data_sources()
+
+
+def _check_source(chosen: str | None) -> None:
+    """A source that is not in the list is refused before anything runs: the run uses the one that was asked, or it does not run (task 3447)."""
+    if chosen and chosen not in {item["id"] for item in panel_lists.data_sources()}:
+        from hokma.kit.tool_registry import ToolError
+
+        raise ToolError("bad_input", f"data_source_not_connected: {chosen!r} is not a source connected now; pick one of the list")
 
 
 @router.get("/api/verdict/library")
@@ -399,6 +421,7 @@ def run_now(body: RunBody) -> dict[str, Any]:
     end that was asked for. The answer is the one of the tool `backtest_run`; the screen evaluates that run next (SPEC-064 A2)."""
     from hokma.kit import backtest_tools
 
+    _check_source(body.data_source)
     args = _fresh_args(body)
     backtest_tools._drop_market_cache(backtest_tools.build_spec(args))
     return backtest_tools._run(**args)
@@ -410,6 +433,7 @@ def optimize_now(body: OptimizeBody) -> dict[str, Any]:
     optimization and its `best` point (SPEC-064 A3)."""
     from hokma.kit import backtest_tools
 
+    _check_source(body.data_source)
     args = _fresh_args(body)
     backtest_tools._drop_market_cache(backtest_tools.build_spec(args))
     return backtest_tools._optimize(**args, space=body.space, method="grid", objective="net_pnl", n_trials=backtest_tools.build_space(body.space).size)
