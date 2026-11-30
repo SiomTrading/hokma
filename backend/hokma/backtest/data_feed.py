@@ -145,7 +145,8 @@ def load(symbol: str, bar: str, *, start: datetime, end: datetime, as_of: dateti
         frame, result, warnings = _derived(symbol, interval, start=start, end=end, as_of=as_of, fetch=fetch)
     if catalog is not None and key is not None:
         catalog.put(key, frame)
-    return LoadedBars(symbol, bar, frame, data_hash(frame), result.source, warnings)
+    # The run names the provider that really served the bars (`Charles Schwab`, `Yahoo Finance`), never the internal id of the service (`hokma_market`).
+    return LoadedBars(symbol, bar, frame, data_hash(frame), str(result.meta.get("market_source") or result.source), warnings)
 
 
 def _derived(symbol: str, interval: TimeInterval, *, start: datetime, end: datetime, as_of: datetime,

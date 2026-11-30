@@ -14,7 +14,8 @@ const TICKER = /^[A-Z0-9^=.\-]{1,20}$/;
 export const SEARCH_CLASSES: ReadonlyArray<SearchClass | ""> = ["", "future", "equity", "crypto", "forex", "index"];
 
 export interface AssetSearchProps {
-  onPick: (symbol: string) => void;
+  /** `name` is the name of the asset when the search knows it (the panel Backtest shows it next to the symbol). */
+  onPick: (symbol: string, name?: string) => void;
   autoFocus?: boolean;
   compact?: boolean;
   /**
@@ -99,9 +100,9 @@ export function AssetSearch({ onPick, autoFocus, compact, variant = "screen", in
   }, [query, assetClass, retry, t]);
 
   const pick = useCallback(
-    (symbol: string) => {
+    (symbol: string, name?: string) => {
       pushRecent(symbol);
-      onPick(symbol);
+      onPick(symbol, name);
     },
     [onPick],
   );
@@ -141,14 +142,14 @@ export function AssetSearch({ onPick, autoFocus, compact, variant = "screen", in
     const chosen = popover && active >= 0 ? rows[active] : undefined;
     if (chosen) {
       event.preventDefault();
-      pick(chosen.symbol);
+      pick(chosen.symbol, chosen.name);
       return;
     }
     if (direct && TICKER.test(direct)) {
       event.preventDefault();
       const fresh = !suggested && !loading; // results that belong to what was typed
       const match = fresh ? (items.find((item) => item.symbol.toUpperCase() === direct) ?? items[0]) : undefined;
-      pick(match?.symbol ?? direct);
+      pick(match?.symbol ?? direct, match?.name);
     }
   };
 
@@ -165,7 +166,7 @@ export function AssetSearch({ onPick, autoFocus, compact, variant = "screen", in
       className={cx("chart-opt", index === active && "active")}
       title={row.name ? `${row.name}${row.exchange ? ` (${row.exchange})` : ""}` : row.symbol}
       onMouseDown={(event) => event.preventDefault()}
-      onClick={() => pick(row.symbol)}
+      onClick={() => pick(row.symbol, row.name)}
     >
       <span className="mono">{row.symbol}</span>
       {row.name ? <span className="name">{row.name}</span> : null}
@@ -252,7 +253,7 @@ export function AssetSearch({ onPick, autoFocus, compact, variant = "screen", in
         {!popover && !error && items.length > 0 ? (
           <div role="group" className="chart-menu-list" aria-label={suggested ? t("chart.search.suggested") : t("chart.search.results")}>
             {items.map((item) => (
-              <MenuItem key={item.symbol} dotColor="var(--org)" hint={`${t(`chart.kind.${item.kind}`)}`} onClick={() => pick(item.symbol)} title={`${item.name} (${item.exchange})`}>
+              <MenuItem key={item.symbol} dotColor="var(--org)" hint={`${t(`chart.kind.${item.kind}`)}`} onClick={() => pick(item.symbol, item.name)} title={`${item.name} (${item.exchange})`}>
                 <span className="mono">{item.symbol}</span>
                 <span className="p" style={{ fontSize: 12, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0, flex: "0 1 auto" }}>
                   {item.name}
@@ -290,8 +291,8 @@ export function AssetSearch({ onPick, autoFocus, compact, variant = "screen", in
 }
 
 export interface AssetSearchPopoverProps {
-  /** Receives the symbol picked. The popover closes right after and gives the focus back. */
-  onPick: (symbol: string) => void;
+  /** Receives the symbol picked (and its name when known). The popover closes right after and gives the focus back. */
+  onPick: (symbol: string, name?: string) => void;
   onClose: () => void;
   initialQuery?: string;
   returnFocusRef?: RefObject<HTMLElement | null>;
@@ -304,8 +305,8 @@ export interface AssetSearchPopoverProps {
 export function AssetSearchPopover({ onPick, onClose, initialQuery, returnFocusRef, triggerRef, style, className }: AssetSearchPopoverProps) {
   const { t } = useI18n();
   const choose = useCallback(
-    (symbol: string) => {
-      onPick(symbol);
+    (symbol: string, name?: string) => {
+      onPick(symbol, name);
       onClose();
       returnFocus(returnFocusRef);
     },

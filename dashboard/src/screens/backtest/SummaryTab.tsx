@@ -5,7 +5,7 @@ import { useI18n } from "@/i18n";
 import { Empty, QueryView } from "./Block";
 import { figure, formatDate, formatNumber, formatShare, formatUsd, readFigures, toNumber } from "./format";
 import { ReportBlock } from "./ReportBlock";
-import type { RunSummary, RunTrades, SideStats } from "./types";
+import type { DataSource, RunSummary, RunTrades, SideStats } from "./types";
 
 const SOURCE = "data_source:";
 
@@ -15,18 +15,31 @@ export function sourceOf(summary: RunSummary | undefined): string | null {
   return found ? found.slice(SOURCE.length) : null;
 }
 
+/** The id of the service that served the bars of runs made before they saved the provider (`hokma_market`). */
+const SERVICE_ID = "hokma_market";
+
+/** What the line of the data names: the name of the connected source, the provider as the run saved it, or the chart for the internal service id. */
+export function sourceLabel(source: string, sources: DataSource[], chartLabel: string): string {
+  const key = source.toLowerCase();
+  const known = sources.find((s) => s.id.toLowerCase() === key || s.name.toLowerCase() === key);
+  if (known) return known.name;
+  return key === SERVICE_ID ? chartLabel : capital(source);
+}
+
 const capital = (word: string) => (word ? word[0]!.toUpperCase() + word.slice(1) : word);
 
 interface Props {
   summary: QueryState<RunSummary>;
   trades: QueryState<RunTrades>;
   runId: number;
+  /** The sources of bars connected now: the name the owner knows each one by. */
+  sources?: DataSource[] | null;
 }
 
 type Cell = (stats: NonNullable<SideStats>) => string;
 
 /** The tab Resumen (SPEC-064 2.2): the line of the data, then the figures of NinjaTrader's Strategy Analyzer in three columns: all, long and short trades. */
-export function SummaryTab({ summary, trades, runId }: Props) {
+export function SummaryTab({ summary, trades, runId, sources }: Props) {
   const { t, locale } = useI18n();
   const [report, setReport] = useState(false);
   const none = t("verdict.sum.na");
@@ -79,7 +92,7 @@ export function SummaryTab({ summary, trades, runId }: Props) {
           <>
             <p className="p bt-dataline" data-line="data">
               {t("verdict.line.data", {
-                source: source ? capital(source) : t("verdict.line.sourceUnknown"),
+                source: source ? sourceLabel(source, sources ?? [], t("verdict.line.sourceChart")) : t("verdict.line.sourceUnknown"),
                 contract: spec.instruments.join(", "),
                 bar: spec.bar,
                 from: formatDate(spec.start.slice(0, 10), locale),

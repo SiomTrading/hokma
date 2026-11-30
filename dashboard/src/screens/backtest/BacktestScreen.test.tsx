@@ -226,8 +226,24 @@ describe("States of the screen (7.3)", () => {
   it("a version that was never evaluated still shows its last run and says it has no suggestion yet", async () => {
     mockApi(routes({ "GET /api/verdict/ema_cross_nq/3": () => fail(404, "no_verdict", "none") }));
     renderWithApp(<BacktestScreen {...PROPS} params={{ strategy: "ema_cross_nq", version: "3" }} />);
-    expect(await screen.findByText(t("verdict.line.none"))).toBeInTheDocument();
+    expect(await screen.findByText(t("verdict.line.noEval"))).toBeInTheDocument();
     expect(await screen.findByRole("table", { name: t("verdict.tab.summary") })).toBeInTheDocument();
+    expect(screen.queryByText(t("verdict.line.none"))).toBeNull();
+  });
+
+  it("a run that has no readable trades says there is no run, as the tab Resumen does", async () => {
+    mockApi(routes({ "GET /api/verdict/ema_cross_nq/3": () => fail(404, "no_verdict", "none"), "GET /api/verdict/runs/812/trades": () => fail(404, "no_run", "no run") }));
+    renderWithApp(<BacktestScreen {...PROPS} params={{ strategy: "ema_cross_nq", version: "3" }} />);
+    expect(await screen.findByText(t("verdict.line.none"))).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText(t("verdict.line.noEval"))).toBeNull());
+  });
+
+  it("a run with its suggestion shows the suggestion, never the lines of no run or no evaluation", async () => {
+    mockApi(routes());
+    renderWithApp(<BacktestScreen {...PROPS} params={{ strategy: "ema_cross_nq", version: "3" }} />);
+    expect(await screen.findByRole("table", { name: t("verdict.tab.summary") })).toBeInTheDocument();
+    expect(screen.queryByText(t("verdict.line.none"))).toBeNull();
+    expect(screen.queryByText(t("verdict.line.noEval"))).toBeNull();
   });
 
   it("a run with no walk-forward says it in the drawer of the verdict and leaves the map empty with its reason", async () => {

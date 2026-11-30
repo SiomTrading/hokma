@@ -134,24 +134,91 @@
 .bt-layout .dterm-chat { min-height: 0; }
 /* The wrapper holds the column, its drag bar and the popups of the chart (absolute, so the scrolling column cannot cut them). */
 .bt-config-wrap { grid-column: 1; grid-row: 1; position: relative; display: flex; min-height: 0; min-width: 0; }
-.bt-config { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px; padding: 12px; overflow-y: auto; min-height: 0; }
+/*
+ * The setup panel, like the properties of the Strategy Analyzer. One 36 px height for every control, a 4/8 px scale, and a
+ * column that never scrolls sideways: the body scrolls up and down, the title and Ejecutar stay put. The popups hang from the
+ * wrapper (the panel does not blur its background, a backdrop filter would make it their containing block and cut them).
+ */
+.bt-config { --bt-h: 36px; flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; backdrop-filter: none; overflow: visible; }
+.bt-config-title { font-size: 14px; margin: 0; padding: 12px 16px 4px; }
+.bt-config-body { flex: 1; min-height: 0; min-width: 0; overflow-x: hidden; overflow-y: auto; padding: 0 16px 8px; display: flex; flex-direction: column; }
+.bt-config-foot { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--border); }
+.bt-config-foot .btn { width: 100%; min-height: 40px; }
+.bt-foot-hint { margin: 0; font-size: 12px; }
+.bt-config .in, .bt-config .seg button { min-height: var(--bt-h); }
+.bt-config .in { padding-top: 0; padding-bottom: 0; text-overflow: ellipsis; }
+.bt-config .sel select.in { min-width: 0; text-overflow: ellipsis; }
+.bt-config .fld { min-width: 0; gap: 4px; }
+.bt-config .lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bt-config .bt-hint { margin: 0; font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }
+.bt-config .bt-sr { position: absolute; }
+/* The title of the section already says "Estrategia": its field keeps the label for screen readers only */
+.bt-sec-strategy .fld > .lbl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+/* Folding sections */
+.bt-sec { border-top: 1px solid var(--border); }
+.bt-sec:first-of-type { border-top: 0; }
+.bt-sec-head { display: flex; align-items: center; gap: 8px; min-height: 36px; cursor: pointer; list-style: none; font: 600 11px Montserrat, sans-serif; letter-spacing: 0.08em; text-transform: uppercase; color: var(--t2); }
+.bt-sec-head::-webkit-details-marker { display: none; }
+.bt-sec-head::before { content: ""; width: 6px; height: 6px; margin: 0 4px 0 2px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(-45deg); transition: transform 150ms var(--ease-out); flex: none; }
+.bt-sec[open] > .bt-sec-head::before { transform: rotate(45deg); }
+.bt-sec-head:hover { color: var(--t1); }
+.bt-sec-head:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; border-radius: 6px; }
+.bt-sec-body { display: flex; flex-direction: column; gap: 12px; padding: 2px 0 12px; min-width: 0; }
+
+/* Label above the field; to its left once the column is wide (data-wide, set from the width of the column) */
+.bt-config[data-wide="true"] .bt-sec-body > .fld, .bt-config[data-wide="true"] .bt-config-dates > .fld { display: grid; grid-template-columns: 124px minmax(0, 1fr); align-items: center; column-gap: 12px; row-gap: 4px; }
+.bt-config[data-wide="true"] .bt-sec-body > .fld > :not(.lbl):not(.sel):not(.in):not(.bt-bar-row), .bt-config[data-wide="true"] .bt-sec-body > .fld > .err, .bt-config[data-wide="true"] .bt-sec-body > .fld > .hint { grid-column: 2; }
+.bt-config[data-wide="true"] .bt-sec-body > .bt-hint { margin-left: 136px; }
+.bt-config[data-wide="true"] .fld > .lbl { white-space: normal; line-height: 1.3; }
+.bt-config[data-wide="true"] .bt-sec-strategy .bt-sec-body > .fld { display: flex; flex-direction: column; }
+.bt-chat-tab:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.bt-pick { display: flex; align-items: center; gap: 8px; text-align: left; cursor: pointer; width: 100%; min-width: 0; overflow: hidden; white-space: nowrap; }
+.bt-pick-sym { flex: none; font-weight: 700; color: var(--t1); }
+.bt-pick-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--t3); }
+.bt-pick > svg { flex: none; margin-left: auto; color: var(--t3); }
+.bt-pick[aria-expanded="true"] { border-color: var(--acc); }
+
+.bt-bar-row { display: flex; min-width: 0; }
+.bt-bar-row .seg { flex-wrap: wrap; max-width: 100%; min-width: 0; border-radius: 14px; }
+.bt-bar-row .seg button { min-height: 30px; padding: 0 10px; }
+.bt-bar-row .ib { align-self: center; margin-left: 4px; }
+.bt-field-bar { position: static; }
+.bt-config-dates { display: grid; grid-template-columns: repeat(auto-fit, minmax(136px, 1fr)); gap: 12px 8px; }
+.bt-config[data-wide="true"] .bt-config-dates { grid-template-columns: minmax(0, 1fr); }
+.bt-config-dates .in { padding-right: 8px; }
+.bt-fee-ref { margin: 0; }
+/* The popups are solid: the fields under them must not show through */
+.bt-config .chart-pop { overflow-y: auto; z-index: 20; background: var(--bg); backdrop-filter: none; }
+
+/* Mode: two buttons like a segmented control */
+.bt-config-mode { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 3px; border-radius: 12px; background: var(--glass-subtle); border: 1px solid var(--border); font: 500 12px Montserrat, sans-serif; }
+.bt-config-mode label { position: relative; display: flex; align-items: center; justify-content: center; min-height: 30px; border-radius: 9px; color: var(--t2); cursor: pointer; min-width: 0; }
+.bt-config-mode label > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 8px; }
+.bt-config-mode input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+.bt-config-mode label:has(input:checked) { background: var(--acc); color: var(--on-acc); font-weight: 600; }
+.bt-config-mode label:has(input:disabled) { opacity: 0.45; cursor: not-allowed; }
+.bt-config-mode label:has(input:focus-visible) { outline: 2px solid var(--acc); outline-offset: 2px; }
+
+/* Parameters: columns share the width, numbers sit on the right and the name gives an ellipsis */
+.bt-config-params { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.bt-params { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0 4px; font-size: 12px; }
+.bt-params th { text-align: left; font: 600 11px Montserrat, sans-serif; color: var(--t3); padding: 0 4px 0 0; }
+.bt-params thead th.bt-num { padding: 0 8px 0 0; }
+.bt-params tbody th { font: 500 12px var(--font-mono); color: var(--t2); overflow: hidden; }
+.bt-param-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bt-params td { padding: 0 4px 0 0; min-width: 0; }
+.bt-params td:last-child, .bt-params th:last-child { padding-right: 0; }
+.bt-params[data-mode="run"] th:first-child { width: 45%; }
+.bt-params[data-mode="optimize"] th:first-child { width: 34%; }
+.bt-params .in { width: 100%; min-width: 0; padding: 0 8px; text-align: right; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.bt-params .bt-param-fixed { font: 400 12px var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 .bt-config-split { position: absolute; top: 0; bottom: 0; right: -10px; width: 10px; cursor: col-resize; touch-action: none; z-index: 1; }
 .bt-config-split::after { content: ""; position: absolute; left: 4px; width: 2px; top: 0; bottom: 0; border-radius: 2px; background: transparent; transition: background 150ms ease; }
 .bt-config-split:hover::after, .bt-config-split:focus-visible::after { background: var(--acc); }
 .bt-config-split:focus-visible { outline: none; }
-.bt-pick { text-align: left; cursor: pointer; width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bt-field-bar { display: flex; flex-direction: column; gap: 4px; }
-.bt-bar-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
-.bt-fee-ref { margin: 0; }
-.bt-config-title { font-size: 14px; margin: 0; }
-.bt-config-dates { display: flex; flex-direction: column; gap: 10px; }
-.bt-config-params { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
-.bt-params { width: 100%; border-collapse: collapse; font-size: 12px; }
-.bt-params th { text-align: left; font: 600 11px Montserrat, sans-serif; color: var(--t3); padding: 2px 4px; }
-.bt-params td { padding: 2px 4px; }
-.bt-params .in { width: 100%; min-width: 0; padding: 4px 6px; }
-.bt-config-mode { display: flex; gap: 14px; font: 500 13px Montserrat, sans-serif; }
-.bt-config-adv summary { cursor: pointer; font: 600 12px Montserrat, sans-serif; color: var(--t2); margin-bottom: 6px; }
 .bt-center { grid-column: 2; grid-row: 1; display: flex; flex-direction: column; gap: 10px; min-width: 0; min-height: 0; overflow: auto; }
 .bt-suggestion { display: flex; align-items: center; gap: 10px; margin: 0; padding: 8px 12px; border-radius: var(--r-item); border: 1px solid var(--border); border-left-width: 6px; font: 600 13px Montserrat, sans-serif; color: var(--t1); }
 .bt-suggestion[data-variant="go"] { border-color: var(--ok); background: var(--ok-sub); }

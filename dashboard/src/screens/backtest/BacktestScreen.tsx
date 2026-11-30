@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useApiQuery } from "@/api";
 import { Button, EmptyState, ErrorState, Loading, Pane } from "@/design";
 import { useI18n } from "@/i18n";
@@ -21,7 +21,7 @@ import { errorText, hasCode, jobErrorText, paths, useOwnerBlocked, verdictApi } 
 import { describeParams } from "./format";
 import { execute } from "./runFlow";
 import type { Phase, Plan } from "./runFlow";
-import { loadConfigWidth, saveConfigWidth } from "./configPrefs";
+import { CONFIG_WIDTH_DEFAULT, CONFIG_WIDTH_MIN, loadConfigWidth, saveConfigWidth } from "./configPrefs";
 import { useConfigForm } from "./useConfigForm";
 import type { DataSource, FeeTable, LineId, MonteCarloData, ParamAxis, RunSummary, RunTrades, StrategyRow, ThresholdSet, Verdict, WalkForwardData } from "./types";
 import type { CodeRow } from "@/api/strategyCode";
@@ -52,6 +52,34 @@ function parseKey(value: string): Selection | null {
 
 type Params = Record<string, number | string | boolean>;
 
+/** The results column is the main one: it never gets narrower than this. */
+export const MIN_CENTER = 420;
+/** The two gaps between the three columns, and the width the closed-chat tab takes. */
+const GAPS = 20;
+const CHAT_TAB = 40;
+/** Under this window width the CSS stacks the three blocks one under the other (see backtest.css). */
+const STACKED_BELOW = 1100;
+
+/**
+ * What the three columns get out of the room the screen really has (the side bars of Hokma already took theirs). The results column keeps
+ * its minimum first: when the three do not fit the setup panel narrows down to its default width, then the chat folds by itself and the panel goes down toward its minimum. Nothing here
+ * is saved: with more room the chat and the saved widths come back.
+ */
+export function fitColumns(room: number | null, config: number, chat: number, chatHidden: boolean): { config: number; chatHidden: boolean; noRoom: boolean } {
+  if (room === null) return { config, chatHidden, noRoom: false };
+  let hidden = chatHidden;
+  let noRoom = false;
+  if (!hidden && config + MIN_CENTER + chat + GAPS > room) {
+    // First the setup panel gives up width, down to its default; when even that does not leave the results their minimum, the chat folds.
+    const left = room - MIN_CENTER - chat - GAPS;
+    if (left >= CONFIG_WIDTH_DEFAULT) return { config: left, chatHidden: false, noRoom: false };
+    hidden = true;
+    noRoom = true;
+  }
+  const reserve = (hidden ? CHAT_TAB : chat) + GAPS;
+  return { config: Math.max(CONFIG_WIDTH_MIN, Math.min(config, room - MIN_CENTER - reserve)), chatHidden: hidden, noRoom };
+}
+
 /**
  * The Backtest screen, like the Strategy Analyzer of NinjaTrader (SPEC-064): the setup on the left, the results in tabs in the middle and the chat of Hokma fixed on the right.
  * Ejecutar always runs a new backtest and then evaluates it; the old verdict is never evaluated again from here.
@@ -77,6 +105,20 @@ export function BacktestScreen({ params }: ScreenProps) {
   const [chatWidth, setChatWidth] = useState(() => loadChatWidth("backtest"));
   const [chatHidden, setChatHidden] = useState(() => loadChatHidden("backtest"));
   const [configWidth, setConfigWidth] = useState(loadConfigWidth);
+  const layoutRef = useRef<HTMLDivElement>(null);
+  // The width the three columns share, measured on the screen itself (null while unknown or when the blocks are stacked).
+  const [room, setRoom] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    const el = layoutRef.current;
+    if (!el) return;
+    const measure = () => setRoom(el.clientWidth > 0 && window.innerWidth > STACKED_BELOW ? el.clientWidth : null);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(measure);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, []);
+  const fit = fitColumns(room, configWidth, chatWidth, chatHidden);
 
   const latest = useApiQuery<Verdict>(sel ? paths.latest(sel.strategy, sel.version) : null);
   const verdict = local && sel && local.strategy_id === sel.strategy && local.strategy_version === sel.version ? local : (latest.data ?? null);
@@ -200,6 +242,8 @@ export function BacktestScreen({ params }: ScreenProps) {
   };
 
   const busy = phase !== null || evaluating !== null;
+  // A run counts only when its trades can be read: the line of the state and the tab Resumen must agree on it.
+  const hasRun = runId !== null && !trades.error;
   const noRun = runId === null && (latest.error === undefined || hasCode(latest.error, "no_run") || latest.error.status === 404);
   const open = verdict?.open_questions.length ?? 0;
   const shownProgress = progress ?? serverProgress;
@@ -240,7 +284,7 @@ export function BacktestScreen({ params }: ScreenProps) {
 
   return (
     <section className="bt-screen" aria-label={t("verdict.screen.title")}>
-      <div className={chatHidden ? "bt-layout nochat" : "bt-layout"} style={{ "--chat-w": `${chatWidth}px`, "--cfg-w": `${configWidth}px` } as React.CSSProperties}>
+      <div ref={layoutRef} className={fit.chatHidden ? "bt-layout nochat" : "bt-layout"} style={{ "--chat-w": `${chatWidth}px`, "--cfg-w": `${fit.config}px` } as React.CSSProperties}>
         <ConfigPanel
           form={form}
           choices={choices}
@@ -252,7 +296,8 @@ export function BacktestScreen({ params }: ScreenProps) {
           onExecute={() => void run(form.plan())}
           feeTables={feeTables.data ?? null}
           sources={dataSources.data ?? null}
-          width={configWidth}
+          width={fit.config}
+          max={room === null ? undefined : Math.max(CONFIG_WIDTH_MIN, room - MIN_CENTER - ((fit.chatHidden ? CHAT_TAB : chatWidth) + GAPS))}
           onResize={resizeConfig}
         />
 
@@ -308,7 +353,7 @@ export function BacktestScreen({ params }: ScreenProps) {
             <>
               <p className="bt-suggestion" role="status" data-variant={verdict?.verdict ?? "none"} data-line="suggestion">
                 <span className="bt-verdict-dot" aria-hidden="true" />
-                <span>{suggestion ?? t("verdict.line.none")}</span>
+                <span>{suggestion ?? (hasRun ? t("verdict.line.noEval") : t("verdict.line.none"))}</span>
                 {open > 0 ? (
                   <Button size="sm" onClick={() => setQuestionsOpen(true)} disabled={ownerBlocked}>
                     {t("verdict.questions.answer")}
@@ -325,7 +370,7 @@ export function BacktestScreen({ params }: ScreenProps) {
               </div>
               <div className="bt-panel" role="tabpanel" id="bt-panel" aria-labelledby={`bt-tab-${tab}`}>
                 {noRun && tab !== "reviews" && tab !== "optimization" ? <p className="p bt-empty">{t("verdict.screen.noRun")}</p> : null}
-                {tab === "summary" && !noRun ? <SummaryTab summary={summary} trades={trades} runId={runId ?? 0} /> : null}
+                {tab === "summary" && !noRun ? <SummaryTab summary={summary} trades={trades} runId={runId ?? 0} sources={dataSources.data ?? null} /> : null}
                 {tab === "trades" && !noRun ? <TradesTab trades={trades} /> : null}
                 {tab === "chart" && !noRun ? <ChartTab trades={trades} /> : null}
                 {tab === "optimization" ? (
@@ -358,8 +403,8 @@ export function BacktestScreen({ params }: ScreenProps) {
           ) : null}
         </div>
 
-        {chatHidden ? (
-          <button type="button" className="bt-chat-tab" onClick={() => showChat(true)}>
+        {fit.chatHidden ? (
+          <button type="button" className="bt-chat-tab" disabled={fit.noRoom} title={fit.noRoom ? t("verdict.chat.noRoom") : undefined} onClick={() => showChat(true)}>
             {t("verdict.chat.show")}
           </button>
         ) : (

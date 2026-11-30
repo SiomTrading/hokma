@@ -46,6 +46,16 @@ def test_good_bars_load_and_minutes_without_trades_stay_missing():
     assert len(loaded.data_hash) == 64 and loaded.data_hash == data_feed.data_hash(loaded.frame)
 
 
+def test_a_run_names_the_provider_that_served_the_bars_not_the_service_id():
+    def named(symbol, interval):
+        return RawBars(bars_frame(), datetime(2025, 11, 10, 21, 0, 5, tzinfo=UTC), meta={"market_source": "Charles Schwab"})
+
+    service = BarService({"hokma_market": named})
+    fetch = lambda symbol, interval, **kw: ohlcv.bars(symbol, interval, service=service, **kw)
+    loaded = data_feed.load("hokma_market|NQ", "1m", start=START, end=END, as_of=AS_OF, fetch=fetch)
+    assert loaded.source == "Charles Schwab"
+
+
 def test_the_same_bars_give_the_same_hash_and_other_bars_do_not():
     assert load(bars_frame()).data_hash == load(bars_frame()).data_hash
     other = bars_frame()
