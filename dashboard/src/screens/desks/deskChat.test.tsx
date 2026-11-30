@@ -257,6 +257,83 @@ describe("failures of the chat", () => {
   }, 15000);
 });
 
+describe("chat that is not a desk's (Backtest, SPEC-064)", () => {
+  const open = () => Promise.resolve({ id: "c1", agent: "hokma", model: "sonnet" as const });
+
+  async function mountBare(about?: string, onHide?: () => void) {
+    stubBackend();
+    renderWithApp(<DeskChat open={open} label="Backtest cross v1" about={about} onHide={onHide} />);
+    await screen.findByRole("textbox", { name: t("desks.chat.input") });
+    server.open();
+    server.emit({ type: "history", conversation_id: "c1", messages: [] });
+  }
+
+  it("opens its own conversation, never asks the desk API and shows no budget meter", async () => {
+    await mountBare();
+    expect(backend.calls.some((c) => c.url.startsWith("/api/desks/"))).toBe(false);
+    expect(server.last("open")).toEqual({ type: "open", conversation_id: "c1" });
+    expect(screen.queryByText(/Tope semanal|budget/i)).toBeNull();
+    expect(document.querySelector(".dterm-chat-note")).toBeNull();
+  });
+
+  it("puts the line of the run before every message and shows the owner only what was typed, also in a reloaded history", async () => {
+    stubBackend();
+    renderWithApp(<DeskChat open={open} label="Backtest cross v1" about="Sobre cross v1, corrida 418, optimizacion 7, fila fast 12, slow 40:" />);
+    await screen.findByRole("textbox", { name: t("desks.chat.input") });
+    server.open();
+    server.emit({
+      type: "history",
+      conversation_id: "c1",
+      messages: [{ id: "m1", role: "user", text: "Sobre cross v1, corrida 418:\nPor que cae tanto?", status: "complete", tokens_in: 0, tokens_out: 0, created_at: 1 }],
+    });
+    expect(await screen.findByText("Por que cae tanto?")).toBeInTheDocument();
+    expect(screen.queryByText(/corrida 418/)).toBeNull();
+    const user = userEvent.setup();
+    await user.type(screen.getByRole("textbox", { name: t("desks.chat.input") }), "Y la fila?{Enter}");
+    expect(server.last("send")).toMatchObject({ text: "Sobre cross v1, corrida 418, optimizacion 7, fila fast 12, slow 40:\nY la fila?" });
+    expect(screen.getByText("Y la fila?")).toBeInTheDocument();
+    expect(screen.queryByText(/optimizacion 7/)).toBeNull();
+  });
+
+  it("the line of the analysis of a desk is still hidden, and the English line of Backtest too", async () => {
+    stubBackend();
+    renderWithApp(<DeskChat open={open} label="x" />);
+    await screen.findByRole("textbox", { name: t("desks.chat.input") });
+    server.open();
+    server.emit({
+      type: "history",
+      conversation_id: "c1",
+      messages: [
+        { id: "m1", role: "user", text: "About analysis 12 of AAPL:\nwhy?", status: "complete", tokens_in: 0, tokens_out: 0, created_at: 1 },
+        { id: "m2", role: "user", text: "About u_str012_v3 v1, run 4, row fast 5, slow 8:\nand now?", status: "complete", tokens_in: 0, tokens_out: 0, created_at: 2 },
+      ],
+    });
+    expect(await screen.findByText("why?")).toBeInTheDocument();
+    expect(screen.getByText("and now?")).toBeInTheDocument();
+    expect(screen.queryByText(/About/)).toBeNull();
+  });
+
+  it("the model selector changes the model of this conversation through the chat socket, not a desk", async () => {
+    await mountBare();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: t("chat.model.pill", { name: t("chat.model.sonnet") }) }));
+    const menu = await screen.findByRole("menu", { name: t("chat.model.menu") });
+    await user.click(within(menu).getByRole("menuitem", { name: new RegExp(t("chat.model.haiku")) }));
+    expect(server.last("command")).toMatchObject({ type: "command", conversation_id: "c1", name: "model", arg: "haiku" });
+    expect(backend.calls.some((c) => c.url.startsWith("/api/desks/"))).toBe(false);
+  });
+
+  it("has a button that hides it, only when the screen gives it a way to do so", async () => {
+    const onHide = vi.fn();
+    await mountBare(undefined, onHide);
+    await userEvent.setup().click(screen.getByRole("button", { name: t("desks.chat.hide") }));
+    expect(onHide).toHaveBeenCalledTimes(1);
+    cleanup();
+    await mountBare();
+    expect(screen.queryByRole("button", { name: t("desks.chat.hide") })).toBeNull();
+  });
+});
+
 describe("texts of the chat", () => {
   it("has every text in Spanish and English and none with the long dash", () => {
     const es = getCatalog("es");

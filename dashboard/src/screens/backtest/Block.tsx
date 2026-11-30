@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { useId } from "react";
+import { useInFold } from "./Fold";
 import { ApiError } from "@/api";
 import type { QueryState } from "@/api";
 import { ErrorState, Loading, Pane } from "@/design";
@@ -17,8 +18,9 @@ interface BlockProps {
 /** One block of the screen: a titled region. No animation: the screen is looked at many times a day. */
 export function Block({ title, name, className, actions, children }: BlockProps) {
   const id = useId();
+  const inFold = useInFold();
   return (
-    <Pane as="section" className={cx("bt-block", className)} aria-labelledby={id} data-block={name}>
+    <Pane as="section" className={cx("bt-block", inFold && "bt-block-infold", className)} aria-labelledby={id} data-block={name}>
       <header className="bt-block-head">
         <h2 id={id} className="h2">
           {title}

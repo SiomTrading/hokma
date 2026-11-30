@@ -1,5 +1,9 @@
 import type {
   HeatmapResponse,
+  ParamAxis,
+  RunConfig,
+  RunTrades,
+  TrialsResponse,
   MonteCarloData,
   QuestionState,
   RunSummary,
@@ -88,11 +92,60 @@ export function makeVerdict(overrides: Partial<Verdict> = {}): Verdict {
   };
 }
 
+export const CONFIG: RunConfig = {
+  instruments: ["CONT:NQ"],
+  bar: "5m",
+  start: "2025-01-02T00:00:00+00:00",
+  end: "2026-11-28T00:00:00+00:00",
+  capital_usd: "100000",
+  fee_table: "ibkr_futures",
+  params: { fast: 12, slow: 40 },
+};
+
 export const STRATEGIES: StrategyRow[] = [
-  { strategy_id: "ema_cross_nq", version: 3, line: "DT", verdict: "no_go", verdict_id: 41, evaluated_at: "2026-11-25T19:20:00Z" },
-  { strategy_id: "gap_fade_es", version: 1, line: "SWC", verdict: null, verdict_id: null, evaluated_at: null },
-  { strategy_id: "lp_core", version: 2, line: "LP", verdict: null, verdict_id: null, evaluated_at: null },
+  { strategy_id: "ema_cross_nq", version: 3, line: "DT", run_id: 812, config: CONFIG, verdict: "no_go", verdict_id: 41, evaluated_at: "2026-11-25T19:20:00Z" },
+  { strategy_id: "gap_fade_es", version: 1, line: "SWC", run_id: 700, config: CONFIG, verdict: null, verdict_id: null, evaluated_at: null },
+  { strategy_id: "lp_core", version: 2, line: "LP", run_id: 701, config: CONFIG, verdict: null, verdict_id: null, evaluated_at: null },
 ];
+
+export const AXES: ParamAxis[] = [
+  { name: "fast", kind: "int", low: 5, high: 20, step: 1, choices: [], default: 12 },
+  { name: "slow", kind: "int", low: 20, high: 60, step: 5, choices: [], default: 40 },
+];
+
+const TRADE_STATS = {
+  n_trades: 214, win_rate: 0.48, profit_factor: 1.42, total_pnl_usd: 12450, gross_profit_usd: 31000, gross_loss_usd: -18550, avg_pnl_usd: 58.2, avg_win_usd: 301, avg_loss_usd: -168,
+  largest_win_usd: 1900, largest_loss_usd: -1200, max_consecutive_wins: 7, max_consecutive_losses: 9, total_costs_usd: 2060, avg_mae_usd: -210, avg_mfe_usd: 340,
+};
+
+export const TRADES: RunTrades = {
+  run_id: 812,
+  spec: CONFIG,
+  trades: [
+    { contract_id: "CONT:NQ", side: "long", qty: "1", entry_at: "2025-01-03T15:00:00+00:00", entry_price: "21000.25", exit_at: "2025-01-03T17:30:00+00:00", exit_price: "21050.5", pnl_usd: "1005", costs_usd: "4.2", mae_usd: "-120", mfe_usd: "1100", entry_tag: "up", exit_tag: "down", context: {} },
+    { contract_id: "CONT:NQ", side: "short", qty: "2", entry_at: "2025-01-06T15:00:00+00:00", entry_price: "21100", exit_at: null, exit_price: null, pnl_usd: null, costs_usd: "8.4", mae_usd: null, mfe_usd: null, entry_tag: "dn", exit_tag: null, context: {} },
+  ],
+  truncated: false,
+  equity: { timestamps: ["2025-01-03T15:00:00+00:00", "2025-01-03T16:00:00+00:00", "2025-01-03T17:00:00+00:00", "2025-01-03T18:00:00+00:00"], equity_usd: ["100000", "103000", "99880", "101005"] },
+  by_side: {
+    all: TRADE_STATS,
+    long: { ...TRADE_STATS, n_trades: 120, win_rate: 0.5, profit_factor: 1.61, total_pnl_usd: 9800, gross_profit_usd: 22000, gross_loss_usd: -12200 },
+    short: { ...TRADE_STATS, n_trades: 94, win_rate: 0.45, profit_factor: 1.12, total_pnl_usd: 2650, gross_profit_usd: 9000, gross_loss_usd: -6350 },
+  },
+  max_drawdown_usd: "-3120",
+};
+
+export const TRIALS: TrialsResponse = {
+  opt_id: 818,
+  objective: "net_pnl",
+  axes: [{ name: "fast", kind: "int" }, { name: "slow", kind: "int" }],
+  trials: [
+    { params: { fast: 8, slow: 20 }, status: "done", objective: 900, run_id: 901, source: "run", error: null },
+    { params: { fast: 12, slow: 40 }, status: "done", objective: 2100, run_id: 902, source: "run", error: null },
+    { params: { fast: 10, slow: 30 }, status: "done", objective: 1500, run_id: null, source: "sweep", error: null },
+  ],
+  best: 1,
+};
 
 export const SUMMARY: RunSummary = {
   run_id: 812,
@@ -215,4 +268,22 @@ export function html(body: string): Response {
 /** An error body like the ones the engine sends: {code, detail}. */
 export function fail(status: number, code: string, detail = code): Response {
   return json({ code, detail }, status);
+}
+
+/** The routes of a strategy with every run of the verdict 41 saved (the screen of SPEC-064 reads these). */
+export function backtestRoutes(extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    "GET /api/verdict/strategies": STRATEGIES,
+    "GET /api/verdict/strategies/ema_cross_nq/params": AXES,
+    "GET /api/verdict/ema_cross_nq/3": makeVerdict(),
+    "GET /api/verdict/thresholds/DT": THRESHOLDS_V4,
+    "GET /api/verdict/runs/812/summary": SUMMARY,
+    "GET /api/verdict/runs/812/trades": TRADES,
+    "GET /api/verdict/runs/812/report": () => html("<html><body>report</body></html>"),
+    "GET /api/verdict/runs/820/walkforward": WALKFORWARD,
+    "GET /api/verdict/runs/822/montecarlo": MONTECARLO,
+    "GET /api/verdict/optimizations/818/heatmap": HEATMAP,
+    "GET /api/verdict/optimizations/818/trials": TRIALS,
+    ...extra,
+  };
 }

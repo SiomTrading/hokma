@@ -1,22 +1,29 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useApiQuery } from "@/api";
-import { Button, EmptyState, ErrorState, Loading, Select } from "@/design";
+import { Button, EmptyState, ErrorState, Loading, Pane } from "@/design";
 import { useI18n } from "@/i18n";
 import type { ScreenProps } from "@/shell/registry";
-import { ChecksBlock } from "./ChecksBlock";
-import { FiguresBlock } from "./FiguresBlock";
-import { MonteCarloBlock } from "./MonteCarloBlock";
-import { NoticesBlock, collectNotices } from "./NoticesBlock";
-import { OptimizationBlock } from "./OptimizationBlock";
+import { ChatSplitter } from "../desks/ChatSplitter";
+import { DeskChat } from "../desks/DeskChat";
+import { readConversation } from "../desks/deskChatApi";
+import { loadChatHidden, loadChatWidth, saveChatHidden, saveChatWidth } from "../desks/terminalPrefs";
+import "../desks/desks.css";
+import { ChartTab } from "./ChartTab";
+import { ConfigPanel, keyOf } from "./ConfigPanel";
+import type { Choice } from "./ConfigPanel";
+import { OptimizationTab } from "./OptimizationTab";
 import { QuestionsSheet } from "./QuestionsSheet";
-import { ReportBlock } from "./ReportBlock";
-import { SuggestionsBlock } from "./SuggestionsBlock";
-import { CopyThresholdsNotice, ThresholdsPanel, lineHasNoThresholds } from "./ThresholdsPanel";
-import { VerdictBlock } from "./VerdictBlock";
-import { WalkForwardBlock } from "./WalkForwardBlock";
+import { ReviewsTab } from "./ReviewsTab";
+import { SummaryTab } from "./SummaryTab";
+import { TradesTab } from "./TradesTab";
+import { lineHasNoThresholds } from "./ThresholdsPanel";
 import { errorText, hasCode, jobErrorText, paths, useOwnerBlocked, verdictApi } from "./api";
-import { formatDateTime } from "./format";
-import type { LineId, MonteCarloData, RunSummary, StrategyRow, ThresholdSet, Verdict, WalkForwardData } from "./types";
+import { describeParams } from "./format";
+import { execute } from "./runFlow";
+import type { Phase, Plan } from "./runFlow";
+import { useConfigForm } from "./useConfigForm";
+import type { LineId, MonteCarloData, ParamAxis, RunSummary, RunTrades, StrategyRow, ThresholdSet, Verdict, WalkForwardData } from "./types";
+import type { CodeRow } from "@/api/strategyCode";
 import "./backtest.css";
 
 /** How often the screen asks whether a new evaluation finished (ms). */
@@ -27,12 +34,13 @@ interface Selection {
   version: number;
 }
 
+type TabId = "summary" | "trades" | "chart" | "optimization" | "reviews";
+const TABS: TabId[] = ["summary", "trades", "chart", "optimization", "reviews"];
+
 function fromParams(params: Record<string, string>): Selection | null {
   const version = Number(params.version);
   return params.strategy && Number.isInteger(version) && version >= 1 ? { strategy: params.strategy, version } : null;
 }
-
-const keyOf = (s: Selection) => `${s.strategy}@${s.version}`;
 
 function parseKey(value: string): Selection | null {
   const at = value.lastIndexOf("@");
@@ -41,19 +49,30 @@ function parseKey(value: string): Selection | null {
   return Number.isInteger(version) && version >= 1 ? { strategy: value.slice(0, at), version } : null;
 }
 
-/** The Backtest screen (SPEC-032 7.2): header, the nine blocks, the thresholds editor and the questions sheet. */
+type Params = Record<string, number | string | boolean>;
+
+/**
+ * The Backtest screen, like the Strategy Analyzer of NinjaTrader (SPEC-064): the setup on the left, the results in tabs in the middle and the chat of Hokma fixed on the right.
+ * Ejecutar always runs a new backtest and then evaluates it; the old verdict is never evaluated again from here.
+ */
 export function BacktestScreen({ params }: ScreenProps) {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   const ownerBlocked = useOwnerBlocked();
   const strategies = useApiQuery<StrategyRow[]>(paths.strategies);
+  const approved = useApiQuery<{ rows: CodeRow[] }>(paths.codeStrategies);
   const [sel, setSel] = useState<Selection | null>(() => fromParams(params));
   const [local, setLocal] = useState<Verdict | null>(null);
   const [thresholdsOpen, setThresholdsOpen] = useState(false);
   const [questionsOpen, setQuestionsOpen] = useState(false);
   const [evaluating, setEvaluating] = useState<{ baseId: number | null; jobId: number | null } | null>(null);
-  const [rerunning, setRerunning] = useState(false);
+  const [phase, setPhase] = useState<Phase | null>(null);
+  const [fresh, setFresh] = useState<{ runId?: number; optId?: number } | null>(null);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
-  const [evalError, setEvalError] = useState<{ text: string; noRun: boolean } | null>(null);
+  const [evalError, setEvalError] = useState<string | null>(null);
+  const [tab, setTab] = useState<TabId>("summary");
+  const [pick, setPick] = useState<{ runId: number | null; params: Params } | null>(null);
+  const [chatWidth, setChatWidth] = useState(() => loadChatWidth("backtest"));
+  const [chatHidden, setChatHidden] = useState(() => loadChatHidden("backtest"));
 
   const latest = useApiQuery<Verdict>(sel ? paths.latest(sel.strategy, sel.version) : null);
   const verdict = local && sel && local.strategy_id === sel.strategy && local.strategy_version === sel.version ? local : (latest.data ?? null);
@@ -61,18 +80,39 @@ export function BacktestScreen({ params }: ScreenProps) {
   useEffect(() => setLocal(null), [latest.data, sel]);
   useEffect(() => {
     setEvaluating(null);
-    setRerunning(false);
+    setPhase(null);
+    setFresh(null);
     setProgress(null);
     setEvalError(null);
     setQuestionsOpen(false);
+    setThresholdsOpen(false);
+    setPick(null);
   }, [sel]);
 
-  const row = sel ? strategies.data?.find((r) => r.strategy_id === sel.strategy && r.version === sel.version) : undefined;
+  // The versions that can be run: the ones that have a finished run, then the approved ones that never ran (their backtest is version 1 of their spec).
+  const list = strategies.data ?? [];
+  const choices = useMemo<Choice[]>(() => {
+    const out: Choice[] = list.map((r) => ({ strategy: r.strategy_id, version: r.version, line: r.line }));
+    for (const code of approved.data?.rows ?? []) {
+      if (!out.some((c) => c.strategy === code.registry_id)) out.push({ strategy: code.registry_id, version: 1, line: null });
+    }
+    return out;
+  }, [list, approved.data]);
+
+  const row = sel ? list.find((r) => r.strategy_id === sel.strategy && r.version === sel.version) : undefined;
   const line: LineId | null = verdict?.line ?? row?.line ?? null;
+  const axesQuery = useApiQuery<ParamAxis[]>(sel ? paths.params(sel.strategy) : null);
+  const axes = sel === null ? [] : (axesQuery.data ?? (axesQuery.error ? [] : null));
+  const form = useConfigForm(sel, row?.config ?? null, axes);
+
   const thresholds = useApiQuery<ThresholdSet>(line ? paths.thresholds(line) : null);
   const noThresholds = line !== null && lineHasNoThresholds(thresholds);
 
-  const summary = useApiQuery<RunSummary>(verdict ? paths.summary(verdict.runs.run) : null);
+  // The run on screen is the one just made, until its verdict arrives; then the one of the verdict; a version that was never evaluated shows its last run.
+  const runId = fresh?.runId ?? verdict?.runs.run ?? row?.run_id ?? null;
+  const optId = fresh?.optId ?? verdict?.runs.optimize ?? null;
+  const summary = useApiQuery<RunSummary>(runId !== null ? paths.summary(runId) : null);
+  const trades = useApiQuery<RunTrades>(runId !== null ? paths.trades(runId) : null);
   const walk = useApiQuery<WalkForwardData>(verdict?.runs.walkforward ? paths.walkforward(verdict.runs.walkforward) : null);
   const carlo = useApiQuery<MonteCarloData>(verdict?.runs.montecarlo ? paths.montecarlo(verdict.runs.montecarlo) : null);
 
@@ -98,7 +138,7 @@ export function BacktestScreen({ params }: ScreenProps) {
             // The evaluation failed: say why and stop waiting.
             setEvaluating(null);
             setProgress(null);
-            setEvalError({ text: job.error ? jobErrorText(job.error, t) : t("verdict.error.generic"), noRun: false });
+            setEvalError(job.error ? jobErrorText(job.error, t) : t("verdict.error.generic"));
             return;
           }
           jobDone = job.state === "done";
@@ -115,8 +155,10 @@ export function BacktestScreen({ params }: ScreenProps) {
         if ((jobDone || next.verdict_id !== evaluating.baseId) && !next.evaluating) {
           setEvaluating(null);
           setProgress(null);
+          setFresh(null);
           setLocal(next);
           latest.reload();
+          strategies.reload();
           return;
         }
         if (!fromJob) setProgress(next.evaluating ?? null);
@@ -133,162 +175,193 @@ export function BacktestScreen({ params }: ScreenProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [evaluating, sel]);
 
-  const evaluate = async (again = false) => {
-    if (!sel) return;
+  const run = async (plan: Plan | null) => {
+    if (!sel || !plan || phase !== null) return;
     setEvalError(null);
+    setFresh(null);
+    setPick(null);
     try {
-      const started = again ? await verdictApi.rerun(sel.strategy, sel.version) : await verdictApi.evaluate(sel.strategy, sel.version);
-      setRerunning(again);
-      setEvaluating({ baseId: verdict?.verdict_id ?? null, jobId: typeof started?.job_id === "number" ? started.job_id : null });
+      const jobId = await execute(plan, {
+        phase: setPhase,
+        optimized: (id) => setFresh((now) => ({ ...now, optId: id })),
+        ran: (id) => setFresh((now) => ({ ...now, runId: id })),
+      });
+      setPhase(null);
+      setEvaluating({ baseId: verdict?.verdict_id ?? null, jobId });
     } catch (cause) {
-      setEvalError({ text: errorText(cause, t("verdict.error.generic")), noRun: hasCode(cause, "no_run") });
+      setPhase(null);
+      setEvalError(errorText(cause, t("verdict.error.generic")));
+      strategies.reload();
     }
   };
 
-  const list = strategies.data ?? [];
-  const known = sel ? list.some((r) => r.strategy_id === sel.strategy && r.version === sel.version) : true;
-  const removed = verdict?.excluded.filter((e) => e.by !== "system").length ?? 0;       // the ones the owner took out, not the ones that do not apply
-  const noRun = (latest.error !== undefined && hasCode(latest.error, "no_run")) || evalError?.noRun === true;
-  const neverEvaluated = !verdict && latest.error !== undefined && !noRun && latest.error.status === 404;
-  const running = evaluating !== null;
+  const busy = phase !== null || evaluating !== null;
+  const noRun = runId === null && (latest.error === undefined || hasCode(latest.error, "no_run") || latest.error.status === 404);
+  const open = verdict?.open_questions.length ?? 0;
   const shownProgress = progress ?? serverProgress;
 
-  const meta = verdict
-    ? [
-        t("verdict.header.last", { when: formatDateTime(verdict.created_at, locale) }),
-        t("verdict.header.run", { run: verdict.runs.run }),
-        t("verdict.header.thresholds", { line: verdict.thresholds.line, version: verdict.thresholds.version }),
-        removed === 0 ? null : removed === 1 ? t("verdict.header.removed.one") : t("verdict.header.removed.many", { n: removed }),
-      ]
-        .filter(Boolean)
-        .join(" | ")
-    : "";
+  // The chat of the version: the line that tells Hokma which run is open goes before every question.
+  const openChat = useCallback(
+    () => verdictApi.conversation(sel?.strategy ?? "", sel?.version ?? 0).then((found) => readConversation({ ...found, id: found.conversation_id })),
+    [sel?.strategy, sel?.version],
+  );
+  const about = useMemo(() => {
+    if (!sel) return undefined;
+    const onTrial = tab === "optimization" && pick !== null;
+    const shownRun = onTrial ? (pick.runId ?? runId) : runId;
+    return [
+      t("verdict.chat.about", { strategy: sel.strategy, version: sel.version }),
+      shownRun === null ? null : t("verdict.chat.run", { run: shownRun }),
+      tab === "optimization" && optId !== null ? t("verdict.chat.opt", { opt: optId }) : null,
+      onTrial ? t("verdict.chat.row", { params: describeParams(pick.params, "en") }) : null,
+    ]
+      .filter(Boolean)
+      .join("") + ":";
+  }, [sel, tab, pick, runId, optId, t]);
+
+  const resize = (width: number, final: boolean) => {
+    setChatWidth(width);
+    if (final) saveChatWidth("backtest", width);
+  };
+  const showChat = (visible: boolean) => {
+    setChatHidden(!visible);
+    saveChatHidden("backtest", !visible);
+  };
+
+  const suggestion = verdict ? t(`verdict.variant.${verdict.verdict}`) + (open > 0 ? `. ${open === 1 ? t("verdict.questions.open.one") : t("verdict.questions.open.many", { n: open })}` : "") : null;
 
   return (
     <section className="bt-screen" aria-label={t("verdict.screen.title")}>
-      <header className="bt-header">
-        <div className="bt-header-row">
-          <h1 className="h2 bt-title">{t("verdict.screen.title")}</h1>
-          <label className="bt-picker">
-            <span className="bt-sr">{t("verdict.select.label")}</span>
-            <Select
-              aria-label={t("verdict.select.label")}
-              value={sel ? keyOf(sel) : ""}
-              onChange={(event) => {
-                setSel(parseKey(event.target.value));
-                setThresholdsOpen(false);
-              }}
-            >
-              <option value="">{t("verdict.select.placeholder")}</option>
-              {sel && !known ? <option value={keyOf(sel)}>{t("verdict.select.option", { name: sel.strategy, version: sel.version, line: line ?? "" })}</option> : null}
-              {list.map((r) => (
-                <option key={keyOf({ strategy: r.strategy_id, version: r.version })} value={keyOf({ strategy: r.strategy_id, version: r.version })}>
-                  {t("verdict.select.option", { name: r.strategy_id, version: r.version, line: r.line })}
-                </option>
-              ))}
-            </Select>
-          </label>
-          <Button onClick={() => void evaluate(true)} disabled={!sel || running || noRun || ownerBlocked}>
-            {t("verdict.evaluate")}
-          </Button>
-          <Button onClick={() => setThresholdsOpen((open) => !open)} disabled={line === null} aria-expanded={thresholdsOpen}>
-            {t("verdict.thresholds.open", { line: line ?? "" })}
-          </Button>
-        </div>
-        {meta ? <p className="p bt-meta">{meta}</p> : null}
-        {removed > 0 && verdict ? <p className="p bt-inherited">{removed === 1 ? t("verdict.header.inherited.one") : t("verdict.header.inherited", { n: removed })}</p> : null}
-      </header>
-
-      {ownerBlocked ? (
-        <p className="bt-owner-warning" role="status">
-          {t("verdict.owner.missing")}
-        </p>
-      ) : null}
-
-      {running ? (
-        <div className="bt-progress" role="status">
-          <span className="p">
-            {shownProgress && shownProgress.total > 0
-              ? t("verdict.screen.progress", { k: shownProgress.done, n: shownProgress.total })
-              : rerunning
-                ? t("verdict.screen.rerunning")
-                : shownProgress
-                  ? t("verdict.screen.preparing")
-                  : t("verdict.screen.evaluating")}
-          </span>
-          {shownProgress && shownProgress.total > 0 ? <progress max={shownProgress.total} value={shownProgress.done} aria-label={t("verdict.screen.evaluating")} /> : null}
-          {verdict ? <span className="p">{t("verdict.screen.evaluatingKeep")}</span> : null}
-        </div>
-      ) : null}
-
-      {line !== null && noThresholds ? <CopyThresholdsNotice line={line} ownerBlocked={ownerBlocked} onDone={thresholds.reload} /> : null}
-
-      {thresholdsOpen && line !== null ? (
-        <ThresholdsPanel
-          line={line}
-          current={thresholds}
-          verdict={verdict}
+      <div className={chatHidden ? "bt-layout nochat" : "bt-layout"} style={{ "--chat-w": `${chatWidth}px` } as React.CSSProperties}>
+        <ConfigPanel
+          form={form}
+          choices={choices}
+          selected={sel}
+          onSelect={(value) => setSel(parseKey(value))}
+          noAxes={axes !== null && axes.length === 0}
+          running={busy}
           ownerBlocked={ownerBlocked}
-          onChanged={thresholds.reload}
-          onRecomputed={setLocal}
-          onClose={() => setThresholdsOpen(false)}
+          onExecute={() => void run(form.plan())}
         />
-      ) : null}
 
-      <div className="bt-body">
-        {strategies.loading && !strategies.data && !sel ? <Loading /> : null}
-        {strategies.error && !sel ? <ErrorState message={strategies.error.message} onRetry={strategies.reload} /> : null}
-        {!sel && strategies.data ? (
-          list.length === 0 ? (
-            <EmptyState icon="backtest" title={t("verdict.screen.noStrategies")} />
-          ) : (
-            <EmptyState icon="backtest" title={t("verdict.screen.pick")} />
-          )
-        ) : null}
+        <div className="bt-center">
+          <h1 className="h2 bt-title">{t("verdict.screen.title")}</h1>
 
-        {sel && !verdict && latest.loading ? <Loading /> : null}
-        {sel && !verdict && noRun ? <EmptyState icon="backtest" title={t("verdict.screen.noRun")} /> : null}
-        {sel && neverEvaluated ? (
-          <EmptyState
-            icon="backtest"
-            title={t("verdict.screen.noVerdict")}
-            action={
-              <Button variant="primary" onClick={() => void evaluate(false)} disabled={running}>
-                {t("verdict.evaluate.first")}
-              </Button>
-            }
-          />
-        ) : null}
-        {sel && !verdict && latest.error && !noRun && !neverEvaluated ? <ErrorState message={latest.error.message} onRetry={latest.reload} /> : null}
-        {evalError && !evalError.noRun ? (
-          <p className="err" role="alert">
-            {evalError.text}
-          </p>
-        ) : null}
+          {ownerBlocked ? (
+            <p className="bt-owner-warning" role="status">
+              {t("verdict.owner.missing")}
+            </p>
+          ) : null}
 
-        {sel && verdict ? (
+          {busy ? (
+            <div className="bt-progress" role="status">
+              <span className="p">
+                {phase === "optimizing"
+                  ? t("verdict.screen.optimizing")
+                  : phase === "running"
+                    ? t("verdict.screen.running")
+                    : shownProgress && shownProgress.total > 0
+                      ? t("verdict.screen.progress", { k: shownProgress.done, n: shownProgress.total })
+                      : shownProgress
+                        ? t("verdict.screen.preparing")
+                        : t("verdict.screen.evaluating")}
+              </span>
+              {phase === null && shownProgress && shownProgress.total > 0 ? <progress max={shownProgress.total} value={shownProgress.done} aria-label={t("verdict.screen.evaluating")} /> : null}
+              {phase === null && verdict ? <span className="p">{t("verdict.screen.evaluatingKeep")}</span> : null}
+            </div>
+          ) : null}
+
+          {evalError ? (
+            <p className="err" role="alert">
+              {evalError}
+            </p>
+          ) : null}
+
+          {questionsOpen && sel && verdict ? (
+            <QuestionsSheet
+              strategy={sel.strategy}
+              version={sel.version}
+              verdict={verdict}
+              ownerBlocked={ownerBlocked}
+              onVerdict={setLocal}
+              onClose={() => setQuestionsOpen(false)}
+            />
+          ) : null}
+
+          {!sel && strategies.loading && !strategies.data ? <Loading /> : null}
+          {!sel && strategies.error ? <ErrorState message={strategies.error.message} onRetry={strategies.reload} /> : null}
+          {!sel && strategies.data ? <EmptyState icon="backtest" title={choices.length === 0 ? t("verdict.screen.noStrategies") : t("verdict.screen.pick")} /> : null}
+
+          {sel ? (
+            <>
+              <p className="bt-suggestion" role="status" data-variant={verdict?.verdict ?? "none"} data-line="suggestion">
+                <span className="bt-verdict-dot" aria-hidden="true" />
+                <span>{suggestion ?? t("verdict.line.none")}</span>
+                {open > 0 ? (
+                  <Button size="sm" onClick={() => setQuestionsOpen(true)} disabled={ownerBlocked}>
+                    {t("verdict.questions.answer")}
+                  </Button>
+                ) : null}
+              </p>
+
+              <div className="bt-tabs" role="tablist" aria-label={t("verdict.tab.label")}>
+                {TABS.map((id) => (
+                  <button key={id} type="button" role="tab" id={`bt-tab-${id}`} aria-selected={tab === id} aria-controls="bt-panel" className={tab === id ? "bt-tab on" : "bt-tab"} onClick={() => setTab(id)}>
+                    {t(`verdict.tab.${id}`)}
+                  </button>
+                ))}
+              </div>
+              <div className="bt-panel" role="tabpanel" id="bt-panel" aria-labelledby={`bt-tab-${tab}`}>
+                {noRun && tab !== "reviews" && tab !== "optimization" ? <p className="p bt-empty">{t("verdict.screen.noRun")}</p> : null}
+                {tab === "summary" && !noRun ? <SummaryTab summary={summary} trades={trades} runId={runId ?? 0} /> : null}
+                {tab === "trades" && !noRun ? <TradesTab trades={trades} /> : null}
+                {tab === "chart" && !noRun ? <ChartTab trades={trades} /> : null}
+                {tab === "optimization" ? (
+                  <OptimizationTab
+                    optId={optId}
+                    ideal={verdict?.ideal ?? { status: "not_found", params: null, plateau_size: null, run_id: null, reason: "no_optimization" }}
+                    onPick={setPick}
+                    onRunPoint={(point) => void run(form.pointPlan(point))}
+                    busy={busy || ownerBlocked}
+                  />
+                ) : null}
+                {tab === "reviews" ? (
+                  <ReviewsTab
+                    verdict={verdict}
+                    line={line}
+                    thresholds={thresholds}
+                    noThresholds={noThresholds}
+                    ownerBlocked={ownerBlocked}
+                    summary={summary}
+                    walk={walk}
+                    carlo={carlo}
+                    thresholdsOpen={thresholdsOpen}
+                    onThresholdsOpen={setThresholdsOpen}
+                    onVerdict={setLocal}
+                    onAnswer={() => setQuestionsOpen(true)}
+                  />
+                ) : null}
+              </div>
+            </>
+          ) : null}
+        </div>
+
+        {chatHidden ? (
+          <button type="button" className="bt-chat-tab" onClick={() => showChat(true)}>
+            {t("verdict.chat.show")}
+          </button>
+        ) : (
           <>
-            <VerdictBlock verdict={verdict} ownerBlocked={ownerBlocked} onAnswer={() => setQuestionsOpen(true)} noWalkForward={verdict.runs.walkforward === null} />
-            {questionsOpen ? (
-              <QuestionsSheet
-                strategy={sel.strategy}
-                version={sel.version}
-                verdict={verdict}
-                ownerBlocked={ownerBlocked}
-                onVerdict={setLocal}
-                onClose={() => setQuestionsOpen(false)}
-              />
-            ) : null}
-            <ChecksBlock verdict={verdict} ownerBlocked={ownerBlocked} onVerdict={setLocal} onAnswer={() => setQuestionsOpen(true)} />
-            <FiguresBlock summary={summary} />
-            <ReportBlock runId={verdict.runs.run} />
-            <OptimizationBlock optId={verdict.runs.optimize} ideal={verdict.ideal} />
-            <WalkForwardBlock query={verdict.runs.walkforward ? walk : null} />
-            <MonteCarloBlock runId={verdict.runs.run} query={verdict.runs.montecarlo ? carlo : null} ownerBlocked={ownerBlocked} />
-            <SuggestionsBlock suggestions={verdict.suggestions} />
-            <NoticesBlock codes={collectNotices({ verdict, summary: summary.data, walkforward: walk.data, montecarlo: carlo.data })} />
+            <ChatSplitter width={chatWidth} onChange={resize} />
+            {sel ? (
+              <DeskChat key={keyOf(sel)} open={openChat} label={t("verdict.chat.label", { strategy: sel.strategy, version: sel.version })} about={about} onHide={() => showChat(false)} />
+            ) : (
+              <Pane className="dterm-chat" aria-label={t("desks.terminal.chat")}>
+                <EmptyState icon="chat" title={t("verdict.chat.pick")} />
+              </Pane>
+            )}
           </>
-        ) : null}
+        )}
       </div>
     </section>
   );

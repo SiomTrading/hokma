@@ -2,12 +2,17 @@ import { useSyncExternalStore } from "react";
 import { api, ApiError, request } from "@/api";
 import type {
   AnswerInput,
+  BacktestConversation,
   EvaluateResponse,
   HeatmapResponse,
   JobStatus,
   LineId,
   MonteCarloData,
+  OptimizeRequest,
+  OptimizeResult,
   QuestionState,
+  RunRequest,
+  RunResult,
   StrategyRow,
   ThresholdSet,
   Verdict,
@@ -100,8 +105,13 @@ export const verdictApi = {
   strategies: () => api.get<StrategyRow[]>("/api/verdict/strategies"),
   latest: (strategy: string, version: number) => api.get<Verdict>(`/api/verdict/${enc(strategy)}/${version}`),
   evaluate: (strategy: string, version: number) => api.post<EvaluateResponse>(`/api/verdict/${enc(strategy)}/${version}/evaluate`),
-  /** "Evaluate again": a NEW backtest of the version with the configuration of its last run and fresh data, then its evaluation (owner). */
-  rerun: (strategy: string, version: number) => asOwner(() => api.post<EvaluateResponse>(`/api/verdict/${enc(strategy)}/${version}/rerun`)),
+  /** A2: a NEW backtest with the setup of the panel and fresh data. Nothing cuts it short: a long range takes minutes (owner). */
+  run: (body: RunRequest) => asOwner(() => api.post<RunResult>("/api/verdict/run", body, { timeoutMs: 0 })),
+  /** A3: a grid over the axes of the panel (owner). */
+  optimize: (body: OptimizeRequest) => asOwner(() => api.post<OptimizeResult>("/api/verdict/optimize", body, { timeoutMs: 0 })),
+  /** A7: the conversation of the chat of this version (owner). */
+  conversation: (strategy: string, version: number) =>
+    asOwner(() => api.post<BacktestConversation>(`/api/verdict/${enc(strategy)}/${version}/conversation`)),
   job: (jobId: number) => api.get<JobStatus>(`/api/verdict/jobs/${jobId}`),
   exclude: (verdictId: number, keys: string[], reason?: string) =>
     asOwner(() => api.post<Verdict>(`/api/verdict/${verdictId}/exclude`, reason ? { keys, reason } : { keys })),
@@ -129,6 +139,10 @@ export const verdictApi = {
 
 export const paths = {
   strategies: "/api/verdict/strategies",
+  params: (strategy: string) => `/api/verdict/strategies/${enc(strategy)}/params`,
+  trades: (runId: number) => `/api/verdict/runs/${runId}/trades`,
+  trials: (optId: number) => `/api/verdict/optimizations/${optId}/trials`,
+  codeStrategies: "/api/strategy-code?stage=owner_reviewed",
   latest: (strategy: string, version: number) => `/api/verdict/${enc(strategy)}/${version}`,
   questions: (strategy: string, version: number) => `/api/verdict/${enc(strategy)}/${version}/questions`,
   thresholds: (line: LineId) => `/api/verdict/thresholds/${line}`,

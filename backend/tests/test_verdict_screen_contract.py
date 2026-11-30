@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from backtest.support import requires_engine
 from factory.test_evidence_bridge import World, world  # noqa: F401  (the world is a fixture of this module too)
-from test_verdict_api import OWNER, TOKEN, client, error, evaluated, get, wait_for_job  # noqa: F401  (client is a fixture of this module too)
+from test_verdict_api import GRID, OWNER, RUN, TOKEN, client, error, evaluated, get, wait_for_job  # noqa: F401  (client is a fixture of this module too)
 
 from hokma.factory import verdict as factory_verdict
 from hokma.verdict import service
@@ -76,6 +76,7 @@ def test_the_strategy_rows_are_the_ones_of_types(client, world, first):
     assert rows
     for row in rows:
         same_shape("StrategyRow", row)
+        same_shape("RunConfig", row["config"])
         assert row["line"] in words("LineId")
 
 
@@ -185,3 +186,44 @@ def test_a_failure_has_the_body_the_client_reads(client):
     assert set(detail) == {"code", "message"}
     detail = error(get(client, "/api/verdict/thresholds/XX"), 400, "bad_input")
     assert {"code", "message"} <= set(detail) <= {"code", "message", "reason"}
+
+
+# ---- SPEC-064: the panel Backtest ---------------------------------------------------------------------------------------------------------------------------
+
+def test_the_axes_of_a_pandas_strategy_are_the_ones_of_types(client, monkeypatch):
+    from hokma.backtest.optimize import Axis, ParamSpace
+    from hokma.factory import pandas_flow
+
+    monkeypatch.setattr(pandas_flow, "space_for", lambda strategy_id, *a, **k: ParamSpace((Axis("fast", "int", 5, 20, 1), Axis("kind", "choice", choices=("a", "b")))))
+    monkeypatch.setattr(pandas_flow, "defaults_for", lambda strategy_id, *a, **k: {"fast": 12, "kind": "a"})
+    body = get(client, "/api/verdict/strategies/u_str001_v1/params").json()
+    assert len(body) == 2
+    for axis in body:
+        same_shape("ParamAxis", axis)
+        assert axis["kind"] in ("int", "float", "choice")
+
+
+def test_run_optimize_trades_trials_and_conversation_are_the_ones_of_types(client, world):
+    ran = client.post("/api/verdict/run", headers=OWNER, json=RUN)
+    assert ran.status_code == 200, ran.text
+    required, _ = fields("RunResult")
+    assert required <= set(ran.json())
+    run_id = ran.json()["run_id"]
+    trades = get(client, f"/api/verdict/runs/{run_id}/trades").json()
+    same_shape("RunTrades", trades)
+    same_shape("RunConfig", trades["spec"])
+    assert trades["trades"]
+    for trade in trades["trades"]:
+        same_shape("RunTrade", trade)
+        assert trade["side"] in ("long", "short")
+    assert set(trades["equity"]) == {"timestamps", "equity_usd"}
+    assert all(side is None or side["total_pnl_usd"] is not None for side in trades["by_side"].values())
+    optimized = client.post("/api/verdict/optimize", headers=OWNER, json={**RUN, "space": GRID})
+    assert optimized.status_code == 200, optimized.text
+    assert fields("OptimizeResult")[0] <= set(optimized.json())
+    listed = get(client, f"/api/verdict/optimizations/{optimized.json()['run_id']}/trials").json()
+    same_shape("TrialsResponse", listed)
+    for trial in listed["trials"]:
+        same_shape("TrialRow", trial)
+    conversation = client.post("/api/verdict/cross/1/conversation", headers=OWNER).json()
+    same_shape("BacktestConversation", conversation)

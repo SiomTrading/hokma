@@ -118,10 +118,23 @@ export interface Verdict {
   evaluating?: { done: number; total: number } | null;
 }
 
+/** The setup of a finished run (backtest_runs.spec_json): what the panel Configuration shows first. */
+export interface RunConfig {
+  instruments: string[];
+  bar: string;
+  start: string;
+  end: string;
+  capital_usd: string | number;
+  fee_table: string;
+  params: Record<string, number | string | boolean>;
+}
+
 export interface StrategyRow {
   strategy_id: string;
   version: number;
   line: LineId;
+  run_id: number;
+  config: RunConfig;
   verdict: VerdictState | null;
   verdict_id: number | null;
   evaluated_at: string | null;
@@ -302,4 +315,104 @@ export interface AnswerInput {
   key: string;
   value: AnswerValue;
   note?: string;
+}
+
+/** SPEC-064 A1: one parameter of a strategy written in pandas (PARAMS) as an axis of the grid, with the value it has when nobody changes it. */
+export interface ParamAxis {
+  name: string;
+  kind: "int" | "float" | "choice";
+  low: number | null;
+  high: number | null;
+  step: number | null;
+  choices: (number | string)[];
+  default: number | string | null;
+}
+
+/** SPEC-064 A2 and A3: what the panel sends to run or to optimize. `space` only goes with an optimization. */
+export interface RunRequest {
+  strategy_id: string;
+  version: number;
+  instruments: string[];
+  bar: string;
+  start: string;
+  end: string;
+  capital_usd: number;
+  fee_table: string;
+  params: Record<string, number | string | boolean>;
+}
+
+export interface OptimizeRequest extends RunRequest {
+  space: { axes: { name: string; kind: string; low?: number; high?: number; step?: number; choices?: (number | string)[] }[] };
+}
+
+/** The tool answers of A2 (`run_id` of the new run) and A3 (`run_id` of the optimization and its best point). */
+export interface RunResult {
+  run_id: number;
+  status: string;
+}
+
+export interface TrialRow {
+  params: Record<string, number | string | boolean>;
+  status: string;
+  objective: number | null;
+  run_id: number | null;
+  source: string | null;
+  error: string | null;
+}
+
+export interface OptimizeResult {
+  run_id: number;
+  status: string;
+  best: TrialRow | null;
+}
+
+/** SPEC-064 A6: every trial of an optimization. */
+export interface TrialsResponse {
+  opt_id: number;
+  objective: string;
+  axes: { name: string; kind: string }[];
+  trials: TrialRow[];
+  best: number | null;
+}
+
+/** One closed or open trade as results.to_dict writes it: money as text, an open trade has no exit. */
+export interface RunTrade {
+  contract_id: string;
+  context: Record<string, unknown>;
+  side: "long" | "short";
+  qty: string;
+  entry_at: string;
+  entry_price: string;
+  exit_at: string | null;
+  exit_price: string | null;
+  pnl_usd: string | null;
+  costs_usd: string;
+  mae_usd: string | null;
+  mfe_usd: string | null;
+  entry_tag: string | null;
+  exit_tag: string | null;
+}
+
+/** The figures of metrics.trade_stats for a group of trades (null when the group has none). */
+export type SideStats = Record<string, number | null> | null;
+
+/** SPEC-064 A4: the trades, the curve, the figures by side and the deepest fall in USD of a run, with the setup it ran with. */
+export interface RunTrades {
+  run_id: number;
+  spec: RunConfig;
+  trades: RunTrade[];
+  truncated: boolean;
+  equity: { timestamps: string[]; equity_usd: string[] };
+  by_side: { all: SideStats; long: SideStats; short: SideStats };
+  max_drawdown_usd: string;
+}
+
+/** SPEC-064 A7: the conversation of the chat of a version. */
+export interface BacktestConversation {
+  conversation_id: number;
+  agent_slug: string;
+  model: string;
+  engine: string;
+  title: string;
+  created: boolean;
 }

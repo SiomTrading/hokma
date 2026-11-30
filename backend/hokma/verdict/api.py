@@ -10,6 +10,8 @@ word come before the ones with ids, because a path is matched in the order it wa
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
@@ -25,6 +27,7 @@ from hokma.status.auth import require_token
 from hokma.verdict import service
 
 OWNER = "owner"
+CHAT_AGENT, CHAT_MODEL = "hokma", "sonnet"                     # the chat of the panel Backtest is the main agent, who has the tools `backtest_result` and `backtest_status`
 REPORT_HEADERS = {"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:", "X-Content-Type-Options": "nosniff",
                   "Cache-Control": "no-store"}
 HEATMAP_LAYOUT = {"cell": 48, "left": 76, "top": 28, "gap": 8, "bottom": 38}       # the geometry of surface.Heatmap.svg; a test compares it with a real svg
@@ -128,18 +131,42 @@ class ThresholdsBody(BaseModel):
     reason: str | None = Field(default=None, max_length=500)
 
 
+class RunBody(BaseModel):
+    """The arguments of the tool `backtest_run` that the panel Configuration sends (SPEC-064 A2). The rest of the tool (fill rules, slippage) keeps its defaults."""
+    strategy_id: str = Field(min_length=1, max_length=80)
+    version: int = Field(ge=1, le=100_000)
+    instruments: list[str] = Field(min_length=1, max_length=1)
+    bar: str = Field(min_length=1, max_length=8)
+    start: str = Field(min_length=1, max_length=40)
+    end: str = Field(min_length=1, max_length=40)
+    capital_usd: float | str
+    fee_table: str = Field(min_length=1, max_length=40)
+    params: dict[str, Any] | None = Field(default=None, max_length=32)
+
+
+class OptimizeBody(RunBody):
+    """A2 plus the axes of the grid (SPEC-064 A3). The method is the grid and the objective the net result: the other methods stay in the chat."""
+    space: dict[str, Any]
+
+
 # ---- lists, the library and the limits ------------------------------------------------------------------------------------------------------
 
-_LAST_RUNS = ("SELECT r.strategy_id, r.strategy_version, r.spec_json FROM backtest_runs r JOIN (SELECT MAX(id) AS last FROM backtest_runs WHERE kind = 'run' "
+_LAST_RUNS = ("SELECT r.id AS run_id, r.strategy_id, r.strategy_version, r.spec_json FROM backtest_runs r JOIN (SELECT MAX(id) AS last FROM backtest_runs WHERE kind = 'run' "
               "AND status IN ('done', 'account_blown') AND parent_id IS NULL AND strategy_id IS NOT NULL AND strategy_version IS NOT NULL "
               "GROUP BY strategy_id, strategy_version) g ON g.last = r.id ORDER BY r.strategy_id, r.strategy_version")
 _LAST_VERDICTS = ("SELECT v.id, v.strategy_id, v.strategy_version, v.verdict, v.created_at FROM strategy_verdicts v "
                   "JOIN (SELECT MAX(id) AS last FROM strategy_verdicts GROUP BY strategy_id, strategy_version) g ON g.last = v.id")
 
 
+def _config_of(spec: dict[str, Any]) -> dict[str, Any]:
+    """What the panel Configuration shows first for a version: the setup of its last run (SPEC-064 2.1)."""
+    return {"instruments": spec["instruments"], "bar": spec["bar"], "start": spec["start"], "end": spec["end"], "capital_usd": spec["capital_usd"],
+            "fee_table": spec["costs"]["fee_table"], "params": spec["params"]}
+
+
 @router.get("/api/verdict/strategies")
 def strategies() -> list[dict[str, Any]]:
-    """The versions of strategies that have a finished run, with the last verdict of each (null when it has none)."""
+    """The versions of strategies that have a finished run, with the last verdict of each (null when it has none) , the id of their last run (`run_id`) and its setup (`config`)."""
     db = _services().database()
     with db.read() as u:
         runs = u.session.query(_LAST_RUNS, {})
@@ -147,10 +174,24 @@ def strategies() -> list[dict[str, Any]]:
     out = []
     for run in runs:
         last = seen.get((run["strategy_id"], int(run["strategy_version"])))
-        out.append({"strategy_id": run["strategy_id"], "version": int(run["strategy_version"]), "line": json.loads(run["spec_json"])["line"],
+        spec = json.loads(run["spec_json"])
+        out.append({"strategy_id": run["strategy_id"], "version": int(run["strategy_version"]), "line": spec["line"], "run_id": int(run["run_id"]), "config": _config_of(spec),
                     "verdict": None if last is None else last["verdict"], "verdict_id": None if last is None else int(last["id"]),
                     "evaluated_at": None if last is None else service.iso(service.moment(last["created_at"]))})
     return out
+
+
+@router.get("/api/verdict/strategies/{strategy_id}/params")
+def strategy_params(strategy_id: str) -> list[dict[str, Any]]:
+    """The PARAMS of a strategy written in pandas as the axes of the panel Configuration: name, kind, low, high, step, choices and the default value. A strategy that is not of
+    that flow has none: `[]` (SPEC-064 A1)."""
+    from hokma.factory import pandas_flow
+
+    found = pandas_flow.space_for(strategy_id)
+    if found is None:
+        return []
+    defaults = pandas_flow.defaults_for(strategy_id)
+    return [{**axis.to_dict(), "default": defaults.get(axis.name)} for axis in found.axes]
 
 
 @router.get("/api/verdict/library")
@@ -235,6 +276,45 @@ def _dates(row: dict[str, Any], body: dict[str, Any]) -> None:
             w["test_dates"] = [[day(a), day(b - 1)] for a, b in w["test_blocks"]]
 
 
+MAX_TRADE_ROWS = 20_000                                     # the safety cap of the tab Operaciones: past it the answer says `truncated`
+
+
+def _by_side(trades: Any) -> dict[str, Any]:
+    """The statistics of the trades of each side: the ones of `results.summary` (`metrics.trade_stats`) over the closed trades of that side, null when it has none."""
+    from hokma.backtest import results
+    from hokma.quant.metrics import trades as trade_metrics
+
+    def block(items: list[Any]) -> dict[str, Any] | None:
+        rows = results.trade_rows(items)
+        return trade_metrics.trade_stats(rows).to_dict()["value"] if rows else None
+
+    return {"all": block(list(trades)), "long": block([t for t in trades if t.side == "long"]), "short": block([t for t in trades if t.side == "short"])}
+
+
+def _deepest_fall(values: list[str]) -> str:
+    """The deepest fall of an equity curve in USD, as a number at or below zero: the lowest value of (curve minus its own highest point so far)."""
+    peak, lowest = None, Decimal(0)
+    for text in values:
+        value = Decimal(text)
+        peak = value if peak is None or value > peak else peak
+        lowest = min(lowest, value - peak)
+    return format(lowest, "f")
+
+
+@router.get("/api/verdict/runs/{run_id}/trades")
+def trades_of(run_id: int) -> dict[str, Any]:
+    """What the tabs Operaciones, Gráfico and Resumen read of a finished run: its trades (as `results.to_dict` writes them), its equity curve, the statistics of all, long and
+    short trades and the deepest fall in USD of the curve (SPEC-064 A4)."""
+    from hokma.backtest import results, walkforward
+
+    svc = _services()
+    row = _run_row(svc.database(), run_id, "run")
+    found = walkforward.load_result(svc.database(), run_id, curve_dir=svc.curves())
+    saved = results.to_dict(found)
+    return {"run_id": run_id, "spec": _config_of(json.loads(row["spec_json"])), "trades": saved["trades"][:MAX_TRADE_ROWS], "truncated": len(saved["trades"]) > MAX_TRADE_ROWS, "equity": saved["equity"],
+            "by_side": _by_side(found.trades), "max_drawdown_usd": _deepest_fall(saved["equity"]["equity_usd"])}
+
+
 @router.get("/api/verdict/runs/{run_id}/walkforward")
 def walkforward_saved(run_id: int) -> dict[str, Any]:
     """The walk forward saved with its id (`runs.walkforward` of the verdict): `WalkForwardResult.to_dict()` with its own id and, when the bars can be read, the dates."""
@@ -285,6 +365,56 @@ def heatmap(opt_id: int, x: str | None = Query(default=None, max_length=48), y: 
             "warnings": list(dict.fromkeys([*found.warnings, *analysis.warnings])), "layout": HEATMAP_LAYOUT}
 
 
+@router.get("/api/verdict/optimizations/{opt_id}/trials")
+def trials_of(opt_id: int) -> dict[str, Any]:
+    """Every trial of an optimization, one row each (`Trial.to_dict`: params, status, objective, run_id, source, error), with its axes and objective. The trials of the quick
+    sweep carry `run_id` null: they have no saved run (SPEC-064 A6)."""
+    from hokma.backtest import optimize
+
+    db = _services().database()
+    _run_row(db, opt_id, "optimize", missing="no_optimization", finished=("done",))
+    found = optimize.load(db, opt_id)
+    return {"opt_id": opt_id, "objective": found.objective, "axes": [axis.to_dict() for axis in found.space.axes], "trials": [t.to_dict() for t in found.trials],
+            "best": None if found.best is None else found.trials.index(found.best)}
+
+
+# ---- the panel Configuration: run and optimize (SPEC-064 A2 and A3) ----------------------------------------------------------------------------------
+
+def _fresh_args(body: RunBody) -> dict[str, Any]:
+    """The arguments of `backtest_run` with the end of the data fixed: a day without time counts whole (it ends at the start of the next day) and never goes past now."""
+    from hokma.kit import backtest_tools
+
+    args = body.model_dump(exclude={"space"})
+    now = datetime.now(timezone.utc)
+    end = backtest_tools._when(args["end"], "end")
+    if len(args["end"].strip()) <= 10:
+        end += timedelta(days=1)
+    args["end"] = min(end, now).isoformat()
+    return args
+
+
+@router.post("/api/verdict/run", dependencies=ASOWNER)
+def run_now(body: RunBody) -> dict[str, Any]:
+    """A NEW backtest with the setup of the panel. What the market chain kept for those symbols is dropped first, so the data are asked again to the provider and reach the
+    end that was asked for. The answer is the one of the tool `backtest_run`; the screen evaluates that run next (SPEC-064 A2)."""
+    from hokma.kit import backtest_tools
+
+    args = _fresh_args(body)
+    backtest_tools._drop_market_cache(backtest_tools.build_spec(args))
+    return backtest_tools._run(**args)
+
+
+@router.post("/api/verdict/optimize", dependencies=ASOWNER)
+def optimize_now(body: OptimizeBody) -> dict[str, Any]:
+    """A grid over the axes of the panel, scored by the net result, with fresh data like `run_now`. The answer is the one of the tool `backtest_optimize`: the id of the
+    optimization and its `best` point (SPEC-064 A3)."""
+    from hokma.kit import backtest_tools
+
+    args = _fresh_args(body)
+    backtest_tools._drop_market_cache(backtest_tools.build_spec(args))
+    return backtest_tools._optimize(**args, space=body.space, method="grid", objective="net_pnl", n_trials=backtest_tools.build_space(body.space).size)
+
+
 # ---- one verdict: take checks out, put them back, recompute ---------------------------------------------------------------------------------------
 
 @router.post("/api/verdict/{verdict_id}/exclude", dependencies=ASOWNER)
@@ -324,6 +454,26 @@ def answer(strategy_id: str, version: int, body: AnswersBody) -> dict[str, Any]:
     for item in body.answers:
         questions.answer(strategy_id, version, item.key, item.value, note=item.note, actor=OWNER, db=svc.database())
     return {"saved": len(body.answers), "questions": [service.question_dict(s) for s in questions.states(strategy_id, version, services=svc)]}
+
+
+@router.post("/api/verdict/{strategy_id}/{version}/conversation", dependencies=ASOWNER)
+def conversation(strategy_id: str, version: int) -> dict[str, Any]:
+    """The chat of the panel Backtest for one version of a strategy: the open conversation of the main agent titled with that version, or a new one. Messages then go
+    through the normal chat flow; no table is added, the title is the key (SPEC-064 A7)."""
+    from hokma.engine.dbstore import ENGINE_NAME
+
+    title = f"Backtest {strategy_id} v{version}"
+    with _services().database().write() as u:
+        found = u.session.one("SELECT id FROM conversations WHERE agent_slug = :a AND title = :t AND archived = 0 ORDER BY id LIMIT 1", {"a": CHAT_AGENT, "t": title})
+        created = found is None
+        if found is not None:
+            conv = u.conversations.get(int(found["id"]))
+        else:
+            default = u.engine_connections.default()
+            conv = u.conversations.create(engine=default.engine if default else ENGINE_NAME, title=title, model=CHAT_MODEL, agent_slug=CHAT_AGENT, project_mode="fixed")
+            if default:
+                u.engine_connections.attach(conv.id, default.id)
+        return {"conversation_id": conv.id, "agent_slug": conv.agent_slug, "model": conv.model, "engine": conv.engine, "title": conv.title, "created": created}
 
 
 @router.post("/api/verdict/{strategy_id}/{version}/evaluate")

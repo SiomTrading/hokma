@@ -15,7 +15,7 @@ export function collectNotices(input: {
     if (code.trim() !== "" && !found.includes(code)) found.push(code);
   };
   (input.verdict.notices ?? []).forEach(add);
-  (input.summary?.warnings ?? []).forEach(add);
+  (input.summary?.warnings ?? []).filter((code) => !code.startsWith("data_source:")).forEach(add);        // where the bars came from is said in the data line of the Resumen
   if (input.summary && input.summary.ambiguous_bars > 0) add(`ambiguous_bars:${input.summary.ambiguous_bars}`);
   (input.walkforward?.warnings ?? []).forEach(add);
   (input.montecarlo?.warnings ?? []).forEach(add);

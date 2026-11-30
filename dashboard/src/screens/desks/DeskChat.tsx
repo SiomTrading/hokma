@@ -35,10 +35,16 @@ function useHubStatus() {
 }
 
 /** The line that names the report ("About analysis 12 of AAPL:") that the Analysis panel puts before every question; the screen shows only what the owner typed. */
-const ABOUT_LINE = /^(?:Sobre el an\u00e1lisis|About analysis) \S+ (?:de|of) [^\n]*:\n/;
+const ANALYSIS_ABOUT = /^(?:Sobre el an\u00e1lisis|About analysis) \S+ (?:de|of) [^\n]*:\n/;
+/** The line that names the strategy and the run ("Sobre u_str012 v3, corrida 418:") that the screen Backtest puts before every question. */
+const BACKTEST_ABOUT = /^(?:Sobre|About) \S+ v\d+(?:, [^\n]*)?:\n/;
+
+function aboutLine(text: string): string {
+  return text.replace(ANALYSIS_ABOUT, "").replace(BACKTEST_ABOUT, "");
+}
 
 function withoutAbout(item: Item): Item {
-  return item.kind === "user" ? { ...item, text: item.text.replace(ABOUT_LINE, "") } : item;
+  return item.kind === "user" ? { ...item, text: aboutLine(item.text) } : item;
 }
 
 /** Share of the weekly token budget of the desk already used, 0 to 100; null when the desk has no cap. */
@@ -51,29 +57,34 @@ function budgetPct(desk: DeskSummary): number | null {
  * The conversation of the desk chief, in the narrow right column of the Terminal. It asks the server for the desk's
  * conversation and from there it is the same chat as the global one: same socket, same messages, same box. The model
  * selector shows and changes the model of the chief in this desk, never the global default.
+ *
+ * Without a `desk` it is the chat of another screen (Backtest, SPEC-064): `open` brings its conversation, `label` names it for the side panel, there is no token budget
+ * to show and the model selector changes the model of that conversation. `onHide` adds the button that closes the panel.
  */
-export function DeskChat({ desk, about }: { desk: DeskSummary; about?: string }) {
+export function DeskChat({ desk, about, open, label, onHide }: { desk?: DeskSummary; about?: string; open?: () => Promise<DeskConversation>; label?: string; onHide?: () => void }) {
   const { t } = useI18n();
   const [load, setLoad] = useState<Load>({ state: "loading" });
+  const deskId = desk?.id;
 
   const read = useCallback(() => {
     setLoad({ state: "loading" });
-    deskChatApi.conversation(desk.id).then(
+    (open ? open() : deskChatApi.conversation(deskId as number)).then(
       (conversation) => setLoad({ state: "ready", conversation }),
       (cause) => setLoad(errorCode(cause) === BUDGET_EXHAUSTED ? { state: "blocked" } : { state: "error", message: failText(cause, t("desks.chat.error")) }),
     );
-  }, [desk.id, t]);
+  }, [deskId, open, t]);
 
   useEffect(read, [read]);
 
   return (
     <Pane className="dterm-chat" aria-label={t("desks.terminal.chat")}>
       {load.state === "ready" ? (
-        <DeskChatBody key={load.conversation.id} desk={desk} conversation={load.conversation} about={about} />
+        <DeskChatBody key={load.conversation.id} desk={desk} label={label} conversation={load.conversation} about={about} onHide={onHide} />
       ) : (
         <>
           <div className="dterm-ph">
             <span className="dterm-tab on">{t("desks.terminal.chat")}</span>
+            {onHide ? <HideButton onHide={onHide} /> : null}
           </div>
           <div className="dterm-chat-body">
             {load.state === "loading" ? <Loading label={t("desks.chat.loading")} /> : null}
@@ -86,12 +97,23 @@ export function DeskChat({ desk, about }: { desk: DeskSummary; about?: string })
   );
 }
 
-function DeskChatBody({ desk, conversation, about }: { desk: DeskSummary; conversation: DeskConversation; about?: string }) {
+/** Closes the side panel of a screen that is not a desk; it comes back from the tab at the edge. */
+function HideButton({ onHide }: { onHide: () => void }) {
+  const { t } = useI18n();
+  return (
+    <button type="button" className="dterm-hide" aria-label={t("desks.chat.hide")} title={t("desks.chat.hide")} onClick={onHide}>
+      x
+    </button>
+  );
+}
+
+function DeskChatBody({ desk, label, conversation, about, onHide }: { desk?: DeskSummary; label?: string; conversation: DeskConversation; about?: string; onHide?: () => void }) {
   const { t } = useI18n();
   const shell = useShell();
   const hub = getHub();
   const status = useHubStatus();
   const [state, dispatch] = useReducer(reducer, conversation, (conv) => ({ ...initialState(conv.id), model: conv.model }));
+  const hasDesk = desk !== undefined;
   const agentsBusy = liveCounts(useActivity(state.id)).agents > 0;
   const [confirmOpus, setConfirmOpus] = useState(false);
   const [refused, setRefused] = useState(false);
@@ -112,13 +134,13 @@ function DeskChatBody({ desk, conversation, about }: { desk: DeskSummary; conver
       // The server refuses to start the turn: the screen says why, in its own words.
       setRefused(true);
       dispatch({ type: "event", event: { ...event, message: "" }, errorText: () => tRef.current("desks.chat.budget.exhausted") });
-      void refreshDesks();
+      if (hasDesk) void refreshDesks();
       return;
     }
     dispatch({ type: "event", event, errorText });
     // A finished turn changes the tokens of the desk: the meter and the sidebar read them again.
-    if (event.type === "done") void refreshDesks();
-  }, []);
+    if (event.type === "done" && hasDesk) void refreshDesks();
+  }, [hasDesk]);
 
   useEffect(() => {
     const self = client.current!;
@@ -131,7 +153,8 @@ function DeskChatBody({ desk, conversation, about }: { desk: DeskSummary; conver
   }, [hub, handleEvent]);
 
   // The side panel follows the desk chat while it is the one in use: when it opens and every time it takes the focus.
-  const follow = useCallback(() => followConversation({ conversationId: conversation.id, source: "desk", label: desk.name }), [conversation.id, desk.name]);
+  const name = desk?.name ?? label ?? "";
+  const follow = useCallback(() => followConversation({ conversationId: conversation.id, source: "desk", label: name }), [conversation.id, name]);
   useEffect(follow, [follow]);
 
   useLayoutEffect(() => {
@@ -144,8 +167,8 @@ function DeskChatBody({ desk, conversation, about }: { desk: DeskSummary; conver
 
   // Once the budget is raised or the week turns, the box opens again.
   useEffect(() => {
-    if (desk.budget_state !== "exhausted") setRefused(false);
-  }, [desk.budget_state]);
+    if (desk?.budget_state !== "exhausted") setRefused(false);
+  }, [desk?.budget_state]);
 
   const send = (text: string, attachments: AttachmentChip[]): boolean => {
     // `about` is the line that tells the chief which report the question is about (the Analysis panel): the chief reads it with desk_analysis_get.
@@ -170,6 +193,12 @@ function DeskChatBody({ desk, conversation, about }: { desk: DeskSummary; conver
 
   // The model belongs to the chief in this desk: it is saved there, not in Settings and not for the other desks.
   const pickModel = (model: ModelId) => {
+    if (!desk) {
+      // A chat that is not a desk's: the model belongs to the conversation, as in the general chat.
+      dispatch({ type: "local_model", model });
+      hub.send({ type: "command", conversation_id: conversation.id, name: "model", arg: model });
+      return;
+    }
     if (!conversation.agent) return;
     deskAgentsApi.update(desk.id, conversation.agent, { model }).then(
       () => dispatch({ type: "local_model", model }),
@@ -181,8 +210,8 @@ function DeskChatBody({ desk, conversation, about }: { desk: DeskSummary; conver
     else pickModel(model);
   };
 
-  const exhausted = desk.budget_state === "exhausted" || refused;
-  const pct = budgetPct(desk);
+  const exhausted = desk?.budget_state === "exhausted" || refused;
+  const pct = desk ? budgetPct(desk) : null;
 
   return (
     <div className="dterm-chat-host" onFocusCapture={follow} onPointerDownCapture={follow} style={{ display: "contents" }}>
@@ -196,6 +225,7 @@ function DeskChatBody({ desk, conversation, about }: { desk: DeskSummary; conver
           ) : (
             <Pill>{t(`chat.model.${state.model}`)}</Pill>
           )}
+          {onHide ? <HideButton onHide={onHide} /> : null}
         </span>
       </div>
 
@@ -209,13 +239,13 @@ function DeskChatBody({ desk, conversation, about }: { desk: DeskSummary; conver
           <MessageItem
             key={item.key}
             item={withoutAbout(item)}
-            actions={{ projectName: desk.name, canSave: false, onPermission: answerPermission, onSaveMessage: () => undefined, onSaveAttachment: () => undefined }}
+            actions={{ projectName: name, canSave: false, onPermission: answerPermission, onSaveMessage: () => undefined, onSaveAttachment: () => undefined }}
           />
         ))}
         <WorkingLine conversationId={conversation.id} running={state.running} />
       </div>
 
-      {desk.budget_state === "warn" && !exhausted ? (
+      {desk?.budget_state === "warn" && !exhausted ? (
         <div className="dterm-chat-note" role="status">
           <Pill tone="warn">{t("desks.chat.budget.warn", { pct: pct ?? 80 })}</Pill>
         </div>

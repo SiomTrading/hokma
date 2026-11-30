@@ -96,7 +96,7 @@ def _summary(db: Any, run_id: int | None) -> dict[str, Any]:
 
 
 def _coded(texts: Any) -> list[str]:
-    return [t for t in texts if isinstance(t, str) and _CODED.match(t)] if isinstance(texts, (list, tuple)) else []
+    return [t for t in texts if isinstance(t, str) and _CODED.match(t) and not t.startswith("data_source:")] if isinstance(texts, (list, tuple)) else []
 
 
 def notices(v: factory_verdict.Verdict, db: Any) -> list[str]:

@@ -91,6 +91,7 @@ class InstrumentData:
     data_hash: str
     sheet: ContractSheet
     warnings: tuple[str, ...] = ()
+    source: str = ""                   # where the bars came from (schwab, yahoo, catalog...); it travels as the warning `data_source:{source}` of the run (SPEC-064 A5)
 
     @property
     def symbol(self) -> str:
@@ -124,13 +125,14 @@ def bars_of(frame: pd.DataFrame) -> tuple[Bar, ...]:
     return tuple(out)
 
 
-def _continuous(root: str, spec: BacktestSpec, fetch: Callable[..., Any] | None, catalog: Catalog | None) -> tuple[pd.DataFrame, tuple[str, ...]]:
+def _continuous(root: str, spec: BacktestSpec, fetch: Callable[..., Any] | None, catalog: Catalog | None) -> tuple[pd.DataFrame, tuple[str, ...], str]:
     """The continuous series of a root: the listed contracts of the window loaded one by one and rolled by volume with the difference
     adjustment (the last prices are the real ones)."""
     from hokma.contracts import expiry
 
     first, last = spec.start.date() - timedelta(days=120), spec.end.date() + timedelta(days=120)
     chain: list[ContractBars] = []
+    sources: list[str] = []
     asked = [f"FUT:{root}:{m.year:04d}-{m.month:02d}" for m in expiry.listed_months(root, first, last)]
     first_contract, last_contract = (asked[0], asked[-1]) if asked else ("none", "none")
     short: DataFeedError | None = None                       # the notice of a contract whose bars did not reach: it is what the owner reads if no contract has enough
@@ -144,21 +146,22 @@ def _continuous(root: str, spec: BacktestSpec, fetch: Callable[..., Any] | None,
                 continue
             raise
         chain.append(ContractBars(contract, loaded.frame))
+        sources.append(loaded.source)
     if len(chain) >= 2:
         series = continuous.build(chain, RollRule.by_volume(), Adjustment.DIFFERENCE)
-        return series.frame[["open", "high", "low", "close", "volume"]], ("continuous_adjusted:difference",)
+        return series.frame[["open", "high", "low", "close", "volume"]], ("continuous_adjusted:difference",), "+".join(dict.fromkeys(sources))
     # The provider does not give the expired contracts: with no chain to roll, the continuous series of the provider is one single stretch.
     provider_symbol = f"{root}=F"
     try:
         loaded = data_feed.load(provider_symbol, spec.bar, start=spec.start, end=spec.end, as_of=spec.as_of, fetch=fetch, catalog=catalog)
     except DataFeedError as exc:
         if chain:                                            # the one contract the provider has is the series, with no roll
-            return chain[0].frame[["open", "high", "low", "close", "volume"]], (f"single_contract:{chain[0].contract_id} (solo hay un contrato, sin ajuste de roll)",)
+            return chain[0].frame[["open", "high", "low", "close", "volume"]], (f"single_contract:{chain[0].contract_id} (solo hay un contrato, sin ajuste de roll)",), sources[0]
         if short is not None:
             raise short
         raise DataFeedError("no_data", f"no contract of {root} has bars between {spec.start.date()} and {spec.end.date()} ({spec.bar} bars): "
                             f"the contracts asked were {first_contract}..{last_contract} and the continuous series {provider_symbol} failed too: {exc.detail}") from exc
-    return loaded.frame[["open", "high", "low", "close", "volume"]], (f"continuous_provider_series:{provider_symbol} (serie continua del proveedor, sin ajuste de roll)",)
+    return loaded.frame[["open", "high", "low", "close", "volume"]], (f"continuous_provider_series:{provider_symbol} (serie continua del proveedor, sin ajuste de roll)",), loaded.source
 
 
 def default_source(*, fetch: Callable[..., Any] | None = None, catalog: Catalog | None = None) -> Source:
@@ -166,10 +169,10 @@ def default_source(*, fetch: Callable[..., Any] | None = None, catalog: Catalog 
     def source(instrument: str, spec: BacktestSpec) -> InstrumentData:
         sheet = sheet_of(instrument, spec.end.date())
         if instrument.startswith(CONTINUOUS):
-            frame, warnings = _continuous(instrument[len(CONTINUOUS):].upper(), spec, fetch, catalog)
-            return InstrumentData(instrument, bars_of(frame), data_feed.data_hash(frame), sheet, warnings)
+            frame, warnings, origin = _continuous(instrument[len(CONTINUOUS):].upper(), spec, fetch, catalog)
+            return InstrumentData(instrument, bars_of(frame), data_feed.data_hash(frame), sheet, warnings, origin)
         loaded = data_feed.load(instrument, spec.bar, start=spec.start, end=spec.end, as_of=spec.as_of, fetch=fetch, catalog=catalog)
-        return InstrumentData(instrument, bars_of(loaded.frame), loaded.data_hash, sheet, loaded.warnings)
+        return InstrumentData(instrument, bars_of(loaded.frame), loaded.data_hash, sheet, loaded.warnings, loaded.source)
     return source
 
 
@@ -710,7 +713,8 @@ def build_result(run_id: int, spec: BacktestSpec, driver: StrategyDriver, out: R
     rejected = {**out.rejected, **driver.rejected}
     notes = ["no_trades"] if not out.fills else []
     notes += ["position_open_at_end"] if out.open_qty != 0 else []
-    warnings = tuple(dict.fromkeys([*data.warnings, *out.warnings, *driver.warnings, *extra, *notes]))
+    origin = [f"data_source:{data.source}"] if data.source else []
+    warnings = tuple(dict.fromkeys([*data.warnings, *out.warnings, *driver.warnings, *extra, *notes, *origin]))
     result = BacktestResult(run_id, status, spec.fingerprint(), data.data_hash, out.engine_version, spec.seed, grouped.positions, curve,    # type: ignore[arg-type]
                             out.realized_pnl_usd, out.mtm_pnl_usd, dict(out.costs_usd), out.ambiguous_bars, rejected, {}, warnings)
     stats, notes = _statistics(result, driver.multiplier, data.instrument, rf)

@@ -4,7 +4,11 @@ import { canonicalInterval } from "../chart/intervals";
 export const CHAT_WIDTH_MIN = 300;
 export const CHAT_WIDTH_DEFAULT = 380;
 
-const widthKey = (deskId: number) => `hokma.desk.${deskId}.chatWidth`;
+/** Whose chat it is: a desk by its id, or the screen Backtest (SPEC-064) with the word `backtest` in the place of the id. */
+export type ChatOwner = number | "backtest";
+
+const widthKey = (owner: ChatOwner) => `hokma.desk.${owner}.chatWidth`;
+const hiddenKey = (owner: ChatOwner) => `hokma.desk.${owner}.chatHidden`;
 const focusKey = (deskId: number) => `hokma.desk.${deskId}.focusAsset`;
 const foldedKey = (deskId: number) => `hokma.desk.${deskId}.positionsFolded`;
 
@@ -69,13 +73,21 @@ export function clampChatWidth(width: number): number {
   return Math.min(chatWidthMax(), Math.max(CHAT_WIDTH_MIN, Math.round(width)));
 }
 
-export function loadChatWidth(deskId: number): number {
+export function loadChatWidth(deskId: ChatOwner): number {
   const raw = Number(read(widthKey(deskId)));
   return Number.isFinite(raw) && raw > 0 ? clampChatWidth(raw) : clampChatWidth(CHAT_WIDTH_DEFAULT);
 }
 
-export function saveChatWidth(deskId: number, width: number): void {
+export function saveChatWidth(deskId: ChatOwner, width: number): void {
   write(widthKey(deskId), String(clampChatWidth(width)));
+}
+
+export function loadChatHidden(owner: ChatOwner): boolean {
+  return read(hiddenKey(owner)) === "1";
+}
+
+export function saveChatHidden(owner: ChatOwner, hidden: boolean): void {
+  write(hiddenKey(owner), hidden ? "1" : "0");
 }
 
 export function loadFolded(deskId: number): boolean {

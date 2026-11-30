@@ -121,6 +121,9 @@ OWNER_CALLS = [
     ("post", "/api/verdict/thresholds/LP/copy-from/SWC", None),
     ("post", "/api/verdict/runs/1/montecarlo", None),
     ("post", "/api/verdict/cross/1/rerun", None),
+    ("post", "/api/verdict/run", None),
+    ("post", "/api/verdict/optimize", None),
+    ("post", "/api/verdict/cross/1/conversation", None),
 ]
 
 
@@ -474,3 +477,164 @@ def test_the_routes_that_write_are_the_ones_that_ask_for_the_owner():
     assert {m for m, _ in owned} <= {"POST", "PUT"} and len(owned) == len(OWNER_CALLS)
     assert {p for m, p in free if m != "GET"} == {"/api/verdict/{strategy_id}/{version}/evaluate"}
     assert audit is not None and walkforward is not None and service is not None
+
+
+# ---- SPEC-064: the panel Backtest (configuration, trades by side, trials, data source, chat) --------------------------------------------------------------
+
+RUN = {"strategy_id": "cross", "version": 1, "instruments": ["CONT:NQ"], "bar": "1m", "start": "2026-01-05", "end": "2026-12-31", "capital_usd": 100000, "fee_table": "ibkr_futures",
+       "params": {"fast": 5, "slow": 20}}
+GRID = {"axes": [{"name": "fast", "kind": "int", "low": 3, "high": 5}, {"name": "slow", "kind": "int", "low": 10, "high": 30, "step": 10}],
+        "constraints": [{"left": "fast", "op": "lt", "right": "slow"}]}
+
+
+def test_a1_the_params_of_a_pandas_strategy_are_its_axes_and_any_other_has_none(client, monkeypatch):
+    from hokma.backtest.optimize import Axis, ParamSpace
+    from hokma.factory import pandas_flow
+
+    assert client.get("/api/verdict/strategies/u_str001_v1/params").status_code == 401
+    assert get(client, "/api/verdict/strategies/cross/params").json() == []
+    space = ParamSpace((Axis("fast", "int", 5, 20, 1), Axis("slow", "int", 20, 60, 5)))
+    monkeypatch.setattr(pandas_flow, "space_for", lambda strategy_id, *a, **k: space if strategy_id == "u_str001_v1" else None)
+    monkeypatch.setattr(pandas_flow, "defaults_for", lambda strategy_id, *a, **k: {"fast": 12, "slow": 40})
+    body = get(client, "/api/verdict/strategies/u_str001_v1/params").json()
+    assert body == [{"name": "fast", "kind": "int", "low": 5, "high": 20, "step": 1, "choices": [], "default": 12},
+                    {"name": "slow", "kind": "int", "low": 20, "high": 60, "step": 5, "choices": [], "default": 40}]
+    assert get(client, "/api/verdict/strategies/other/params").json() == []
+
+
+def test_the_strategies_carry_the_setup_of_their_last_run_for_the_panel(client, world):
+    first = get(client, "/api/verdict/strategies").json()[0]
+    spec = json.loads(rows(world, "SELECT spec_json FROM backtest_runs WHERE kind = 'run' AND strategy_id = :s ORDER BY id DESC LIMIT 1", s=first["strategy_id"])[0]["spec_json"])
+    assert first["run_id"] == rows(world, "SELECT MAX(id) AS i FROM backtest_runs WHERE kind = 'run' AND strategy_id = :s AND parent_id IS NULL", s=first["strategy_id"])[0]["i"]
+    assert first["config"] == {"instruments": spec["instruments"], "bar": spec["bar"], "start": spec["start"], "end": spec["end"], "capital_usd": spec["capital_usd"],
+                               "fee_table": spec["costs"]["fee_table"], "params": spec["params"]}
+
+
+def test_a2_run_makes_a_new_run_with_fresh_data_and_says_why_when_it_cannot(client, world, monkeypatch):
+    from datetime import datetime, timezone
+
+    from hokma.market import api as market_api
+
+    dropped = []
+
+    class Source:
+        def drop_cached(self, symbol):
+            dropped.append(symbol)
+
+    monkeypatch.setattr(market_api, "get_source", lambda: Source())
+    before = count(world, "backtest_runs")
+    made = client.post("/api/verdict/run", headers=OWNER, json=RUN)
+    assert made.status_code == 200, made.text
+    body = made.json()
+    assert body["status"] == "done" and body["run_id"] > 0 and count(world, "backtest_runs") == before + 1 and dropped
+    saved = rows(world, "SELECT kind, status, strategy_id, spec_json FROM backtest_runs WHERE id = :i", i=body["run_id"])[0]
+    spec = json.loads(saved["spec_json"])
+    assert (saved["kind"], saved["strategy_id"], spec["params"]) == ("run", "cross", {"fast": 5, "slow": 20})
+    assert datetime.fromisoformat(spec["end"]) <= datetime.now(timezone.utc) and spec["end"] == spec["as_of"]      # an end in the future is cut at now
+    error(client.post("/api/verdict/run", headers=OWNER, json={**RUN, "instruments": ["not a contract"]}), 400, "bad_input")
+    error(client.post("/api/verdict/run", headers=OWNER, json={**RUN, "fee_table": "nowhere"}), 400, "bad_input")
+    assert client.post("/api/verdict/run", headers=OWNER, json={**RUN, "version": 0}).status_code == 422
+    assert count(world, "backtest_runs") == before + 1
+
+
+def test_a2_a_date_without_time_counts_the_whole_day(client, world):
+    made = client.post("/api/verdict/run", headers=OWNER, json={**RUN, "end": "2026-03-02"})
+    assert made.status_code == 200, made.text
+    spec = json.loads(rows(world, "SELECT spec_json FROM backtest_runs WHERE id = :i", i=made.json()["run_id"])[0]["spec_json"])
+    assert spec["end"][:19] == "2026-03-03T00:00:00"
+
+
+def test_a2_with_every_slot_taken_answers_unavailable(client, monkeypatch):
+    taken = threading.BoundedSemaphore(1)
+    taken.acquire()
+    monkeypatch.setattr(backtest_tools, "_SLOTS", taken)
+    error(client.post("/api/verdict/run", headers=OWNER, json=RUN), 503, "unavailable")
+
+
+def test_a3_optimize_runs_the_grid_and_gives_the_best_point_and_the_trials(client, world):
+    made = client.post("/api/verdict/optimize", headers=OWNER, json={**RUN, "space": GRID})
+    assert made.status_code == 200, made.text
+    body = made.json()
+    assert body["status"] == "done" and body["method"] == "grid" and body["objective"] == "net_pnl" and body["best"]["params"].keys() == {"fast", "slow"}
+    assert rows(world, "SELECT kind FROM backtest_runs WHERE id = :i", i=body["run_id"])[0]["kind"] == "optimize"
+    trials = get(client, f"/api/verdict/optimizations/{body['run_id']}/trials")
+    assert trials.status_code == 200, trials.text
+    listed = trials.json()
+    saved = optimize.load(world.db, body["run_id"])
+    assert listed["opt_id"] == body["run_id"] and listed["objective"] == "net_pnl" and [a["name"] for a in listed["axes"]] == ["fast", "slow"]
+    assert [t["params"] for t in listed["trials"]] == [dict(t.params) for t in saved.trials] and len(listed["trials"]) == body["trials_run"]
+    assert all(set(t) == {"params", "status", "objective", "run_id", "source", "error"} for t in listed["trials"])
+    assert listed["best"] is not None and listed["trials"][listed["best"]]["params"] == body["best"]["params"]
+    assert {t["status"] for t in listed["trials"]} <= {"done", "failed", "skipped"} and any(t["run_id"] is None for t in listed["trials"]) == any(t.run_id is None for t in saved.trials)
+
+
+def test_a3_when_every_trial_fails_it_says_why(client):
+    broken = {"axes": [{"name": "fast", "kind": "int", "low": 7, "high": 7}]}
+    detail = error(client.post("/api/verdict/optimize", headers=OWNER, json={**RUN, "space": broken}), 400, "bad_input")
+    assert "failed" in detail["message"]
+
+
+def test_a6_trials_of_something_that_is_not_an_optimization_or_does_not_exist_is_404(client, world):
+    error(get(client, "/api/verdict/optimizations/999999/trials"), 404, "no_optimization")
+    error(get(client, f"/api/verdict/optimizations/{world.inputs(bundle=False).run_id}/trials"), 404, "no_optimization")
+    assert client.get("/api/verdict/optimizations/1/trials").status_code == 401
+
+
+def test_a4_the_trades_of_a_run_come_with_the_curve_the_sides_and_the_deepest_fall(client, world):
+    from decimal import Decimal
+
+    run_id = client.post("/api/verdict/run", headers=OWNER, json=RUN).json()["run_id"]
+    body = get(client, f"/api/verdict/runs/{run_id}/trades").json()
+    saved = results.load_trades(world.db, run_id)
+    assert len(body["trades"]) == len(saved) > 0 and body["truncated"] is False and body["run_id"] == run_id
+    assert set(body["by_side"]) == {"all", "long", "short"}
+    pnl = {side: sum(float(t.pnl_usd) for t in saved if t.pnl_usd is not None and (side == "all" or t.side == side)) for side in ("all", "long", "short")}
+    for side in ("all", "long", "short"):
+        figures = body["by_side"][side]
+        assert (figures is None and pnl[side] == 0) or abs(figures["total_pnl_usd"] - pnl[side]) < 1e-6
+    assert abs(body["by_side"]["long"]["total_pnl_usd"] + (body["by_side"]["short"] or {"total_pnl_usd": 0})["total_pnl_usd"] - body["by_side"]["all"]["total_pnl_usd"]) < 1e-6
+    summary = get(client, f"/api/verdict/runs/{run_id}/summary").json()["stats"]["trade_stats"]["value"]
+    assert body["by_side"]["all"]["total_pnl_usd"] == pytest.approx(summary["total_pnl_usd"]) and body["by_side"]["all"]["n_trades"] == summary["n_trades"]
+    curve = [Decimal(v) for v in body["equity"]["equity_usd"]]
+    peak, lowest = curve[0], Decimal(0)
+    for value in curve:
+        peak = max(peak, value)
+        lowest = min(lowest, value - peak)
+    assert Decimal(body["max_drawdown_usd"]) == lowest <= 0 and len(body["equity"]["timestamps"]) == len(curve)
+    first = body["trades"][0]
+    assert body["spec"]["instruments"] == ["CONT:NQ"] and body["spec"]["bar"] == "1m" and body["spec"]["params"] == {"fast": 5, "slow": 20}
+    assert {"side", "qty", "entry_at", "exit_at", "entry_price", "exit_price", "pnl_usd", "costs_usd", "mae_usd", "mfe_usd", "entry_tag", "exit_tag"} <= set(first)
+    error(get(client, f"/api/verdict/runs/{world.inputs().optimize_id}/trades"), 404, "no_run")
+    error(get(client, "/api/verdict/runs/999999/trades"), 404, "no_run")
+
+
+def test_a5_the_source_of_the_bars_is_saved_in_the_warnings_without_touching_the_spec_hash(world):
+    import dataclasses
+
+    from backtest import api_support
+    from backtest.runner_support import data_of
+
+    from hokma import backtest
+
+    spec = api_support.spec_of(world.bars)
+    plain = backtest.run(spec, services=world.services)
+    simulated = dataclasses.replace(world.services, source=lambda instrument, _spec: dataclasses.replace(data_of(world.bars, instrument), source="schwab"))
+    found = backtest.run(spec, services=simulated)
+    assert "data_source:schwab" in found.warnings and not any(w.startswith("data_source:") for w in plain.warnings)
+    assert found.spec_hash == plain.spec_hash and found.data_hash == plain.data_hash
+    saved = json.loads(rows(world, "SELECT summary_json FROM backtest_runs WHERE id = :i", i=found.run_id)[0]["summary_json"])
+    assert "data_source:schwab" in saved["warnings"]
+    assert service._coded(["data_source:schwab", "ambiguous_bars:3"]) == ["ambiguous_bars:3"]
+
+
+def test_a7_the_chat_of_a_version_is_one_conversation_and_another_version_has_its_own(client, world):
+    first = client.post("/api/verdict/cross/1/conversation", headers=OWNER)
+    assert first.status_code == 200, first.text
+    again = client.post("/api/verdict/cross/1/conversation", headers=OWNER).json()
+    other = client.post("/api/verdict/cross/2/conversation", headers=OWNER).json()
+    body = first.json()
+    assert (body["created"], again["created"], other["created"]) == (True, False, True)
+    assert body["conversation_id"] == again["conversation_id"] != other["conversation_id"]
+    assert body["agent_slug"] == "hokma" and body["title"] == "Backtest cross v1" and body["model"] == "sonnet"
+    stored = rows(world, "SELECT agent_slug, title, project_id FROM conversations WHERE id = :i", i=body["conversation_id"])[0]
+    assert (stored["agent_slug"], stored["title"], stored["project_id"]) == ("hokma", "Backtest cross v1", None)
