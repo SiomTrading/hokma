@@ -14,7 +14,7 @@ from decimal import Decimal
 from functools import lru_cache
 from typing import Any, Literal
 
-from hokma.backtest.fills import Decision, limit_fill, reject_prob, stop_first, stop_price, target_price
+from hokma.backtest.fills import Decision, limit_fill, protective_levels, reject_prob, stop_first
 from hokma.backtest.spec import FillRules, SpecError
 from hokma.backtest.ticks import BAR_NS, Bar, PositionSide, SyntheticTick, bar_to_ticks
 
@@ -269,8 +269,7 @@ def _strategy_class() -> type:
             limit never pays the ticks against and never fills worse than its price."""
             run = self.run
             side = decision.side
-            stop = decision.stop_at if decision.stop_at is not None else (None if decision.stop_points is None else stop_price(side, ref, decision.stop_points))
-            target = decision.target_at if decision.target_at is not None else (None if decision.target_points is None else target_price(side, ref, decision.target_points))
+            stop, target = protective_levels(decision, ref)
             order = self.order_factory.market(self.iid, OrderSide.BUY if side == "long" else OrderSide.SELL, Quantity.from_str(str(decision.qty)))
             self.meta[order.client_order_id] = ("entry", ref, (stop, target))
             if fixed is not None:
@@ -300,8 +299,11 @@ def _strategy_class() -> type:
                 self.protective["stop"] = order
                 self.submit_order(order)
             if target is not None:
-                order = self.order_factory.limit(self.iid, closing, amount, _price(target, self.run.inst.price_precision))
+                # A target fills exactly at its price, the moment the market touches it (never better, never one tick later): a market-if-touched order whose
+                # fill is recorded at the target price. A resting limit order of the engine waits for the market to trade through its price and then pays the tick that did.
+                order = self.order_factory.market_if_touched(self.iid, closing, amount, _price(target, self.run.inst.price_precision))
                 self.meta[order.client_order_id] = ("target", target, None)
+                self.fixed[order.client_order_id] = target
                 self.protective["target"] = order
                 self.submit_order(order)
 
@@ -342,6 +344,12 @@ def _ticks_feed(run: _Run, iid: "InstrumentId", bar_type: "BarType", starts: Seq
     for i, bar in enumerate(run.bars):
         start = starts[i]
         yield [_trade_tick(iid, bar.open, start + 1_000, f"o{i}", precision)]
+        if not fast:
+            # The engine reads this feed one chunk behind: when the generator resumes here the open tick has been pulled but not processed, so the position that the
+            # open tick opens (an entry sent on it) is not in `run` yet and the entry bar was built as a flat bar with no stop tick: a stop touched inside the entry bar
+            # filled at the far extreme of the bar and not at its own price (SPEC-064). A second tick at the open price, which moves nothing, lets the open tick be
+            # processed before the state is read.
+            yield [_trade_tick(iid, bar.open, start + 2_000, f"s{i}", precision)]
         side = run.side()
         stop, target = run.levels if side is not None else (None, None)
         if not fast and side is not None and stop is not None and stop_first(side, stop, target, bar).ambiguous:

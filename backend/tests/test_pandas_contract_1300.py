@@ -184,14 +184,15 @@ def go(rows, provider, db, tmp_path, **params):
 
 
 @requires_engine
-def test_the_stop_stays_where_the_strategy_fixed_it_on_the_signal_bar_even_if_the_next_bar_gaps(db, tmp_path):
-    # bar 3 closes at 20000 and decides: long, stop 19990. Bar 4 opens with a gap at 20010 and trades down to 19995.
-    # Measured again from the fill (20010) the stop would be 20000 and it would be hit; fixed at 19990 it is not.
+def test_the_stop_fixed_on_the_signal_bar_keeps_its_distance_from_the_fill_when_the_next_bar_gaps(db, tmp_path):
+    # bar 3 closes at 20000 and decides: long, stop 19990 (10 points). Bar 4 opens with a gap at 20010 and trades down to 19995.
+    # From 1.4.4 (SPEC-064) the level moves with the fill, 20010: the stop is 20000 and it is hit, 10 points from the fill like the strategy meant.
+    # Before it stayed at 19990 and a gap made the stop wider (or, on a gap down, already crossed).
     rows = flat(3) + [(20000, 20001, 19999, 20000), (20010, 20012, 19995, 20000)] + flat(3, 20000)
     result = go(rows, provider_of(entry_long=[3], exit_long=[6], stop={3: 19990.0}), db, tmp_path)
     assert result.status == "done", result.warnings
     (trade,) = result.trades
-    assert trade.exit_tag != "stop" and trade.entry_price >= D("20010") and trade.side == "long"
+    assert trade.exit_tag == "stop" and trade.entry_price >= D("20010") and trade.side == "long" and D("19999.5") <= trade.exit_price <= D("20000")
 
 
 @requires_engine

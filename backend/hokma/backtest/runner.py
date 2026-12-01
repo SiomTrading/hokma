@@ -28,7 +28,7 @@ from hokma.backtest.continuous import Adjustment, ChainError, ContractBars, Roll
 from hokma.backtest import continuous
 from hokma.backtest.data_feed import DataFeedError
 from hokma.backtest.engine import EngineUnavailable, Expiry, RunOutput
-from hokma.backtest.fills import Decision, against, limit_fill, stop_first, stop_price, target_price
+from hokma.backtest.fills import Decision, against, limit_fill, protective_levels, stop_first, stop_price
 from hokma.backtest.guards_bridge import SimAccount, SimPosition
 from hokma.backtest.results import BacktestResult, BarRange, EquityCurve, Fill
 from hokma.backtest.spec import BacktestSpec, SpecError, sequence_same_bar, span_ns as bar_span_ns
@@ -154,6 +154,10 @@ def _continuous(root: str, spec: BacktestSpec, fetch: Callable[..., Any] | None,
     provider_symbol = f"{root}=F"
     try:
         loaded = data_feed.load(provider_symbol, spec.bar, start=spec.start, end=spec.end, as_of=spec.as_of, fetch=fetch, catalog=catalog)
+        # The series of the provider rolls by its own rule and leaves the jump of the roll inside the bars (a spread of hundreds of points between two bars: it filled
+        # orders and marked the adverse and favourable excursion across it). One real contract that has every bar of that window has no roll at all: it is the series (SPEC-064).
+        if len(chain) == 1 and _covers(chain[0].frame, loaded.frame):
+            return chain[0].frame[["open", "high", "low", "close", "volume"]], (f"single_contract:{chain[0].contract_id} (un solo contrato cubre la ventana, sin roll)",), sources[0]
     except DataFeedError as exc:
         if chain:                                            # the one contract the provider has is the series, with no roll
             return chain[0].frame[["open", "high", "low", "close", "volume"]], (f"single_contract:{chain[0].contract_id} (solo hay un contrato, sin ajuste de roll)",), sources[0]
@@ -162,6 +166,14 @@ def _continuous(root: str, spec: BacktestSpec, fetch: Callable[..., Any] | None,
         raise DataFeedError("no_data", f"no contract of {root} has bars between {spec.start.date()} and {spec.end.date()} ({spec.bar} bars): "
                             f"the contracts asked were {first_contract}..{last_contract} and the continuous series {provider_symbol} failed too: {exc.detail}") from exc
     return loaded.frame[["open", "high", "low", "close", "volume"]], (f"continuous_provider_series:{provider_symbol} (serie continua del proveedor, sin ajuste de roll)",), loaded.source
+
+
+def _covers(contract: pd.DataFrame, series: pd.DataFrame) -> bool:
+    """Whether the bars of one contract reach from the first bar of `series` to its last, within an hour of each end."""
+    if contract.empty or series.empty:
+        return False
+    slack = pd.Timedelta(hours=1)
+    return bool(contract.index[0] <= series.index[0] + slack and contract.index[-1] >= series.index[-1] - slack)
 
 
 def default_source(*, fetch: Callable[..., Any] | None = None, catalog: Catalog | None = None) -> Source:
@@ -399,8 +411,7 @@ class StrategyDriver:
         side = "buy" if decision.side == "long" else "sell"
         ref = bar.open if price is None else price                      # a limit fills at its price, or at the open when the bar gaps through it
         broker.fill(cid, side, decision.qty, ref, bar.ts)
-        stop = decision.stop_at if decision.stop_at is not None else (None if decision.stop_points is None else stop_price(decision.side, ref, decision.stop_points))    # type: ignore[arg-type]
-        target = decision.target_at if decision.target_at is not None else (None if decision.target_points is None else target_price(decision.side, ref, decision.target_points))  # type: ignore[arg-type]
+        stop, target = protective_levels(decision, ref)
         self._levels, self._level_side = (stop, target), decision.side
 
     def _sync(self, bar: Bar, side: Any) -> None:
@@ -428,7 +439,7 @@ class StrategyDriver:
             if stop is not None and self._level_side in ("long", "short"):
                 choice = stop_first(self._level_side, stop, target, bar)       # type: ignore[arg-type]
                 if choice.kind is not None:
-                    ref = bar.open if choice.at_open else (stop if choice.kind == "stop" else target)       # type: ignore[assignment]
+                    ref = target if choice.kind == "target" else (bar.open if choice.at_open else stop)       # type: ignore[assignment]   # a target fills at its price, a gap included
             broker.fill(cid, "sell" if held.qty > 0 else "buy", abs(held.qty), ref, bar.ts)
             self._levels, self._level_side = (None, None), None
         broker.mark({cid: bar.close}, bar.ts)

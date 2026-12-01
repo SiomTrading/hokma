@@ -67,7 +67,7 @@ def test_the_default_fetch_of_an_exact_future_reaches_the_market_source_as_the_c
 def test_a_continuous_root_with_only_the_front_contract_runs_on_the_series_of_the_provider_with_a_notice():
     day = session_bars("day")
     frame, asked = frame_of(day), []
-    fetch = fetch_serving(frame, {"FUT:NQ:2025-12", "NQ=F"}, asked)
+    fetch = fetch_serving(frame, {"NQ=F"}, asked)                    # the contract has no bars: the provider's series is the only stretch (SPEC-064: a contract that has them is the series)
     plan = support.spec(start=day[0].ts, end=day[-1].ts)
     data = runner.default_source(fetch=fetch)(NQ, plan)
     assert "NQ=F" in asked and len(data.bars) == len(frame)

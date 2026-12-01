@@ -352,11 +352,14 @@ def daily_equity(curve: EquityCurve) -> pd.Series:
 
 
 def equity_returns(curve: EquityCurve) -> pd.Series:
-    """Daily returns of the equity curve. The first day is 0, so a drawdown that starts on day one is measured from the opening equity."""
+    """Daily returns of the equity curve. The first day is measured from the opening equity, the first point of the curve (the first bar closes before any order
+    can fill, so it is the capital): the day-one result is a return like any other and the compounded returns end at the final equity over the opening one (SPEC-064).
+    A first day of 0 left it out, and a run whose day one made or lost most of its result showed a total return and a Sharpe of the days after it."""
     equity = daily_equity(curve)
-    returns = equity.pct_change()
-    returns.iloc[0] = 0.0
-    return returns
+    first = min(range(len(curve.timestamps)), key=lambda k: pd.Timestamp(curve.timestamps[k]).tz_localize(None) if pd.Timestamp(curve.timestamps[k]).tzinfo is None
+                else pd.Timestamp(curve.timestamps[k]).tz_convert("UTC").tz_localize(None))
+    opening = pd.Series([float(curve.equity_usd[first])], index=[equity.index[0] - pd.Timedelta(days=1)])
+    return pd.concat([opening, equity]).pct_change().iloc[1:]
 
 
 def trade_rows(trades: Iterable[Trade], multipliers: Mapping[str, Decimal] | None = None) -> list[dict[str, Any]]:

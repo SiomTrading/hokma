@@ -78,8 +78,8 @@ class Price(_Unit):
 
 @dataclass(frozen=True)
 class FixedPrice(Price):
-    """An absolute price level that stays where the strategy put it (1.3.0): the stop or target of a strategy that fixes it on the bar of its signal. A `Price` is measured again from the
-    price where the order fills; a `FixedPrice` is not. The sizer reads its distance from the close of the signal bar, like any `Price`."""
+    """An absolute price level that the strategy fixed on the bar of its signal (1.3.0). A `Price` is measured again from the price where the order fills; a `FixedPrice` moves by what
+    the fill moved from the close of the signal bar (1.4.4, `fills.protective_levels`), so it keeps its distance from the fill. The sizer reads its distance from the close of the signal bar, like any `Price`."""
 
 
 @dataclass(frozen=True)

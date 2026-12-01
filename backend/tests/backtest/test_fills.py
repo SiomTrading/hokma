@@ -180,7 +180,7 @@ def test_the_ticks_of_a_bar_skip_levels_outside_the_range_and_the_extremes_follo
 def test_one_implementation_each_for_the_stop_rule_and_the_market_fill():
     """V-12 is the stop_first of B-06 and L-12 is the resolve of B-05: the engine wrapper imports the very same functions."""
     from hokma.backtest import _lib
-    assert _lib.stop_first is fills.stop_first and _lib.stop_price is fills.stop_price and _lib.reject_prob is fills.reject_prob
+    assert _lib.stop_first is fills.stop_first and _lib.protective_levels is fills.protective_levels and _lib.reject_prob is fills.reject_prob
     assert fills.resolve is resolve and fills.by_order_type.__module__ == fills.stop_first.__module__ == "hokma.backtest.fills"
 
 

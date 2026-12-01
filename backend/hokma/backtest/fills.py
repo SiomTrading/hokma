@@ -63,7 +63,7 @@ class Decision:
     valid_bars: int = 1                    # enter with a limit: the bars the order lives, counted from the one that follows the decision
     new_stop: Decimal | None = None        # modify: the price of the live stop from the next bar on
     new_target: Decimal | None = None      # modify: the price of the live target from the next bar on
-    stop_at: Decimal | None = None         # enter: the stop as an absolute price fixed on the bar of the signal (1.3.0); stop_points stays as its distance from the signal close
+    stop_at: Decimal | None = None         # enter: the stop as an absolute price fixed on the bar of the signal (1.3.0), moved by the fill (1.4.4); stop_points is its distance from the signal close
     target_at: Decimal | None = None       # enter: the same for the target
 
     def __post_init__(self) -> None:
@@ -149,6 +149,24 @@ def target_price(side: PositionSide, fill_ref: Decimal, distance: Decimal) -> De
     if distance <= 0:
         raise SpecError("a target distance is above zero")
     return fill_ref + distance if side == "long" else fill_ref - distance
+
+
+def protective_levels(decision: Decision, ref: Decimal) -> tuple[Decimal | None, Decimal | None]:
+    """The stop and the target of an entry, as prices, once it fills at `ref` (the open of its bar, or the limit price it waited for; the ticks against
+    are not in it). A distance (`stop_points`, `target_points`) is measured from `ref`. A level that the strategy fixed as a price on the bar of its
+    signal (`stop_at`, `target_at`) moves by what the fill moved from the close of that bar, `ref` minus the close, so its distance from the fill is the one it
+    had from the close: a gap or a close that is not the open never makes the stop wider, narrower or already crossed. The close of the signal is not a new
+    field: it is the level plus (long) or minus (short) its own distance. It is known when the entry fills, never before (no look-ahead)."""
+    side = decision.side
+    signal: Decimal | None = None
+    if decision.stop_at is not None and decision.stop_points is not None:
+        signal = decision.stop_at + decision.stop_points if side == "long" else decision.stop_at - decision.stop_points
+    elif decision.target_at is not None and decision.target_points is not None:
+        signal = decision.target_at - decision.target_points if side == "long" else decision.target_at + decision.target_points
+    shift = Decimal(0) if signal is None else ref - signal
+    stop = decision.stop_at + shift if decision.stop_at is not None else (None if decision.stop_points is None else stop_price(side, ref, decision.stop_points))  # type: ignore[arg-type]
+    target = decision.target_at + shift if decision.target_at is not None else (None if decision.target_points is None else target_price(side, ref, decision.target_points))  # type: ignore[arg-type]
+    return stop, target
 
 
 def limit_fill(side: PositionSide, limit: Decimal, bar: Bar) -> tuple[Decimal, bool] | None:
