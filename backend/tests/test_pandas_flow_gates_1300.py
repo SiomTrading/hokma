@@ -45,53 +45,52 @@ def status_of(db, version_id):
     return rows(db, "SELECT status FROM user_rule_versions WHERE id = :i", i=version_id)[0]["status"]
 
 
-def test_the_checks_generate_the_version_and_the_optimizer_can_have_it_but_paper_and_real_money_cannot(db):
+def test_the_checks_generate_the_version_and_it_goes_to_the_optimizer_with_nobody_approving_it(db):
     _bank, _rule, stored = make_pandas_version(db)
     assert stored["status"] == "generated" and status_of(db, stored["rule_version_id"]) == "generated"
     rid = stored["registry_id"]
-    assert rid in default_registry().entries and rid not in live_registry().entries
+    assert rid in default_registry().entries and rid in live_registry().entries
     reviews = rows(db, "SELECT reviewer, verdict FROM user_rule_reviews WHERE rule_version_id = :i", i=stored["rule_version_id"])
     assert [(r["reviewer"], r["verdict"]) for r in reviews] == [("hokma-checks", "approved")]
-    with pytest.raises(user_rules.UserRuleError) as err:
-        user_rules.propose_gate(rid)
-    assert err.value.code == "blocked"
+    user_rules.propose_gate(rid)                                   # no approval of the owner and no review of Ben is asked to propose or to turn it on
+    user_rules.live_gate(rid)
+    assert not hasattr(user_rules, "owner_decision")
 
 
-def test_the_owner_cannot_approve_a_version_that_only_passed_the_checks_neither_through_the_code_nor_through_the_base(db):
+def test_the_base_still_refuses_owner_reviewed_on_a_version_that_only_passed_the_checks(db):
     _bank, _rule, stored = make_pandas_version(db)
     vid = stored["rule_version_id"]
-    with pytest.raises(user_rules.UserRuleError) as err:
-        user_rules.owner_decision(rule_version_id=vid, approve=True)
-    assert err.value.code == "blocked" and "Ben" in err.value.message and status_of(db, vid) == "generated"
-    with pytest.raises(Exception) as raw:                                                       # whoever writes the base directly: the trigger of 0041
+    with pytest.raises(Exception) as raw:                                                       # whoever writes the base directly: the trigger of 0041 stays
         with db.write() as u:
             u.session.execute("UPDATE user_rule_versions SET status = 'owner_reviewed', reviewed_by = 'x', reviewed_at = CURRENT_TIMESTAMP, reviewed_sha256 = code_sha256 WHERE id = :i", {"i": vid})
     assert "reviewer has not approved" in str(raw.value)
-    assert status_of(db, vid) == "generated" and stored["registry_id"] not in live_registry().entries
+    assert status_of(db, vid) == "generated"
 
 
-def test_ben_judges_the_logic_the_creator_cannot_judge_his_own_and_the_checks_are_not_a_reviewer(db):
+def test_ben_reports_on_the_logic_the_creator_cannot_review_his_own_and_the_checks_are_not_a_reviewer(db):
     _bank, _rule, stored = make_pandas_version(db)
     vid = stored["rule_version_id"]
-    args = {"rule_version_id": vid, "verdict": "approved"}
+    args = {"rule_version_id": vid, "verdict": "clean"}
     assert failed("strategy_code_verdict", args, caller(CREATOR))["error_code"] == "blocked"
     assert failed("strategy_code_verdict", args, caller("hokma-checks"))["error_code"] == "blocked"
-    assert failed("strategy_code_verdict", {"rule_version_id": vid, "verdict": "rejected"}, caller(BEN))["error_code"] == "bad_input"      # a rejection needs its findings
+    assert failed("strategy_code_verdict", {"rule_version_id": vid, "verdict": "findings"}, caller(BEN))["error_code"] == "bad_input"      # findings need their list
+    assert failed("strategy_code_verdict", {"rule_version_id": vid, "verdict": "clean", "findings": [{"severity": "major", "message": "x"}]}, caller(BEN))["error_code"] == "bad_input"
     done = ok("strategy_code_verdict", args, caller(BEN))
-    assert done["status"] == "generated" and done["ben_approved"] is True
-    owner = user_rules.owner_decision(rule_version_id=vid, approve=True)
-    assert owner["status"] == "owner_reviewed" and stored["registry_id"] in live_registry().entries
-    user_rules.propose_gate(stored["registry_id"])                                               # now it may be proposed
+    assert done["status"] == "generated" and done["found_something"] is False and status_of(db, vid) == "generated"
 
 
-def test_a_rejection_of_ben_closes_the_version_and_the_owner_cannot_pick_it_up(db):
+def test_findings_of_ben_never_change_a_version_it_stays_in_the_optimizer_and_can_be_proposed(db):
     _bank, _rule, stored = make_pandas_version(db)
     vid = stored["rule_version_id"]
-    done = ok("strategy_code_verdict", {"rule_version_id": vid, "verdict": "rejected", "findings": [{"severity": "major", "message": "the exit does not match the spec"}]}, caller(BEN))
-    assert done["status"] == "rejected" and status_of(db, vid) == "rejected"
-    with pytest.raises(user_rules.UserRuleError):
-        user_rules.owner_decision(rule_version_id=vid, approve=True)
-    assert stored["registry_id"] not in default_registry().entries
+    done = ok("strategy_code_verdict", {"rule_version_id": vid, "verdict": "findings", "findings": [{"severity": "major", "message": "the exit does not match the spec"}]}, caller(BEN))
+    assert done["found_something"] is True and done["status"] == "generated" and status_of(db, vid) == "generated"
+    assert done["findings"][0]["message"] == "the exit does not match the spec"
+    assert stored["registry_id"] in default_registry().entries and stored["registry_id"] in live_registry().entries
+    user_rules.propose_gate(stored["registry_id"])                                                    # nothing Ben says closes the road
+    old = ok("strategy_code_verdict", {"rule_version_id": vid, "verdict": "rejected", "findings": [{"severity": "blocker", "message": "wrong side"}]}, caller(BEN))
+    assert old["status"] == "generated" and status_of(db, vid) == "generated" and stored["registry_id"] in default_registry().entries      # the old word moves nothing either
+    assert rows(db, "SELECT count(*) AS n FROM user_rule_reviews WHERE reviewer = :r", r=BEN)[0]["n"] == 2
+    assert rows(db, "SELECT to_status FROM user_rule_events WHERE actor = :r ORDER BY id", r=BEN)[0]["to_status"] == "generated"
 
 
 def test_a_change_of_the_code_after_the_review_does_not_load(db):

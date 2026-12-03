@@ -36,11 +36,13 @@ function useHubStatus() {
 
 /** The line that names the report ("About analysis 12 of AAPL:") that the Analysis panel puts before every question; the screen shows only what the owner typed. */
 const ANALYSIS_ABOUT = /^(?:Sobre el an\u00e1lisis|About analysis) \S+ (?:de|of) [^\n]*:\n/;
-/** The line that names the strategy and the run ("Sobre u_str012 v3, corrida 418:") that the screen Backtest puts before every question. */
-const BACKTEST_ABOUT = /^(?:Sobre|About) \S+ v\d+(?:, [^\n]*)?:\n/;
+/** The line that names the strategy and the run that the Optimizador puts before every question: "Sobre Cruce VWAP v3 (u_str012_v3 v1), corrida 418:" (1.5.0) or, in the chats that were saved before, "Sobre u_str012 v3, corrida 418:". */
+const BACKTEST_ABOUT = /^(?:Sobre|About) (?:\S+ v\d+(?:, [^\n]*)?|[^\n]*\([^()\n]* v\d+\)[^\n]*):\n/;
+/** The line that names the strategy that is selected in the module Estrategias ("Sobre: Cruce VWAP v2 (bank_id 5)"). */
+const STRATEGY_ABOUT = /^(?:Sobre|About): [^\n]*\(bank_id \d+\)\n/;
 
 function aboutLine(text: string): string {
-  return text.replace(ANALYSIS_ABOUT, "").replace(BACKTEST_ABOUT, "");
+  return text.replace(ANALYSIS_ABOUT, "").replace(BACKTEST_ABOUT, "").replace(STRATEGY_ABOUT, "");
 }
 
 function withoutAbout(item: Item): Item {
@@ -61,7 +63,16 @@ function budgetPct(desk: DeskSummary): number | null {
  * Without a `desk` it is the chat of another screen (Backtest, SPEC-064): `open` brings its conversation, `label` names it for the side panel, there is no token budget
  * to show and the model selector changes the model of that conversation. `onHide` adds the button that closes the panel.
  */
-export function DeskChat({ desk, about, open, label, onHide }: { desk?: DeskSummary; about?: string; open?: () => Promise<DeskConversation>; label?: string; onHide?: () => void }) {
+/** Texts of a chat that is not the chat of a desk and does not talk to the desk chief (the module Estrategias): the title of its tab, what it says when it is empty and its box. */
+export interface ChatWords {
+  title: string;
+  emptyTitle: string;
+  emptyText: string;
+  placeholder: string;
+  input: string;
+}
+
+export function DeskChat({ desk, about, open, label, onHide, words }: { desk?: DeskSummary; about?: string; open?: () => Promise<DeskConversation>; label?: string; onHide?: () => void; words?: ChatWords }) {
   const { t } = useI18n();
   const [load, setLoad] = useState<Load>({ state: "loading" });
   const deskId = desk?.id;
@@ -77,13 +88,13 @@ export function DeskChat({ desk, about, open, label, onHide }: { desk?: DeskSumm
   useEffect(read, [read]);
 
   return (
-    <Pane className="dterm-chat" aria-label={t("desks.terminal.chat")}>
+    <Pane className="dterm-chat" aria-label={words?.title ?? t("desks.terminal.chat")}>
       {load.state === "ready" ? (
-        <DeskChatBody key={load.conversation.id} desk={desk} label={label} conversation={load.conversation} about={about} onHide={onHide} />
+        <DeskChatBody key={load.conversation.id} desk={desk} label={label} conversation={load.conversation} about={about} onHide={onHide} words={words} />
       ) : (
         <>
           <div className="dterm-ph">
-            <span className="dterm-tab on">{t("desks.terminal.chat")}</span>
+            <span className="dterm-tab on">{words?.title ?? t("desks.terminal.chat")}</span>
             {onHide ? <HideButton onHide={onHide} /> : null}
           </div>
           <div className="dterm-chat-body">
@@ -107,7 +118,7 @@ function HideButton({ onHide }: { onHide: () => void }) {
   );
 }
 
-function DeskChatBody({ desk, label, conversation, about, onHide }: { desk?: DeskSummary; label?: string; conversation: DeskConversation; about?: string; onHide?: () => void }) {
+function DeskChatBody({ desk, label, conversation, about, onHide, words }: { desk?: DeskSummary; label?: string; conversation: DeskConversation; about?: string; onHide?: () => void; words?: ChatWords }) {
   const { t } = useI18n();
   const shell = useShell();
   const hub = getHub();
@@ -216,7 +227,7 @@ function DeskChatBody({ desk, label, conversation, about, onHide }: { desk?: Des
   return (
     <div className="dterm-chat-host" onFocusCapture={follow} onPointerDownCapture={follow} style={{ display: "contents" }}>
       <div className="dterm-ph">
-        <span className="dterm-tab on">{t("desks.terminal.chat")}</span>
+        <span className="dterm-tab on">{words?.title ?? t("desks.terminal.chat")}</span>
         <span className="dterm-ph-end">
           {status !== "open" ? (
             <Pill tone="warn" role="status">
@@ -233,7 +244,7 @@ function DeskChatBody({ desk, label, conversation, about, onHide }: { desk?: Des
         {state.loading ? <Loading label={t("chat.loading")} /> : null}
         {state.loadError ? <ErrorState message={state.loadError} onRetry={() => { dispatch({ type: "reset", id: conversation.id }); client.current!.onOpen(); }} /> : null}
         {!state.loading && !state.loadError && state.items.length === 0 ? (
-          <EmptyState icon="chat" title={t("desks.chat.empty.title")} description={t("desks.chat.empty.text")} />
+          <EmptyState icon="chat" title={words?.emptyTitle ?? t("desks.chat.empty.title")} description={words?.emptyText ?? t("desks.chat.empty.text")} />
         ) : null}
         {state.items.map((item) => (
           <MessageItem
@@ -272,7 +283,7 @@ function DeskChatBody({ desk, label, conversation, about, onHide }: { desk?: Des
           onModel={requestModel}
           onSend={send}
           onStop={stop}
-          host={{ placeholder: t("desks.chat.placeholder"), label: t("desks.chat.input"), tierMenuOnly: true }}
+          host={{ placeholder: words?.placeholder ?? t("desks.chat.placeholder"), label: words?.input ?? t("desks.chat.input"), tierMenuOnly: true }}
         />
       )}
 

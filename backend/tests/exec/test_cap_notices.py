@@ -522,4 +522,6 @@ def test_0033_goes_back_to_32_and_forward_again(env, db):
     con = sqlite3.connect(str(db_path()))
     assert not con.execute("SELECT name FROM sqlite_master WHERE name = 'cap_notices'").fetchall()
     con.close()
-    assert migrate().applied == [33, 34, 35, 36, 37, 38]
+    from hokma.db.migrate import discover
+
+    assert migrate().applied == [v for v, _n, _p in discover() if v >= 33]

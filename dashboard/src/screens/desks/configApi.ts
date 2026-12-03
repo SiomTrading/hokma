@@ -1,5 +1,5 @@
 import { api, ApiError } from "@/api";
-import type { ActivateResult, DeskConnection, DeskDetail, DeskPatch } from "./configTypes";
+import type { ActivateResult, DeskConnection, DeskDetail, DeskPatch, DeskStrategyVersion } from "./configTypes";
 
 const base = (id: number) => `/api/desks/${id}`;
 
@@ -50,6 +50,11 @@ export const deskConfigApi = {
   },
   /** "Activar mis conexiones": turns on the connected providers the desk has no row for; never overrides a choice. */
   activateMine: (id: number) => api.post<ActivateResult>(`${base(id)}/connections/activate`, {}),
+  /** The versions of the Strategies module this desk uses. */
+  strategyVersions: async (id: number): Promise<DeskStrategyVersion[]> => (await api.get<{ strategies: DeskStrategyVersion[] }>(`${base(id)}/strategy-versions`)).strategies ?? [],
+  /** Turns one exact version on or off in this desk: only the owner, from the screen. */
+  setStrategyVersion: (id: number, registryId: string, enabled: boolean) =>
+    api.put<unknown>(`${base(id)}/strategy-versions/${encodeURIComponent(registryId)}`, { enabled }),
   setConnection: (id: number, providerId: string, enabled: boolean) =>
     api.put<unknown>(`${base(id)}/connections/${encodeURIComponent(providerId)}`, { enabled }),
 };

@@ -4,8 +4,8 @@ import { canonicalInterval } from "../chart/intervals";
 export const CHAT_WIDTH_MIN = 300;
 export const CHAT_WIDTH_DEFAULT = 380;
 
-/** Whose chat it is: a desk by its id, or the screen Backtest (SPEC-064) with the word `backtest` in the place of the id. */
-export type ChatOwner = number | "backtest";
+/** Whose chat it is: a desk by its id, or a screen with its word in the place of the id: the Backtest (SPEC-064) and the module Estrategias (SPEC-033). */
+export type ChatOwner = number | "backtest" | "strategies";
 
 const widthKey = (owner: ChatOwner) => `hokma.desk.${owner}.chatWidth`;
 const hiddenKey = (owner: ChatOwner) => `hokma.desk.${owner}.chatHidden`;

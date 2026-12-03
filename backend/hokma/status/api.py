@@ -39,6 +39,7 @@ class SkillLinkBody(BaseModel):
 class McpServerBody(BaseModel):
     name: str = Field(min_length=1, max_length=32)
     url: str = Field(min_length=1, max_length=2000)
+    key: str | None = Field(default=None, max_length=600)     # personal key of servers that use one; never logged
 
 
 class McpUrlBody(BaseModel):
@@ -92,7 +93,7 @@ def remote_servers() -> dict:
 
 @router.post("/api/extensions/servers", status_code=201, summary="Add a remote MCP server (name and https address)")
 def add_remote_server(body: McpServerBody) -> dict:
-    return _call(mcp_auth.add_server, body.name, body.url)
+    return _call(mcp_auth.add_server, body.name, body.url, body.key)
 
 
 @router.put("/api/extensions/servers/{name}", summary="Change the address of a remote MCP server (checked first)")

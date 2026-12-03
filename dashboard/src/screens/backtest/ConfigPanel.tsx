@@ -29,6 +29,8 @@ interface Props {
   form: ConfigForm;
   choices: Choice[];
   selected: { strategy: string; version: number } | null;
+  /** registry id -> "Name vN" (the module Estrategias gives them). A strategy that is not in it shows its own id, as before. */
+  names?: Record<string, string>;
   onSelect: (value: string) => void;
   /** True when the version has no PARAMS (not a strategy of the pandas flow): there is nothing to optimize. */
   noAxes: boolean;
@@ -62,8 +64,8 @@ function Section({ title, open = true, className, children }: { title: string; o
   );
 }
 
-/** The left column of the screen (SPEC-064 2.1): strategy, instrument, time frame, dates, parameters, mode, the closed Advanced section and Ejecutar. */
-export function ConfigPanel({ form, choices, selected, onSelect, noAxes, running, ownerBlocked, onExecute, feeTables, sources, width, max, onResize }: Props) {
+/** The left column of the screen (SPEC-064 2.1): strategy, instrument, time frame, dates, parameters, mode, the closed Advanced section and Run. */
+export function ConfigPanel({ form, choices, selected, names: strategyNames = {}, onSelect, noAxes, running, ownerBlocked, onExecute, feeTables, sources, width, max, onResize }: Props) {
   const { t } = useI18n();
   const { state } = form;
   const known = selected ? choices.some((c) => keyOf(c) === keyOf(selected)) : true;
@@ -89,7 +91,16 @@ export function ConfigPanel({ form, choices, selected, onSelect, noAxes, running
   const sizes = selected?.strategy.startsWith("u_") ?? false;
   const wide = width >= CONFIG_WIDE_FROM;
   const strategyName = selected ? (known ? choices.find((x) => keyOf(x) === keyOf(selected)) : undefined) : undefined;
-  const strategyTitle = selected ? (strategyName?.line ? t("verdict.select.option", { name: selected.strategy, version: selected.version, line: strategyName.line }) : `${selected.strategy} v${selected.version}`) : undefined;
+  const named = (strategy: string) => strategyNames[strategy];
+  const strategyTitle = selected
+    ? named(selected.strategy)
+      ? strategyName?.line
+        ? t("verdict.select.optionNamed", { name: named(selected.strategy), line: strategyName.line })
+        : named(selected.strategy)
+      : strategyName?.line
+        ? t("verdict.select.option", { name: selected.strategy, version: selected.version, line: strategyName.line })
+        : `${selected.strategy} v${selected.version}`
+    : undefined;
 
   return (
     <div className="bt-config-wrap" ref={wrap}>
@@ -101,10 +112,16 @@ export function ConfigPanel({ form, choices, selected, onSelect, noAxes, running
           {(p) => (
             <Select {...p} title={strategyTitle} value={selected ? keyOf(selected) : ""} onChange={(event) => onSelect(event.target.value)}>
               <option value="">{t("verdict.select.placeholder")}</option>
-              {selected && !known ? <option value={keyOf(selected)}>{selected.strategy} v{selected.version}</option> : null}
+              {selected && !known ? <option value={keyOf(selected)}>{named(selected.strategy) ?? `${selected.strategy} v${selected.version}`}</option> : null}
               {choices.map((c) => (
                 <option key={keyOf(c)} value={keyOf(c)}>
-                  {c.line ? t("verdict.select.option", { name: c.strategy, version: c.version, line: c.line }) : t("verdict.select.optionNew", { name: c.strategy, version: c.version })}
+                  {named(c.strategy)
+                    ? c.line
+                      ? t("verdict.select.optionNamed", { name: named(c.strategy), line: c.line })
+                      : t("verdict.select.optionNamedNew", { name: named(c.strategy) })
+                    : c.line
+                      ? t("verdict.select.option", { name: c.strategy, version: c.version, line: c.line })
+                      : t("verdict.select.optionNew", { name: c.strategy, version: c.version })}
                 </option>
               ))}
             </Select>

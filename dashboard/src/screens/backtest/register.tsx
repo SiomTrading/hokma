@@ -1,10 +1,15 @@
 import { registerScreen } from "@/shell/registry";
-import { BacktestScreen } from "./BacktestScreen";
+import type { ScreenProps } from "@/shell/registry";
+import { StrategiesScreen } from "../strategies/StrategiesScreen";
 
-// The screen meta (title, icon) is built in: see BUILTIN_SCREENS. With {strategy, version} in the tab params it opens that
-// version (the strategy bank of SPEC-030 opens it that way); without them it shows the selector.
+// Since 1.5.0 the Backtest is the tab Optimizador of the module Estrategias. The id `backtest` stays only to restore a tab that an older Hokma saved (with or without
+// {strategy, version}): it opens the module on the Optimizador with that version. It has no entry in the side menu.
+function BacktestTab(props: ScreenProps) {
+  return <StrategiesScreen {...props} initialTab="optimizer" />;
+}
+
 registerScreen({
   id: "backtest",
-  component: BacktestScreen,
-  title: (params, t) => (params.strategy ? `${t("screen.backtest")}: ${params.strategy}${params.version ? ` v${params.version}` : ""}` : t("screen.backtest")),
+  component: BacktestTab,
+  title: (_params, t) => t("screen.strategies"),
 });

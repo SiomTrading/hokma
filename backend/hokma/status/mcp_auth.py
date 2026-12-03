@@ -33,6 +33,8 @@ from hokma.status import mcp_oauth
 from hokma.status.extensions_service import LOCAL_MARKETPLACE, ServiceError, _db, _owner, sync_table
 
 NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+# A key pasted for a server that signs in with a personal key (SPEC-0135 S6, Gamma): visible characters only, no spaces.
+KEY = re.compile(r"^[A-Za-z0-9._~+/=-]{16,512}$")
 RESERVED = ("hokma",)
 CMD_TIMEOUT = 10
 REFRESH_EVERY = 60
@@ -139,6 +141,47 @@ def _clean_name(name: str) -> str:
     return name
 
 
+def _clean_key(key: str | None) -> str:
+    key = (key or "").strip()
+    if not KEY.match(key):
+        raise ServiceError(400, t("status.mcp.key_format"))
+    return key
+
+
+def key_hint(key: str) -> str:
+    """What the panel may show of a key: the first characters only (12 of a long key), never the whole value."""
+    return key[:12] + "…" if len(key) >= 24 else key[:4] + "…"
+
+
+def _check_key(url: str, key: str) -> None:
+    """POST `initialize` with the key. A 401 or 403 means the server refused it; anything that is not an MCP answer is
+    not accepted either. The message never carries the key or the response body."""
+    try:
+        resp = mcp_oauth.probe(url, key)
+    except mcp_oauth.OAuthError as exc:
+        raise ServiceError(400, _address_error(exc)) from None
+    if resp.status in (401, 403):
+        raise ServiceError(400, t("status.mcp.key_rejected", status=resp.status))
+    if not mcp_oauth.is_mcp_answer(resp):
+        raise ServiceError(400, _address_error(mcp_oauth.not_mcp(resp)))
+
+
+def _store_key(name: str, url: str, key: str) -> None:
+    """The key goes ONLY to the system credential store, as the access token of this server: from there Claude Code
+    (headersHelper), Codex, Gemini and the direct API read it exactly like an OAuth token. Nothing else holds it."""
+    from hokma.connections.store import StoreUnavailable
+
+    access, refresh, _ = mcp_oauth._accounts(name)
+    try:
+        mcp_oauth.secret_put(access, key)
+    except StoreUnavailable:
+        raise ServiceError(409, t("status.mcp.no_store")) from None
+    mcp_oauth.secret_delete(refresh)
+    mcp_oauth.update_entry(name, url=url, auth=True, error=None, verified_url=url, checked_at=int(time.time()),
+                           connected_at=int(time.time()), expires_at=None, granted_scope=None,
+                           key_hint=key_hint(key), manual_key=True)
+
+
 def _clean_url(url: str) -> str:
     url = normalize_url(url)
     if len(url) > 1000:
@@ -148,13 +191,18 @@ def _clean_url(url: str) -> str:
 
 # ---------------------------------------------------------------- add
 
-def add_server(name: str, url: str) -> dict:
+def add_server(name: str, url: str, key: str | None = None) -> dict:
     name = _clean_name(name)
     url = _clean_url(url)
+    key = _clean_key(key) if key else None
     data, _ = extensions.load()
     if name in data["mcpServers"]:
         raise ServiceError(409, t("status.mcp.exists", name=name))
     check = check_address(url)                            # nothing is saved for an address that is not MCP
+    if key:
+        if not _store_ready():
+            raise ServiceError(409, t("status.mcp.no_store"))
+        _check_key(url, key)                              # nothing is saved for a key the server refuses
     db = _db()
     with db.write() as unit:
         owner = _owner(unit)
@@ -172,8 +220,23 @@ def add_server(name: str, url: str) -> dict:
         unit.extension_requests.mark_applied(request.id, ext.id)
     mcp_oauth.forget(name)                                 # a server added again starts clean, no old token
     _remember_check(name, url, check["auth"])
+    if key:
+        _store_key(name, url, key)
     _forget_claude_registration(name)
     return {**server_state(name), "warnings": warnings}
+
+
+def set_key(name: str, key: str) -> dict:
+    """Key button: save (or replace) the personal key of a server that signs in with one. The server is asked first, so a
+    wrong or revoked key is refused and the one already stored stays."""
+    entry = _server(name)
+    key = _clean_key(key)
+    if not _store_ready():
+        raise ServiceError(409, t("status.mcp.no_store"))
+    _check_key(entry["url"], key)
+    _store_key(name, entry["url"], key)
+    _forget_claude_registration(name)
+    return server_state(name)
 
 
 # ---------------------------------------------------------------- remove and edit
@@ -251,6 +314,8 @@ def server_state(name: str) -> dict:
     signed_in = same and oauth.get("auth") is not False and mcp_oauth.has_tokens(name)
     info = {"name": name, "url": url, "state": "needs_auth", "message": "",
             "auth": oauth.get("auth", True), "pending": mcp_oauth.pending(name), "signed_in": signed_in}
+    if signed_in and oauth.get("manual_key") and oauth.get("key_hint"):
+        info["key_hint"] = str(oauth["key_hint"])          # the first characters only; the key itself is never returned
     if oauth.get("auth") is False and verified:
         info["state"] = "connected"
     elif signed_in and verified:

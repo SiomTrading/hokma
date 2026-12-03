@@ -616,7 +616,8 @@ def forget_tokens(name: str) -> None:
     access, refresh_account, _ = _accounts(name)
     secret_delete(access)
     secret_delete(refresh_account)
-    update_entry(name, expires_at=None, connected_at=None, granted_scope=None, verified_url=None)
+    update_entry(name, expires_at=None, connected_at=None, granted_scope=None, verified_url=None, key_hint=None,
+                 manual_key=None)
 
 
 def revoke(name: str) -> None:

@@ -66,23 +66,23 @@ def store_version(*, rule_id: int, brief_id: int, request_version: int, registry
 
 
 def ben_verdict(database: Database, row: Any, who: str, verdict: str, items: list[dict[str, Any]]) -> dict[str, Any]:
-    """Ben's verdict on a version of this flow that the checks already generated: the logic against the spec. An approval opens the road to the owner; a rejection closes the version."""
+    """Ben's report on a version of this flow that the checks already generated: the logic against the spec. From 1.5.0 (decision of the owner, 2-dec) it only records findings:
+    nothing Ben says changes the state of a version, takes it out of the Optimizer or hides it from the tree. He reviews only when the owner asks. The stored verdict is
+    "approved" when he found nothing to correct and "rejected" when he left findings; neither moves the version."""
     from hokma.factory import user_rules
 
     if who == CHECKS_BY:
         raise user_rules.UserRuleError("blocked", "the signature of the automatic checks is not a reviewer")
-    if row["status"] != "generated":
-        raise user_rules.UserRuleError("bad_input", f"only a version that the checks generated gets the verdict of the reviewer: this one is {row['status']}")
+    if row["status"] not in user_rules.APPROVED:
+        raise user_rules.UserRuleError("bad_input", f"only a version that runs gets the review of Ben: this one is {row['status']}")
     with database.write() as u:
         s = u.session
         last = s.one("SELECT test_json FROM user_rule_versions WHERE id = :i", {"i": int(row["id"])})
         s.insert("user_rule_reviews", {"rule_version_id": int(row["id"]), "brief_id": int(row["brief_id"]), "code_sha256": row["code_sha256"], "test_json": last["test_json"],
                                        "verdict": verdict, "findings_json": json.dumps(items), "reviewer": who})
-        if verdict == "rejected":
-            s.execute("UPDATE user_rule_versions SET status = 'rejected', review_note = :n WHERE id = :i AND status = 'generated'", {"n": "; ".join(f["message"] for f in items)[:1900], "i": int(row["id"])})
-        user_rules._event(s, int(row["id"]), "generated", "rejected" if verdict == "rejected" else "generated", ("rejected: " if verdict == "rejected" else "approved by the reviewer: ") +
-                          ("; ".join(f["message"] for f in items)[:400] or "logic matches the spec"), who)
-    return {"verdict": verdict, "status": "rejected" if verdict == "rejected" else "generated", "rule_version_id": int(row["id"]), "registry_id": row["registry_id"], "ben_approved": verdict == "approved"}
+        user_rules._event(s, int(row["id"]), row["status"], row["status"], "review of the logic by Ben: " + ("; ".join(f["message"] for f in items)[:400] or "no findings"), who)
+    return {"findings": items, "found_something": verdict == "rejected", "status": row["status"], "rule_version_id": int(row["id"]), "registry_id": row["registry_id"],
+            "note": "Findings only: the version keeps its state and stays in the Optimizer and in the tree. Tell the owner what you found."}
 
 
 CHECK_POINTS = 4                                  # runs, decides, is deterministic, does not look at the future: the four points of the dry run

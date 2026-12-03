@@ -114,7 +114,7 @@ export interface ConfigForm {
   /** The contracts as a whole number from 1, or null when the field is not one. */
   contracts: number | null;
   setRow: (name: string, patch: Partial<ParamRow>) => void;
-  /** The plan of Ejecutar with the panel as it is, or null when a number is not one. */
+  /** The plan of Run with the panel as it is, or null when a number is not one. */
   plan: () => Plan | null;
   /** The plan of a plain run of this panel at one point of the grid (the button "Correr este punto"). */
   pointPlan: (params: Record<string, Value>) => Plan | null;

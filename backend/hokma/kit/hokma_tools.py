@@ -1661,10 +1661,11 @@ TOOLS: dict[str, tuple[str, dict[str, Any], list[str], Handler, bool]] = {
                             "has orders alive in it. The account, its money and its positions stay. The owner is asked for permission first.", {
         "desk_id": _i("Desk id (see desk_list)."), "account_id": _i("Account id (see broker_list).")},
                             ["desk_id", "account_id"], desk_remove_account, True),
-    "desk_bind_strategy": ("Say which account a strategy of the desk trades through. The account must already be in the desk. Every desk has "
+    "desk_bind_strategy": ("Ties a trading ACCOUNT of the desk to a key (a strategy key) so that key trades through that account. It is NOT the link of the strategies of the desk (which strategy runs in a desk): that is set in Configuration > Strategies. Say which account a strategy of the desk trades through. The account must already be in the desk. Every desk has "
                            "the strategy 'principal'. Ask the owner for each strategy when the desk has more than one. The owner is asked "
-                           "for permission first.", {
-        "desk_id": _i("Desk id (see desk_list)."), "strategy_key": _s("Strategy key, 1 to 80 characters ('principal' by default in every desk)."),
+                           "for permission first. To turn on a strategy of the bank in the desk, bind it with its registry id as the key (the strategy_id of its version in bank_get): "
+                           "that is how the Strategies screen knows it is on and refuses to delete it.", {
+        "desk_id": _i("Desk id (see desk_list)."), "strategy_key": _s("Strategy key, 1 to 80 characters ('principal' by default in every desk; the registry id of the version for a strategy of the bank)."),
         "account_id": _i("Account id of an account of the desk.")},
                            ["desk_id", "strategy_key", "account_id"], desk_bind_strategy, True),
     "desk_rule_propose": ("Write down a rule the owner asked for, as a proposal. NOTHING is applied: it waits in the Rules tab of the desk "

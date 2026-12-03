@@ -131,7 +131,7 @@ def idea_sheet(idea: str) -> dict[str, Any]:
 
 
 def _bank_row(session: Any, bank_id: int) -> dict[str, Any]:
-    row = session.one("SELECT * FROM strategy_bank WHERE id = :i", {"i": bank_id})
+    row = session.one("SELECT * FROM strategy_bank WHERE id = :i AND deleted_at IS NULL", {"i": bank_id})
     if row is None:
         raise BankError("no_data", f"there is no strategy {bank_id} in the bank")
     return row
@@ -143,7 +143,7 @@ def _event(session: Any, bank_id: int, from_status: str | None, to_status: str, 
 
 def create(*, title: str, source_id: int, extraction: Any, line: str | None = None, strategy_id: str | None = None, spec_version: int | None = None,
            bank_id: int | None = None, derived_from: int | None = None, caller: str, origin: tuple[int | None, str | None] = (None, None),
-           registry: Registry | None = None, db: Database | None = None) -> BankVersion:
+           registry: Registry | None = None, asset_type: str | None = None, db: Database | None = None) -> BankVersion:
     """A strategy of the bank, or its next version: the sheet checked against its source, the spec that stands for it when everything maps, the state that
     the sheet gives and the event, all in one transaction. Without `bank_id` it creates the strategy and its version 1; with it, the next version, derived
     from the last one unless `derived_from` says another."""
@@ -158,6 +158,8 @@ def create(*, title: str, source_id: int, extraction: Any, line: str | None = No
         _whole(spec_version, "spec_version")
     if line is not None and line not in LINES:
         raise BankError("bad_input", f"line is one of {', '.join(LINES)}")
+    if asset_type is not None and asset_type not in ("futures", "options", "stocks", "etf", "forex", "crypto", "other"):
+        raise BankError("bad_input", "asset_type is futures, options, stocks, etf, forex, crypto or other")
     for name, value in (("bank_id", bank_id), ("derived_from", derived_from), ("source_id", source_id)):
         if value is not None:
             _whole(value, name)
@@ -211,8 +213,11 @@ def create(*, title: str, source_id: int, extraction: Any, line: str | None = No
                 raise BankError("no_data", f"there is no source {source_id}")
             if bank_id is None:
                 slug = _unique_slug(s, title)
+                from hokma.factory.bank_tree import type_folder
+
                 bank_id = s.insert("strategy_bank", {"slug": slug, "title": title.strip(), "line": chosen_line, "status": status,
-                                                  "origin_desk_id": origin[0], "origin_desk_name": origin[1]})
+                                                  "origin_desk_id": origin[0], "origin_desk_name": origin[1], "asset_type": asset_type,
+                                                  "folder_id": None if asset_type is None else type_folder(s, asset_type, who)})
             else:
                 slug = bank["slug"]
                 if s.execute("UPDATE strategy_bank SET status = :st, line = COALESCE(:l, line), updated_at = CURRENT_TIMESTAMP WHERE id = :i AND status = :old",
@@ -268,7 +273,7 @@ def list_bank(*, status: str | None = None, line: str | None = None, needs_rule:
         raise BankError("bad_input", "origin is hokma or desk")
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
         raise BankError("bad_input", "limit is a whole number from 1 to 200")
-    where, params = ["1 = 1"], {}
+    where, params = ["b.deleted_at IS NULL"], {}
     if status is not None:
         where.append("b.status = :st")
         params["st"] = status
@@ -279,7 +284,7 @@ def list_bank(*, status: str | None = None, line: str | None = None, needs_rule:
         where.append("v.needs_rule_json <> '[]'" if needs_rule else "v.needs_rule_json = '[]'")
     if origin is not None:
         where.append("v.origin_desk_id IS NULL" if origin == "hokma" else "v.origin_desk_id IS NOT NULL")
-    base = ("FROM strategy_bank b JOIN strategy_bank_versions v ON v.bank_id = b.id AND v.version = (SELECT MAX(version) FROM strategy_bank_versions WHERE bank_id = b.id) "
+    base = ("FROM strategy_bank b JOIN strategy_bank_versions v ON v.bank_id = b.id AND v.version = (SELECT MAX(version) FROM strategy_bank_versions WHERE bank_id = b.id AND deleted_at IS NULL) "
             "JOIN strategy_sources s ON s.id = v.source_id LEFT JOIN user_rule_versions uv ON uv.registry_id = v.strategy_id WHERE " + " AND ".join(where))
     with _db(db).read() as u:
         total = int(u.session.scalar("SELECT COUNT(*) " + base, params))
@@ -303,11 +308,11 @@ def get(bank_id: int | None = None, *, slug: str | None = None, version: int | N
         else:
             if not isinstance(slug, str) or not slug.strip():
                 raise BankError("bad_input", "slug is text")
-            bank = s.one("SELECT * FROM strategy_bank WHERE slug = :s", {"s": slug.strip()})
+            bank = s.one("SELECT * FROM strategy_bank WHERE slug = :s AND deleted_at IS NULL", {"s": slug.strip()})
             if bank is None:
                 raise BankError("no_data", f"there is no strategy {slug!r} in the bank")
         versions = s.query("SELECT id, version, source_id, derived_from, strategy_id, spec_version, evidence_stage, needs_rule_json, created_by, created_at, origin_desk_id, origin_desk_name "
-                           "FROM strategy_bank_versions WHERE bank_id = :b ORDER BY version", {"b": bank["id"]})
+                           "FROM strategy_bank_versions WHERE bank_id = :b AND deleted_at IS NULL ORDER BY version", {"b": bank["id"]})
         chosen = next((v for v in versions if version is None or int(v["version"]) == version), None) if version is not None else (versions[-1] if versions else None)
         if chosen is None:
             raise BankError("no_data", f"the strategy {bank['slug']} has no version {version}")

@@ -144,7 +144,9 @@ export const paths = {
   trials: (optId: number) => `/api/verdict/optimizations/${optId}/trials`,
   feeTables: "/api/verdict/fee-tables",
   dataSources: "/api/verdict/data-sources",
+  /** The strategies the owner approved before 1.5.0 and the ones the reviewer approved (nobody approves them any more): both go to the Optimizer. */
   codeStrategies: "/api/strategy-code?stage=owner_reviewed",
+  codeGenerated: "/api/strategy-code?stage=generated",
   latest: (strategy: string, version: number) => `/api/verdict/${enc(strategy)}/${version}`,
   questions: (strategy: string, version: number) => `/api/verdict/${enc(strategy)}/${version}/questions`,
   thresholds: (line: LineId) => `/api/verdict/thresholds/${line}`,

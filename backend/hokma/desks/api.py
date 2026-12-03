@@ -12,7 +12,7 @@ from pydantic import BaseModel
 
 from hokma.core.origin import token_matches
 from hokma.db import DbError
-from hokma.desks import budget, company, earnings, option_actions, option_detail, service, strategies
+from hokma.desks import budget, company, earnings, option_actions, option_detail, service, strategies, strategy_links
 from hokma.desks.swo import analysis
 from hokma.desks.errors import DeskError
 from hokma.i18n import t
@@ -213,6 +213,16 @@ def set_connection(desk_id: int, provider_id: str, body: ConnectionChoice) -> di
 @router.post("/api/desks/{desk_id}/connections/activate")
 def activate_my_connections(desk_id: int) -> dict:
     return service.activate_my_connections(desk_id)
+
+
+@router.get("/api/desks/{desk_id}/strategy-versions")
+def list_strategy_versions(desk_id: int) -> dict:
+    return {"strategies": strategy_links.of_desk(desk_id)}
+
+
+@router.put("/api/desks/{desk_id}/strategy-versions/{registry_id}")
+def set_strategy_version(desk_id: int, registry_id: str, body: ConnectionChoice) -> dict:
+    return strategy_links.set_enabled(desk_id, registry_id, body.enabled)
 
 
 # ---- team -----------------------------------------------------------------------------------

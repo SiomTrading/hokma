@@ -325,7 +325,7 @@ def _deepest_fall(values: list[str]) -> str:
 
 @router.get("/api/verdict/runs/{run_id}/trades")
 def trades_of(run_id: int) -> dict[str, Any]:
-    """What the tabs Operaciones, Gráfico and Resumen read of a finished run: its trades (as `results.to_dict` writes them), its equity curve, the statistics of all, long and
+    """What the Trades, Chart and Summary tabs read of a finished run: its trades (as `results.to_dict` writes them), its equity curve, the statistics of all, long and
     short trades and the deepest fall in USD of the curve (SPEC-064 A4)."""
     from hokma.backtest import results, walkforward
 

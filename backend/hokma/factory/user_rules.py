@@ -4,8 +4,8 @@ A strategy of the bank can be a file of Python that the strategy coder writes ag
 that file and the rest of Hokma. The requirement (a brief) is written by the strategy researcher and is the first gate: without a current one no code is
 saved. The code is copied to the data folder read only, hashed and checked by `hokma.factory.rule_check` in a process of its own, and stored as a draft. The
 code reviewer is the second gate: only an approved verdict makes a version `generated`, and in the same transaction the version of the bank, the saved spec
-that the optimizer needs and the link between them are created (the base refuses the link and the state without that verdict). `owner_reviewed` comes only
-from the owner. The agents never write the database: they ask these functions through the tools, and who asks and where it was created are set by the code.
+that the optimizer needs and the link between them are created (the base refuses the link and the state without that verdict). From 1.5.0 the owner no longer
+approves a strategy in the chat: `generated` is the state that runs; `owner_reviewed` only remains on versions that the owner approved before. The agents never write the database: they ask these functions through the tools, and who asks and where it was created are set by the code.
 
 A generated strategy runs in the process of the backtest, and only when its state is generated or owner_reviewed, the hash of its file is the one the base
 keeps and the static check is green at the moment it is loaded.
@@ -57,7 +57,6 @@ from hokma.sources.ingest import SourceError
 
 SLUG = re.compile(r"^[a-z][a-z0-9_]{1,39}$")
 APPROVED = ("generated", "owner_reviewed")
-MAX_REJECTIONS = 3
 RESEARCHER = CODER = "strategy-creator"      # 1.3.0: one creator writes the requirement and the code
 REVIEWER = "strategy-reviewer"      # the usual agents of each step; any agent may take a step (1.2.2)
 STRATEGY_FOLDER_FILES = frozenset({"strategy.py", "test_strategy.py"})
@@ -382,15 +381,11 @@ def save_code(*, rule_id: int, caller: str, dry_run: bool = False, origin: tuple
         if rule is None:
             raise UserRuleError("no_data", f"there is no strategy rule {rule_id}")
         brief = current_brief(s, int(rule["id"]))
-        rejected = int(s.scalar("SELECT COUNT(*) FROM user_rule_reviews r JOIN user_rule_versions v ON v.id = r.rule_version_id WHERE v.rule_id = :r AND r.verdict = 'rejected'",
-                                {"r": int(rule["id"])}))
         bank_slug = s.one("SELECT slug FROM strategy_bank WHERE id = :i", {"i": int(rule["bank_id"])})["slug"]
         next_number = int(s.scalar("SELECT COALESCE(MAX(version), 0) FROM user_rule_versions WHERE rule_id = :r", {"r": int(rule["id"])})) + 1
     bank_ref = int(rule["bank_id"])
     if brief is None or spec_file(bank_ref, bank_slug) is None:
         raise UserRuleError("blocked", "no spec: the numbered spec.md (service/strategies/STR-{NNN}-{slug}/spec.md) is written first, and without it no code is saved")
-    if rejected >= MAX_REJECTIONS:
-        raise UserRuleError("blocked", f"the reviewer rejected this strategy {rejected} times: stop and tell the owner why")
     slug = rule["slug"]
     wanted = next_number if version is None else _whole(version, "version")
     if version is None and next_number > 1 and not version_folder(bank_ref, bank_slug, next_number).is_dir():
@@ -546,7 +541,8 @@ def list_code(*, bank_id: int | None = None, stage: str | None = None, origin: s
         raise UserRuleError("bad_input", "origin is hokma or desk")
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
         raise UserRuleError("bad_input", "limit is a whole number from 1 to 200")
-    where, params = ["r.kind = 'strategy'"], {"limit": limit}
+    where, params = ["r.kind = 'strategy'", "NOT EXISTS (SELECT 1 FROM strategy_bank_versions x WHERE x.strategy_id = v.registry_id AND x.deleted_at IS NOT NULL)",
+                     "EXISTS (SELECT 1 FROM strategy_bank sb WHERE sb.id = r.bank_id AND sb.deleted_at IS NULL)"], {"limit": limit}
     if bank_id is not None:
         where.append("r.bank_id = :b")
         params["b"] = _whole(bank_id, "bank_id")
@@ -659,7 +655,7 @@ def get_code(*, rule_version_id: int | None = None, rule_id: int | None = None, 
 
 
 # ---------------------------------------------------------------------------------------------------- the verdict (gate 2)
-def _findings(items: Any, verdict: str) -> list[dict[str, Any]]:
+def _findings(items: Any, verdict: str, *, report_only: bool = False) -> list[dict[str, Any]]:
     if items is None:
         items = []
     if not isinstance(items, list) or len(items) > 50:
@@ -673,46 +669,48 @@ def _findings(items: Any, verdict: str) -> list[dict[str, Any]]:
             raise UserRuleError("bad_input", "the line of a finding is a whole number from 1")
         out.append({"severity": item["severity"], "line": line, "message": item["message"]})
     if verdict == "rejected" and not out:
-        raise UserRuleError("bad_input", "a rejection needs its findings: the coder fixes only what is pointed at")
+        raise UserRuleError("bad_input", "findings needs its list: the coder fixes only what is pointed at" if report_only else "a rejection needs its findings: the coder fixes only what is pointed at")
     if verdict == "approved" and any(f["severity"] in ("blocker", "major") for f in out):
-        raise UserRuleError("bad_input", "a code with a blocker or a major finding is not approved")
+        raise UserRuleError("bad_input", "a code with a blocker or a major finding is not clean: send it as findings" if report_only else "a code with a blocker or a major finding is not approved")
     return out
 
 
 def verdict(*, rule_version_id: int, verdict: str, findings: Any, reviewer: str, db: Database | None = None, check: Callable[..., dict[str, Any]] | None = None,
             notify: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
-    """The reviewer's verdict on a draft. A rejection marks it failed and counts. An approval needs the checks green on this same hash (they run again here), and
+    """The reviewer's verdict on a draft. Findings (a rejection) are only recorded: no verdict moves the draft to failed or counts against the strategy. An approval needs the checks green on this same hash (they run again here), and
     in one transaction it generates the version, adds the version of the bank with its origin, saves the minimal spec and links them."""
     who = require_role(reviewer, REVIEWER, "the verdict")
-    if verdict not in ("approved", "rejected"):
-        raise UserRuleError("bad_input", "verdict is approved or rejected")
-    items = _findings(findings, verdict)
+    if verdict not in ("approved", "rejected", "clean", "findings"):
+        raise UserRuleError("bad_input", "verdict is clean or findings (approved or rejected only for a draft of the old flow)")
+    report_only = verdict in ("clean", "findings")                                   # 1.5.0: Ben reports findings on a version that already runs; it moves nothing
+    if report_only:
+        verdict = "approved" if verdict == "clean" else "rejected"
+    items = _findings(findings, verdict, report_only=report_only)
     database = _db(db)
     with database.read() as u:
         row = _version_row(u.session, rule_version_id=_whole(rule_version_id, "rule_version_id"))
-        total = int(u.session.scalar("SELECT COUNT(*) FROM user_rule_reviews r JOIN user_rule_versions v ON v.id = r.rule_version_id WHERE v.rule_id = :r AND r.verdict = 'rejected'",
-                                     {"r": int(row["rule_id"])}))
     if row["created_by"] == who:
         raise UserRuleError("blocked", "the one that saved a version never gives its verdict")
     from hokma.factory import pandas_flow
 
-    if pandas_flow.is_pandas(row["manifest_json"]):                              # 1.3.0: Ben judges the logic of a version that the checks already generated; he does not repeat the checks
+    if pandas_flow.is_pandas(row["manifest_json"]):                              # Ben reads the logic of a version that the checks already generated; he does not repeat the checks and he moves nothing
         return pandas_flow.ben_verdict(database, row, who, verdict, items)
+    if report_only:
+        raise UserRuleError("bad_input", "clean or findings is for a version that already runs; a draft of the old flow gets approved or rejected")
     if row["status"] != "draft":
         raise UserRuleError("bad_input", f"only a draft gets a verdict: this version is {row['status']}")
     folder = _file_ok(row)
     report = (check or run_rule_check)(folder)
     if verdict == "approved" and not report.get("ok"):
         raise UserRuleError("bad_input", "the checks are not green on this code, so it cannot be approved", [report.get("output", "")[-600:]])
-    if verdict == "rejected":
+    if verdict == "rejected":                                                    # 1.5.0: Ben never rejects; the findings are recorded and the draft keeps its state
         with database.write() as u:
             s = u.session
             s.insert("user_rule_reviews", {"rule_version_id": int(row["id"]), "brief_id": int(row["brief_id"]), "code_sha256": row["code_sha256"], "test_json": json.dumps({k: v for k, v in report.items() if k != "output"}),
                                            "verdict": "rejected", "findings_json": json.dumps(items), "reviewer": who})
-            s.execute("UPDATE user_rule_versions SET status = 'failed' WHERE id = :i AND status = 'draft'", {"i": int(row["id"])})
-            _event(s, int(row["id"]), "draft", "failed", "; ".join(f["message"] for f in items)[:500], who)
-        _table_after_verdict(database, row, who, "rejected")
-        return {"verdict": "rejected", "status": "failed", "attempts_left": max(0, MAX_REJECTIONS - total - 1), "rule_version_id": int(row["id"])}
+            _event(s, int(row["id"]), "draft", "draft", "review of the code by the reviewer (findings only): " + "; ".join(f["message"] for f in items)[:400], who)
+        return {"verdict": "findings", "findings": items, "status": row["status"], "rule_version_id": int(row["id"]),
+                "note": "Findings only: the draft keeps its state and nothing is blocked. Tell the coder and the owner what you found."}
     result = _approve(database, row, report, items, who)
     _table_after_verdict(database, row, who, "approved")
     if notify is not None:
@@ -765,34 +763,6 @@ def _approve(database: Database, row: Mapping[str, Any], report: Mapping[str, An
             "origin": origin_of(row), "summary": brief["summary"]}
 
 
-# ---------------------------------------------------------------------------------------------------- the owner
-def owner_decision(*, rule_version_id: int, approve: bool, note: str | None = None, actor: str = "owner", db: Database | None = None) -> dict[str, Any]:
-    """The owner's yes or no on a generated version: yes makes it owner_reviewed (the base refuses it without the reviewer's approval), no makes it rejected."""
-    if note is not None and (not isinstance(note, str) or len(note) > 2000):
-        raise UserRuleError("bad_input", "the note is text of up to 2000 characters")
-    database = _db(db)
-    with database.write() as u:
-        s = u.session
-        row = _version_row(s, rule_version_id=_whole(rule_version_id, "rule_version_id"))
-        if row["status"] != "generated":
-            raise UserRuleError("bad_input" if row["status"] != "draft" else "blocked", f"only a version that the code reviewer approved is decided by the owner: this one is {row['status']}")
-        if approve:
-            from hokma.factory import pandas_flow
-
-            if pandas_flow.is_pandas(row["manifest_json"]) and not pandas_flow.ben_approved(s, int(row["id"]), row["code_sha256"]):
-                raise UserRuleError("blocked", "this strategy only passed the checks of Hokma: the reviewer (Ben) must approve its logic against the spec before you can approve it for paper or real money")
-            changed = s.execute("UPDATE user_rule_versions SET status = 'owner_reviewed', reviewed_by = :a, reviewed_at = CURRENT_TIMESTAMP, reviewed_sha256 = code_sha256, review_note = :n "
-                                "WHERE id = :i AND status = 'generated'", {"a": actor, "n": note, "i": int(row["id"])})
-            target = "owner_reviewed"
-        else:
-            changed = s.execute("UPDATE user_rule_versions SET status = 'rejected', review_note = :n WHERE id = :i AND status = 'generated'", {"n": note, "i": int(row["id"])})
-            target = "rejected"
-        if changed != 1:
-            raise UserRuleError("bad_input", "the version changed while it was being decided: read it again")
-        _event(s, int(row["id"]), "generated", target, note, actor, "app")
-    return {"rule_version_id": int(row["id"]), "registry_id": row["registry_id"], "status": target}
-
-
 # ---------------------------------------------------------------------------------------------------- what the rest of Hokma asks
 def stage(registry_id: str, *, db: Database | None = None) -> str | None:
     """The state of the version behind a registry id, or None when no generated strategy has that id."""
@@ -813,15 +783,15 @@ def require_stage(registry_id: str, allowed: Sequence[str], what: str, *, db: Da
 
 
 def propose_gate(strategy_id: str, *, db: Database | None = None) -> None:
-    """Only a version the owner approved can be proposed."""
+    """Only a version the code reviewer approved (generated or owner_reviewed) can be proposed."""
     if is_generated_id(strategy_id):
-        require_stage(strategy_id, ("owner_reviewed",), "it needs the owner's approval before it can be proposed", db=db)
+        require_stage(strategy_id, APPROVED, "it needs the approval of the code reviewer before it can be proposed", db=db)
 
 
 def live_gate(strategy_id: str, *, db: Database | None = None) -> None:
-    """The check a desk makes before it may run a strategy with real money: a generated one needs the owner's approval of this very code."""
+    """The check a desk makes before it may run a strategy: a generated one must be approved by the code reviewer and not retired. Turning it on is the owner's decision in the desk."""
     if is_generated_id(strategy_id):
-        require_stage(strategy_id, ("owner_reviewed",), "it needs the owner's approval to run with real money", db=db)
+        require_stage(strategy_id, APPROVED, "it is not an approved strategy (it was rejected, retired or never approved)", db=db)
 
 
 def require_green(registry_id: str, *, db: Database | None = None) -> None:
@@ -1025,8 +995,7 @@ def database_exists() -> bool:
 
 def add_user_rules(registry: Registry, *, db: Database | None = None, stages: Sequence[str] = APPROVED) -> int:
     """Register the generated strategies that may be used. One that does not pass its checks is left out of the registry and the reason is kept in `LOAD_PROBLEMS`,
-    which `bank_get` shows as `load_problem` of that version: an approved version that does not load is never silent. The registry of the desks (live) passes only
-    owner_reviewed: a strategy the owner did not approve is not in it."""
+    which `bank_get` shows as `load_problem` of that version: an approved version that does not load is never silent."""
     if db is None and not database_exists():
         return 0
     try:

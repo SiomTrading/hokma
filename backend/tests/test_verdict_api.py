@@ -649,7 +649,7 @@ def test_the_fee_tables_come_as_a_list_with_a_readable_name_and_a_short_referenc
     es = get(client, "/api/verdict/fee-tables", headers={**TOKEN, "Accept-Language": "es"}).json()
     assert [row["id"] for row in es] == list(fees.tables())
     by_id = {row["id"]: row for row in es}
-    assert by_id["ibkr_futures"]["name"] == "Interactive Brokers, futuros" and by_id["zero"]["name"] == "Sin comisión"
+    assert by_id["ibkr_futures"]["name"] == "Interactive Brokers, futuros" and by_id["zero"]["name"] == "Sin comisi\u00f3n"
     assert by_id["ibkr_futures"]["reference"].startswith("Interactive Brokers, US futures") and len(by_id["schwab"]["reference"]) <= 160
     assert all(row["name"] and row["reference"] for row in es)
     en = get(client, "/api/verdict/fee-tables", headers={**TOKEN, "Accept-Language": "en"}).json()

@@ -209,9 +209,10 @@ def test_an_owner_reviewed_version_must_carry_the_reviewed_hash_of_its_text(tmp_
         assert sb.load_version(row(status="owner_reviewed", reviewed_sha256=good))["kind"] == "alpha"
 
 
-def test_only_owner_reviewed_may_operate():
-    require_operable("owner_reviewed")
-    for status in ("draft", "failed", "generated", "rejected", "retired", None):
+def test_only_a_version_the_reviewer_approved_may_operate():
+    require_operable("generated")                                  # 1.5.0: the owner no longer approves; turning it on in a desk is his decision
+    require_operable("owner_reviewed")                             # what the owner approved before stays valid
+    for status in ("draft", "failed", "rejected", "retired", None):
         with pytest.raises(SandboxError) as caught:
             require_operable(status)
         assert caught.value.code == "not_reviewed"

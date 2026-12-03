@@ -217,4 +217,71 @@ describe.each(["es", "en"] as const)("Remote MCP servers (%s)", (locale) => {
     await userEvent.click(await screen.findByRole("button", { name: t("mcp.revoke") }));
     expect(await screen.findByText(t("mcp.state.needs_auth"))).toBeInTheDocument();
   });
+
+  it("adds a server with a personal key: the key travels in the body, the field hides it and the list shows only its start", async () => {
+    setLocale(locale);
+    const KEY = "gc_mcp_Zx9Qa-bC_dEfGhIjKlMnOpQrStUvWxYz0123456789";
+    let known = false;
+    const calls = mockApi({
+      "GET /api/extensions/servers": () => ({ servers: known ? [{ name: "gamma", url: "https://app.gammacontext.com/mcp", state: "connected", message: "", signed_in: true, key_hint: "gc_mcp_Zx9Qa…" }] : [] }),
+      "POST /api/extensions/servers": () => { known = true; return { name: "gamma", state: "connected" }; },
+    });
+    renderWithApp(<RemoteServers onChanged={() => undefined} />);
+    await userEvent.type(await screen.findByLabelText(t("mcp.name")), "gamma");
+    await userEvent.type(screen.getByLabelText(t("mcp.url")), "https://app.gammacontext.com/mcp");
+    const field = screen.getByLabelText(t("mcp.key"));
+    expect(field).toHaveAttribute("type", "password");
+    await userEvent.type(field, KEY);
+    await userEvent.click(screen.getByRole("button", { name: t("mcp.add") }));
+    const post = await waitFor(() => {
+      const found = calls.find((c) => c.method === "POST" && c.path === "/api/extensions/servers");
+      expect(found).toBeDefined();
+      return found!;
+    });
+    expect(post.body).toEqual({ name: "gamma", url: "https://app.gammacontext.com/mcp", key: KEY });
+    expect(await screen.findByText(t("mcp.keyStored", { hint: "gc_mcp_Zx9Qa…" }))).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain(KEY);
+    expect(field).toHaveValue("");                                // cleared after saving
+  });
+
+  it("adds a server without a key: the body has no key field", async () => {
+    setLocale(locale);
+    const calls = mockApi({
+      "GET /api/extensions/servers": { servers: [] },
+      "POST /api/extensions/servers": { name: "lauz", state: "needs_auth" },
+    });
+    renderWithApp(<RemoteServers onChanged={() => undefined} />);
+    await userEvent.type(await screen.findByLabelText(t("mcp.name")), "lauz");
+    await userEvent.type(screen.getByLabelText(t("mcp.url")), "https://mcp.lauz.io/mcp");
+    await userEvent.click(screen.getByRole("button", { name: t("mcp.add") }));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST")).toBe(true));
+    expect(calls.find((c) => c.method === "POST")!.body).toEqual({ name: "lauz", url: "https://mcp.lauz.io/mcp" });
+  });
+
+  it("saves a key for an existing server with the Key button and shows the error of a refused key", async () => {
+    setLocale(locale);
+    const KEY = "gc_mcp_" + "A".repeat(43);
+    let answer: "refused" | "ok" = "refused";
+    const calls = mockApi({
+      "GET /api/extensions/servers": () => ({ servers: [{ name: "gamma", url: "https://app.gammacontext.com/mcp", state: "needs_auth", message: "" }] }),
+      "PUT /api/connections/mcp-servers/gamma/key": () => {
+        if (answer === "refused") return failure(400, "The server rejected the key (HTTP 401).");
+        return { name: "gamma", state: "connected", key_hint: "gc_mcp_AAAAA…" };
+      },
+    });
+    renderWithApp(<RemoteServers onChanged={() => undefined} />);
+    await userEvent.click(await screen.findByRole("button", { name: t("mcp.keyButton") }));
+    const field = await screen.findByLabelText(t("mcp.keyEditLabel", { name: "gamma" }));
+    expect(field).toHaveAttribute("type", "password");
+    await userEvent.type(field, KEY);
+    await userEvent.click(screen.getByRole("button", { name: t("mcp.keySave") }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("HTTP 401");
+    expect(document.body.textContent).not.toContain(KEY);
+
+    answer = "ok";
+    await userEvent.click(screen.getByRole("button", { name: t("mcp.keySave") }));
+    await waitFor(() => expect(screen.queryByLabelText(t("mcp.keyEditLabel", { name: "gamma" }))).not.toBeInTheDocument());
+    expect(calls.filter((c) => c.method === "PUT")).toHaveLength(2);
+    expect(calls.find((c) => c.method === "PUT")!.body).toEqual({ key: KEY });
+  });
 });

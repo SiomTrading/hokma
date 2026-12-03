@@ -230,8 +230,8 @@ def test_only_deletes_chained_with_semicolon_or_and_are_judged_as_own(box):
 
 def test_a_link_inside_an_own_folder_blocks_its_delete(box):
     write_new(box, box.work / "w" / "i.txt")
-    (box.work / "carpeta_ajena").mkdir()
-    os.symlink(box.work / "carpeta_ajena", box.work / "w" / "l")
+    (box.work / "foreign_folder").mkdir()
+    os.symlink(box.work / "foreign_folder", box.work / "w" / "l")
     assert bash(box, "rm -rf w") == "delete"
     (box.work / "w" / "l").unlink()
     assert call(box, "Write", file_path=str(box.work / "w" / "i.txt"), content="y") is None
@@ -396,17 +396,17 @@ def test_python_replace_over_own_is_blocked(box):
 # ---- same-line links: nothing that this line links is deleted through
 
 def test_same_line_link_then_recursive_delete_is_blocked(box):
-    make(box.work / "carpeta_ajena" / "keep.txt")
+    make(box.work / "foreign_folder" / "keep.txt")
     sub = box.work / "sub"
     sub.mkdir()
-    for cmd in ("ln -s ../carpeta_ajena x && rm -rf x/", "ln -s ../carpeta_ajena x; rm -rf x", "ln -s ../carpeta_ajena x && rm x/",
-                "mkdir w && ln -s ../carpeta_ajena w/l && rm -rf w", "ln -sfn ../carpeta_ajena x && rm -r x/"):
+    for cmd in ("ln -s ../foreign_folder x && rm -rf x/", "ln -s ../foreign_folder x; rm -rf x", "ln -s ../foreign_folder x && rm x/",
+                "mkdir w && ln -s ../foreign_folder w/l && rm -rf w", "ln -sfn ../foreign_folder x && rm -r x/"):
         assert bash(box, cmd, cwd=sub) == "delete", cmd
-    assert call(box, "PowerShell", cwd=sub, command="New-Item -ItemType SymbolicLink -Path x -Target ../carpeta_ajena; Remove-Item -Recurse -Force x") == "delete"
-    assert call(box, "PowerShell", cwd=sub, command="New-Item -ItemType Junction -Path x -Target ../carpeta_ajena; Remove-Item -Force x/") == "delete"
-    assert call(box, "PowerShell", cwd=sub, command="ni x -ItemType SymbolicLink -Value ../carpeta_ajena; Remove-Item -Recurse x") == "delete"
-    assert call(box, "Bash", cwd=sub, command="cmd /c mklink /d x ..\\carpeta_ajena && rd /s /q x") == "delete"
-    assert (box.work / "carpeta_ajena" / "keep.txt").exists()
+    assert call(box, "PowerShell", cwd=sub, command="New-Item -ItemType SymbolicLink -Path x -Target ../foreign_folder; Remove-Item -Recurse -Force x") == "delete"
+    assert call(box, "PowerShell", cwd=sub, command="New-Item -ItemType Junction -Path x -Target ../foreign_folder; Remove-Item -Force x/") == "delete"
+    assert call(box, "PowerShell", cwd=sub, command="ni x -ItemType SymbolicLink -Value ../foreign_folder; Remove-Item -Recurse x") == "delete"
+    assert call(box, "Bash", cwd=sub, command="cmd /c mklink /d x ..\\foreign_folder && rd /s /q x") == "delete"
+    assert (box.work / "foreign_folder" / "keep.txt").exists()
 
 
 def test_same_line_create_and_delete_without_links_stays_free(box):

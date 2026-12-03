@@ -21,10 +21,16 @@ restore, empty or delete for good. Errors are `{"detail": {"code", "message"}}`.
     POST /api/checkpoints/{point}/restore-deleted {project_id?}     -> {restored[], count, skipped[]}
     GET  /api/strategy-bank                      ?status=&limit= -> {rows[], total}   (the bank of strategies, one row each with its last version; read only)
     GET  /api/strategy-bank/{bank_id}            ?version= -> one strategy: rules with their citation, versions, events (read only)
-    GET  /api/strategy-code                      ?stage=&bank_id= -> {rows[]}   (strategies written as code: the notice of the chat reads the ones in stage generated)
+    GET  /api/strategy-code                      ?stage=&bank_id= -> {rows[]}   (strategies written as code that were not deleted; the Optimizer reads generated and owner_reviewed)
     GET  /api/strategy-code/{id}                 -> the code, the checks and the verdicts of one version (read only)
-    POST /api/strategy-code/{id}/approve         {confirm, note?} -> {status owner_reviewed}   (token + owner; 409 agent_review_required without the reviewer)
-    POST /api/strategy-code/{id}/reject          {note?} -> {status rejected}                  (token + owner)
+    GET  /api/strategy-bank/tree                 -> {folders[], strategies[]}   (the tree of the Strategies module, one reading)
+    POST /api/strategy-folders                   {name, parent_id?} -> the folder          (token + owner)
+    PATCH /api/strategy-folders/{id}             {name?, parent_id?} -> the folder         (token + owner; 409 inside itself, name taken)
+    DELETE /api/strategy-folders/{id}            -> {deleted}                              (token + owner; 409 while it has something inside)
+    PATCH /api/strategy-bank/{id}                {title?, folder_id?} -> the strategy      (token + owner; folder_id null is "Sin clasificar")
+    DELETE /api/strategy-bank/{id}               -> {deleted}                              (token + owner; 409 with the desks while it is on)
+    DELETE /api/strategy-bank/{id}/versions/{v}  -> {strategy_deleted}                     (token + owner; 409 with the desks while it is on)
+    POST /api/strategy-bank/conversation        {bank_id?} -> the conversation of "new strategy" or of one strategy (token + owner)
 
 The calls that change something the owner decides (the PUT of the mode, restore, purge and empty of the Trash, the two
 restores of a restore point) also need `X-Hokma-Owner`: the confirmation the open tab registered. A token read from
@@ -97,9 +103,18 @@ class ProjectRef(BaseModel):
     project_id: str | None = Field(default=None, max_length=32)
 
 
-class CodeDecision(BaseModel):
-    confirm: bool = False
-    note: str | None = Field(default=None, max_length=2000)
+class FolderBody(BaseModel):
+    name: str | None = Field(default=None, max_length=200)
+    parent_id: int | None = Field(default=None, ge=1)
+
+
+class StrategyPatch(BaseModel):
+    title: str | None = Field(default=None, max_length=400)
+    folder_id: int | None = Field(default=None, ge=1)
+
+
+class TreeConversation(BaseModel):
+    bank_id: int | None = Field(default=None, ge=1)
 
 
 def _fail(status: int, code: str, message: str) -> HTTPException:
@@ -461,6 +476,76 @@ def create_router(engine_getter=None) -> APIRouter:
 
         return _bank_call(bank.list_bank, status=status, limit=limit)
 
+    @router.get("/api/strategy-bank/tree")
+    def strategy_bank_tree(x_hokma_token: str = Header(default=""), token: str = Query(default="")) -> dict:
+        _auth(x_hokma_token, token)
+        from hokma.factory import bank_tree
+
+        return _bank_call(bank_tree.tree)
+
+    @router.post("/api/strategy-folders")
+    def strategy_folder_create(body: FolderBody, x_hokma_token: str = Header(default=""), x_hokma_owner: str = Header(default=""), token: str = Query(default="")) -> dict:
+        _auth(x_hokma_token, token)
+        _owner(x_hokma_owner)
+        from hokma.factory import bank_tree
+
+        return _bank_call(bank_tree.create_folder, name=body.name, parent_id=body.parent_id)
+
+    @router.patch("/api/strategy-folders/{folder_id}")
+    def strategy_folder_update(folder_id: int, body: FolderBody, x_hokma_token: str = Header(default=""), x_hokma_owner: str = Header(default=""),
+                               token: str = Query(default="")) -> dict:
+        _auth(x_hokma_token, token)
+        _owner(x_hokma_owner)
+        from hokma.factory import bank_tree
+
+        parent = (bank_tree.ROOT if body.parent_id is None else body.parent_id) if "parent_id" in body.model_fields_set else None
+        return _bank_call(bank_tree.update_folder, folder_id=folder_id, name=body.name, parent_id=parent)
+
+    @router.delete("/api/strategy-folders/{folder_id}")
+    def strategy_folder_delete(folder_id: int, x_hokma_token: str = Header(default=""), x_hokma_owner: str = Header(default=""), token: str = Query(default="")) -> dict:
+        _auth(x_hokma_token, token)
+        _owner(x_hokma_owner)
+        from hokma.factory import bank_tree
+
+        return _bank_call(bank_tree.delete_folder, folder_id=folder_id)
+
+    @router.patch("/api/strategy-bank/{bank_id}")
+    def strategy_bank_update(bank_id: int, body: StrategyPatch, x_hokma_token: str = Header(default=""), x_hokma_owner: str = Header(default=""),
+                             token: str = Query(default="")) -> dict:
+        _auth(x_hokma_token, token)
+        _owner(x_hokma_owner)
+        from hokma.factory import bank_tree
+
+        folder = (bank_tree.ROOT if body.folder_id is None else body.folder_id) if "folder_id" in body.model_fields_set else None
+        return _bank_call(bank_tree.update_strategy, bank_id=bank_id, title=body.title, folder_id=folder)
+
+    @router.delete("/api/strategy-bank/{bank_id}")
+    def strategy_bank_delete(bank_id: int, x_hokma_token: str = Header(default=""), x_hokma_owner: str = Header(default=""), token: str = Query(default="")) -> dict:
+        _auth(x_hokma_token, token)
+        _owner(x_hokma_owner)
+        from hokma.factory import bank_tree
+
+        return _bank_call(bank_tree.delete_strategy, bank_id=bank_id)
+
+    @router.delete("/api/strategy-bank/{bank_id}/versions/{version}")
+    def strategy_version_delete(bank_id: int, version: int, x_hokma_token: str = Header(default=""), x_hokma_owner: str = Header(default=""),
+                                token: str = Query(default="")) -> dict:
+        _auth(x_hokma_token, token)
+        _owner(x_hokma_owner)
+        from hokma.factory import bank_tree
+
+        return _bank_call(bank_tree.delete_version, bank_id=bank_id, version=version)
+
+    @router.post("/api/strategy-bank/conversation")
+    def strategy_bank_conversation(body: TreeConversation, x_hokma_token: str = Header(default=""), x_hokma_owner: str = Header(default=""),
+                                   token: str = Query(default="")) -> dict:
+        """The one chat of the Strategies module: the open conversation titled "Estrategias: nueva" (nothing selected) or "Estrategia {bank_id}", or a new one."""
+        _auth(x_hokma_token, token)
+        _owner(x_hokma_owner)
+        from hokma.factory import bank_tree
+
+        return _bank_call(bank_tree.conversation, bank_id=body.bank_id)
+
     @router.get("/api/strategy-bank/{bank_id}")
     def strategy_bank_read(bank_id: int, version: int | None = Query(default=None, ge=1), x_hokma_token: str = Header(default=""),
                            token: str = Query(default="")) -> dict:
@@ -475,26 +560,6 @@ def create_router(engine_getter=None) -> APIRouter:
         from hokma.factory import user_rules
 
         return _code_call(user_rules.get_code, rule_version_id=item_id)
-
-    @router.post("/api/strategy-code/{item_id}/approve")
-    def strategy_code_approve(item_id: int, body: CodeDecision, x_hokma_token: str = Header(default=""), x_hokma_owner: str = Header(default=""),
-                              token: str = Query(default="")) -> dict:
-        _auth(x_hokma_token, token)
-        _owner(x_hokma_owner)
-        if not body.confirm:
-            raise _fail(400, "confirm_required", t("permissions.err.confirm_required"))
-        from hokma.factory import user_rules
-
-        return _code_call(user_rules.owner_decision, rule_version_id=item_id, approve=True, note=body.note)
-
-    @router.post("/api/strategy-code/{item_id}/reject")
-    def strategy_code_reject(item_id: int, body: CodeDecision, x_hokma_token: str = Header(default=""), x_hokma_owner: str = Header(default=""),
-                             token: str = Query(default="")) -> dict:
-        _auth(x_hokma_token, token)
-        _owner(x_hokma_owner)
-        from hokma.factory import user_rules
-
-        return _code_call(user_rules.owner_decision, rule_version_id=item_id, approve=False, note=body.note)
 
     # ---------------------------------------------------------------------------------- restore points
 

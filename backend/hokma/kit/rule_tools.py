@@ -2,7 +2,7 @@
 
 They are tools of the bank, not of programming: the coder writes its two files with the tools of the engine and asks here to check them and keep them. Who calls
 and where the strategy is created (Hokma or a desk) are set by the code from the environment of the engine, never by an argument. Nothing here reaches a broker,
-an order or a desk: the strategy ends in the bank, and only the owner can approve it for real money.
+an order or a desk: the strategy ends in the bank, and only the owner turns it on in a desk.
 """
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ def strategy_brief_write(u, c, a: dict) -> str:
 @TOOLSET.tool("strategy_code_save", "Check and keep the strategy that was written in service/strategies/STR-{NNN}-{slug}/versions/v{N}/ (strategy.py and test_strategy.py): the static check, its own tests and the fixed tests of the "
               "future and of repetition run in a process apart. Green: the code is saved as a draft of the next version with its hash and its requirement. Red: nothing is saved and the answer "
               "is the output of the checks. With dry_run true the checks run and nothing is saved, even when green: use it to see the tests fail first and pass later. Without a current "
-              "requirement the answer is blocked. The reviewer rejected it three times: blocked.", {
+              "requirement the answer is blocked.", {
     "rule_id": _i("The strategy rule."), "bank_id": _i("Or the strategy of the bank (its bank id: STR-{NNN} is that number with three digits); its rule is found."), "version": _i("The version written in versions/v{N}/ (default: the next one)."),
     "dry_run": _b("true: run the checks on the folder and store nothing.")}, [], writes=True)
 @_guarded
@@ -51,11 +51,11 @@ def strategy_code_save(u, c, a: dict) -> str:
     return _dump(user_rules.save_code(rule_id=rule_id, caller=_caller(c), dry_run=bool(a.get("dry_run", False)), origin=own_desk(c), version=a.get("version")))
 
 
-@TOOLSET.tool("strategy_code_verdict", "The verdict of the code reviewer on a draft: approved or rejected, with findings (severity blocker, major, minor or nit, a message and the line). A rejection "
-              "needs findings and sends the draft back to the coder (three rejections stop the strategy). An approval needs no blocker or major finding and the checks green on this same code "
+@TOOLSET.tool("strategy_code_verdict", "The review of Ben. On a strategy that already runs (the normal case) he answers clean or findings: it only reports, it never changes the state of the version nor takes it out of the Optimizer or the tree, and he reviews only when the owner asks. For a draft of the old flow it is the verdict of the code reviewer: approved or rejected, with findings (severity blocker, major, minor or nit, a message and the line). Findings "
+              "are only recorded: the draft keeps its state and nothing blocks the strategy. An approval needs no blocker or major finding and the checks green on this same code "
               "(they run again here): it generates the version, adds the version of the bank with its origin and gives the spec that the optimizer needs, all together.", {
-    "rule_version_id": _i("The draft that is judged."), "verdict": _s("approved or rejected.", enum=["approved", "rejected"]),
-    "findings": {"type": "array", "items": FINDING, "description": "Required when rejecting."}}, ["rule_version_id", "verdict"], writes=True)
+    "rule_version_id": _i("The draft that is judged."), "verdict": _s("clean (nothing to correct) or findings (with the list). approved or rejected only for a draft of the old flow.", enum=["clean", "findings", "approved", "rejected"]),
+    "findings": {"type": "array", "items": FINDING, "description": "Required with findings or rejected."}}, ["rule_version_id", "verdict"], writes=True)
 @_guarded
 def strategy_code_verdict(u, c, a: dict) -> str:
     from hokma.factory import user_rules

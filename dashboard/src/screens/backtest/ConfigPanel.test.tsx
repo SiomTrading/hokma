@@ -8,7 +8,7 @@ import { renderWithApp } from "@/test/utils";
 import { BacktestScreen } from "./BacktestScreen";
 import { resetOwnerGate } from "./api";
 import { CONFIG_WIDTH_DEFAULT } from "./configPrefs";
-import { AXES, STRATEGIES, backtestRoutes, fail, makeVerdict } from "./testkit";
+import { AXES, FEE_TABLES, STRATEGIES, backtestRoutes, fail, makeVerdict } from "./testkit";
 
 beforeEach(() => {
   setLocale("es");
@@ -24,7 +24,7 @@ const DAY = new Date().toISOString().slice(0, 10);
 const writes = (calls: Call[]) => calls.filter((c) => c.method === "POST" && !c.path.endsWith("/conversation"));
 const ready = async () => screen.findByRole("textbox", { name: "fast " + t("verdict.cfg.param.value") });
 
-describe("Panel Configuracion", () => {
+describe("Settings panel", () => {
   it("shows a line per PARAM of the strategy with the value of its last run, and min, max and step when the mode is Optimizar", async () => {
     mockApi(backtestRoutes());
     renderWithApp(<BacktestScreen {...PROPS} />);
@@ -42,7 +42,7 @@ describe("Panel Configuracion", () => {
     }
   });
 
-  it("Ejecutar in Backtest runs a NEW backtest with the panel and only then evaluates, in that order", async () => {
+  it("Run in Backtest runs a NEW backtest with the panel and only then evaluates, in that order", async () => {
     const calls = mockApi(backtestRoutes({ "POST /api/verdict/run": { run_id: 913, status: "done" }, "POST /api/verdict/ema_cross_nq/3/evaluate": { job_id: 9, state: "queued" } }));
     renderWithApp(<BacktestScreen {...PROPS} />);
     await userEvent.clear(await ready());
@@ -58,7 +58,7 @@ describe("Panel Configuracion", () => {
     expect(await screen.findByText(t("verdict.screen.evaluating"))).toBeInTheDocument();
   });
 
-  it("Ejecutar in Optimizar sends the grid, then runs the BEST point and then evaluates", async () => {
+  it("Run in Optimizar sends the grid, then runs the BEST point and then evaluates", async () => {
     const calls = mockApi(
       backtestRoutes({
         "POST /api/verdict/optimize": { run_id: 819, status: "done", best: { params: { fast: 8, slow: 20 }, status: "done", objective: 1, run_id: 5, source: "run", error: null } },
@@ -91,7 +91,7 @@ describe("Panel Configuracion", () => {
     expect(screen.getByRole("button", { name: t("verdict.cfg.execute") })).toBeEnabled();
   });
 
-  it("a number that is not one turns Ejecutar off and says what to check", async () => {
+  it("a number that is not one turns Run off and says what to check", async () => {
     mockApi(backtestRoutes());
     renderWithApp(<BacktestScreen {...PROPS} />);
     await userEvent.clear(await screen.findByRole("textbox", { name: "Capital (USD)" }).catch(() => screen.getByLabelText(t("verdict.cfg.capital"))));
@@ -166,16 +166,16 @@ describe("Panel Configuracion", () => {
     await ready();
     await userEvent.click(screen.getByText("NQ (cont.)"));
     await userEvent.click(await screen.findByText("^GSPC"));
-    expect(await screen.findByText(/no se puede correr en un backtest/)).toBeInTheDocument();
+    expect(await screen.findByText(t("verdict.cfg.instrument.unsupported", { symbol: "^GSPC" }))).toBeInTheDocument();
     expect(screen.getByRole("button", { name: t("verdict.cfg.execute") })).toBeDisabled();
     await userEvent.click(screen.getByText(t("verdict.cfg.instrument.pick")));
     await userEvent.click(await screen.findByText("AAPL"));
-    expect(screen.queryByText(/no se puede correr en un backtest/)).toBeNull();
+    expect(screen.queryByText(t("verdict.cfg.instrument.unsupported", { symbol: "^GSPC" }))).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: t("verdict.cfg.execute") }));
     await waitFor(() => expect(writes(calls)[0]?.body).toMatchObject({ instruments: ["EQ:AAPL"] }));
   });
 
-  it("the time frame is the one of the chart with 4h and the + box; a range says that the source gives none and turns Ejecutar off", async () => {
+  it("the time frame is the one of the chart with 4h and the + box; a range says that the source gives none and turns Run off", async () => {
     const calls = mockApi(backtestRoutes({ "POST /api/verdict/run": { run_id: 916, status: "done" }, "POST /api/verdict/ema_cross_nq/3/evaluate": { job_id: 9, state: "queued" } }));
     renderWithApp(<BacktestScreen {...PROPS} />);
     await ready();
@@ -194,7 +194,7 @@ describe("Panel Configuracion", () => {
     await ready();
     await userEvent.click(screen.getByText(t("verdict.cfg.advanced")));
     const select = await screen.findByRole("combobox", { name: t("verdict.cfg.fees") });
-    expect(within(select).getAllByRole("option").map((o) => o.textContent)).toEqual(["Interactive Brokers, futuros", "Charles Schwab", "Sin comisión"]);
+    expect(within(select).getAllByRole("option").map((o) => o.textContent)).toEqual(FEE_TABLES.map((row) => row.name));
     expect(screen.getByText("Interactive Brokers, US futures, per contract per side, all in")).toBeInTheDocument();
     await userEvent.selectOptions(select, "schwab");
     expect(screen.getByText("Public price list of the broker, per side")).toBeInTheDocument();

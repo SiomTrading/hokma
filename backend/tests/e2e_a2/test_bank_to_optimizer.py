@@ -120,8 +120,9 @@ def test_a_strategy_created_by_the_flow_is_approved_kept_in_the_bank_and_the_opt
     # the same logic written as a piece of the factory gives the same run
     native = ok("backtest_run", run_args(series, strategy_id="ema_cross", version=1, params={"fast": 5, "slow": 20}), caller("hokma"))
     assert (native["trades"], native["realized_pnl_usd"]) == (ran["trades"], ran["realized_pnl_usd"])
-    # nothing about real money was opened by any of this
-    assert failed("factory_propose", {"strategy_id": registry_id, "version": version}, caller(RESEARCHER))["error_code"] in ("bad_input", "blocked")
+    # the reviewer's approval is enough to propose it (1.5.0: the owner no longer approves); proposing moves no order and touches no desk
+    proposed = ok("factory_propose", {"strategy_id": registry_id, "version": version}, caller(RESEARCHER))
+    assert proposed["status"] == "proposed"
 
 
 

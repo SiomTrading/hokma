@@ -21,6 +21,7 @@ from hokma.factory.user_rules import UserRuleError
 from hokma.sources import ingest
 
 LINES = ("RF", "DT", "SWC", "SWO", "LP")
+ASSET_TYPES = ("futures", "options", "stocks", "etf", "forex", "crypto", "other")
 MAX_SPEC = 60_000
 MIN_SPEC = 40
 CACHE_SECONDS = 30 * 60
@@ -74,7 +75,7 @@ def _write(path: Any, text: str) -> None:
 
 
 def create(*, title: str, summary: str, spec: str, code: str, caller: str, origin: tuple[int | None, str | None], conversation_id: int | None = None, line: str | None = None,
-           market: str | None = None, timeframe: str | None = None, bank_id: int | None = None, db: Database | None = None) -> dict[str, Any]:
+           market: str | None = None, timeframe: str | None = None, bank_id: int | None = None, asset_type: str | None = None, db: Database | None = None) -> dict[str, Any]:
     """Create the strategy, or its next version when `bank_id` is given. Returns what was made, or the problems of the checks with nothing made."""
     who = user_rules.require_role(caller, user_rules.CODER, "creating a strategy")
     title = _text(title, "title", 1, 160)
@@ -82,6 +83,8 @@ def create(*, title: str, summary: str, spec: str, code: str, caller: str, origi
     spec_text = _text(spec, "spec", MIN_SPEC, MAX_SPEC)
     if line is not None and line not in LINES:
         raise UserRuleError("bad_input", f"line is one of {', '.join(LINES)}")
+    if bank_id is None and asset_type not in ASSET_TYPES:
+        raise UserRuleError("bad_input", f"asset_type is required for a new strategy: one of {', '.join(ASSET_TYPES)}")
     database = db or get_database()
     text, report = dry_run(code, timeframe)
     if not report.ok:
@@ -97,14 +100,14 @@ def create(*, title: str, summary: str, spec: str, code: str, caller: str, origi
         raise UserRuleError("blocked", "selling option premium is off: this strategy cannot be built")
     if bank_id is None:
         source = ingest.ingest_text(spec_text, kind="text", reference=title[:300], rights="own", caller=who)
-        made = bank.create(title=title, source_id=source.id, extraction=bank.idea_sheet(summary), line=line or "DT", caller=who, origin=origin, db=database)
+        made = bank.create(title=title, source_id=source.id, extraction=bank.idea_sheet(summary), line=line or "DT", caller=who, origin=origin, asset_type=asset_type, db=database)
         bank_ref, slug = made.bank_id, made.slug
     else:
         with database.read() as u:
-            card = u.session.one("SELECT id, slug FROM strategy_bank WHERE id = :i", {"i": int(bank_id)})
+            card = u.session.one("SELECT id, slug, title FROM strategy_bank WHERE id = :i AND deleted_at IS NULL", {"i": int(bank_id)})
         if card is None:
             raise UserRuleError("no_data", f"there is no strategy {bank_id} in the bank")
-        bank_ref, slug = int(card["id"]), card["slug"]
+        bank_ref, slug, title = int(card["id"]), card["slug"], card["title"]          # a new version keeps the name the owner gave or later renamed
     str_code = user_rules.code_of(bank_ref)
     root = user_rules.drafts_dir()
     folder = root / f"{str_code}-{slug}"
@@ -138,20 +141,20 @@ def create(*, title: str, summary: str, spec: str, code: str, caller: str, origi
     _write(version_file, text)
     stored = pandas_flow.store_version(rule_id=written["rule_id"], brief_id=int(brief_row["id"]), request_version=int(brief_row["request_version"]), registry_id=registry_id, number=number,
                                        text=text, defs=report.defs, report={"stats": report.stats, "seconds": round(report.seconds, 2)}, caller=who, origin=origin, db=database)
-    user_rules.versions_row(bank_ref, slug, number, sha, author=who, reviewer=pandas_flow.CHECKS_BY, verdict="checks passed: ready for backtest and optimizer; Ben before paper")
+    user_rules.versions_row(bank_ref, slug, number, sha, author=who, reviewer=pandas_flow.CHECKS_BY, verdict="checks passed: ready for backtest and optimizer")
     tasks = _tasks(database, who, str_code, title, folder, number, stored["rule_version_id"], registry_id, report)
     _paperwork(folder, str_code, title, number, registry_id, report, tasks)
     measure = creation_metrics.finish(conversation_id=conversation_id, bank_id=bank_ref, str_code=str_code, agent=who, hokma_version=__version__, db=database)
     return {"created": True, "code": str_code, "bank_id": bank_ref, "slug": slug, "version": number, "registry_id": registry_id, "rule_version_id": stored["rule_version_id"],
-            "status": "generated", "folder": user_rules.rel_folder(folder), "spec_path": user_rules.rel_folder(folder) + "/spec.md",
+            "status": "generated", "display_name": f"{title} v{number}", "folder": user_rules.rel_folder(folder), "spec_path": user_rules.rel_folder(folder) + "/spec.md",
             "code_path": user_rules.rel_folder(user_rules.version_folder(bank_ref, slug, number)) + "/strategy.py", "params": [p["name"] for p in report.to_data()["params"]],
             "checks": report.stats, "tasks": tasks,
-            "next": f"{registry_id} is ready for backtest_run and backtest_optimize (without a space, the optimizer walks PARAMS). NOW launch Ben with Agent (subagent_type strategy-reviewer) and the review task {tasks['review']}, wait for his verdict and tell the owner in one line. The review of Ben comes before paper or real money; the owner approves real money.",
+            "next": f"{registry_id} is ready for backtest_run and backtest_optimize (without a space, the optimizer walks PARAMS). Ben does not review by himself: only if the owner asks, launch him with Agent (subagent_type strategy-reviewer) and the review task {tasks['review']} and report his findings in one line. Talk about the strategy with display_name, never with the code STR or the registry id.",
             "measure": measure}
 
 
 def _tasks(database: Database, who: str, str_code: str, title: str, folder: Any, number: int, rule_version_id: int, registry_id: str, report: DryRun) -> dict[str, int]:
-    """The tasks of the road, made by the code: two already done, the review of Ben waiting and the backtest after it."""
+    """The tasks of the road, made by the code: two already done, the review of Ben available if the owner asks for it and the backtest after the checks."""
     spec_path = user_rules.rel_folder(folder) + "/spec.md"
     actor = Actor.agent(who)
     with database.write() as u:
@@ -160,13 +163,13 @@ def _tasks(database: Database, who: str, str_code: str, title: str, folder: Any,
         built = u.tasks.create(f"{str_code} v{number}: spec and code written", actor=actor, body=f"Spec: {spec_path}. Version {registry_id}.", status="done", assigned_agent=mine)
         passed = u.tasks.create(f"{str_code} v{number}: checks passed", actor=actor, status="done", assigned_agent=mine, parents=[built.id],
                                 body=f"Runs, decides, deterministic, does not look at the future ({report.stats.get('cuts')} cuts), {report.stats.get('bars')} bars. Version {registry_id}.")
-        review = u.tasks.create(f"{str_code} v{number}: review the logic against the spec (Ben)", actor=actor, status="ready", assigned_agent=ben, parents=[passed.id],
-                                body=f"Read {spec_path} and the code of {registry_id} (strategy_code_get, rule_version_id {rule_version_id}). Judge whether the logic does what the spec says. Do NOT repeat the checks: they passed. "
-                                     f"Answer with strategy_code_verdict. Without your approval the strategy does not go to paper or real money.")
+        review = u.tasks.create(f"{str_code} v{number}: review the logic against the spec (Ben)", actor=actor, status="triage", assigned_agent=ben, parents=[passed.id],
+                                body=f"Only when the owner asks for it. Read {spec_path} and the code of {registry_id} (strategy_code_get, rule_version_id {rule_version_id}). Say whether the logic does what the spec says. Do NOT repeat the checks: they passed. "
+                                     f"Answer with strategy_code_verdict (clean or findings) and report what you found; nothing you say changes the version.")
         backtest = u.tasks.create(f"{str_code} v{number}: backtest and optimize", actor=actor, status="todo", assigned_agent=mine, parents=[passed.id],
                                   body=f"backtest_run and backtest_optimize on {registry_id} (the space is its PARAMS), then the verdict of the optimizer. Spec: {spec_path}.")
         u.journal.add("action", f"{str_code} v{number} created: {title}", actor=actor, outcome="success", agent_slug=mine, task_id=built.id,
-                      body=f"Strategy in pandas {registry_id}. Checks passed with {report.stats.get('cuts')} cuts. Waiting for the review of Ben (task {review.id}) before paper.")
+                      body=f"Strategy in pandas {registry_id}. Checks passed with {report.stats.get('cuts')} cuts. The review of Ben (task {review.id}) waits in triage: it runs only if the owner asks.")
     return {"written": built.id, "checks": passed.id, "review": review.id, "backtest": backtest.id}
 
 
@@ -174,6 +177,6 @@ def _paperwork(folder: Any, str_code: str, title: str, number: int, registry_id:
     s = report.stats
     _write(folder / "checklist.md", f"# Checklist {str_code} v{number}\n\n- [x] has the format (PARAMS and generate_signals) and loads\n- [x] runs with the default parameters and with every parameter at its min and at its max\n"
                                     f"- [x] decides ({s.get('entries_long')} long and {s.get('entries_short')} short entries on the sample)\n- [x] deterministic\n- [x] does not look at the future ({s.get('cuts')} cuts, the changes of session and of regular hours included)\n"
-                                    f"- [ ] review of the logic by Ben (task {tasks['review']})\n- [ ] backtest and optimizer\n")
+                                    f"- [ ] review of the logic by Ben, only if the owner asks (task {tasks['review']})\n- [ ] backtest and optimizer\n")
     _write(folder / "plan.md", f"# Plan {str_code}\n\nOne step, done by the code: the strategy is text (PARAMS and generate_signals), checked by Hokma and saved as {registry_id}. The signal is made at the close and the order goes at the open of the next bar; the timeframe is chosen in each run.\n")
-    _write(folder / "tasks.md", f"# Tasks {str_code}\n\n- [x] spec and code written (task {tasks['written']})\n- [x] checks passed (task {tasks['checks']})\n- [ ] review of Ben (task {tasks['review']})\n- [ ] backtest and optimize (task {tasks['backtest']})\n")
+    _write(folder / "tasks.md", f"# Tasks {str_code}\n\n- [x] spec and code written (task {tasks['written']})\n- [x] checks passed (task {tasks['checks']})\n- [ ] review of Ben, only if the owner asks (task {tasks['review']})\n- [ ] backtest and optimize (task {tasks['backtest']})\n")

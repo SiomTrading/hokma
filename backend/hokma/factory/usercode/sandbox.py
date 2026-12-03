@@ -43,8 +43,10 @@ PS_EVERY = 0.25                # seconds between two `ps` calls where there is n
 # generated version; a rejected or retired version never runs again.
 CLOSE_WAIT = 20.0                                      # seconds to wait for the process to end by itself after {"close":true}, before it is killed
 LOADABLE_STATUSES = frozenset({"draft", "failed", "generated", "owner_reviewed"})
-# SESSION 2/4: the ONE status that may run in a backtest, in a paper trial or live. Whoever puts a rule on the road to operate (the desks, the runner of
-# a strategy spec) must call `require_operable(status)` on the row it loaded; nothing else may start a Sandbox for a strategy.
+# The statuses that may run in a backtest, in a paper trial or live (1.5.0: the reviewer's approval is enough; the owner decides in the desk whether to turn it on).
+# Whoever puts a rule on the road to operate (the desks, the runner of a strategy spec) must call `require_operable(status)` on the row it loaded; nothing else may
+# start a Sandbox for a strategy. `owner_reviewed` is what the owner's approval of 1.4 and before left: it keeps the hash of the text the owner read.
+OPERATING_STATUSES = frozenset({"generated", "owner_reviewed"})
 OPERATING_STATUS = "owner_reviewed"
 WATCH_EVERY = 0.05
 
@@ -69,9 +71,9 @@ def default_workdir() -> Path:
 
 
 def require_operable(status: str) -> None:
-    """Session 2/4 calls this before a rule operates: only `owner_reviewed` (the owner read this exact hash) may run in a backtest, a trial or live."""
-    if status != OPERATING_STATUS:
-        raise SandboxError("not_reviewed", f"a rule version in status {status!r} cannot operate: only {OPERATING_STATUS!r}")
+    """Called before a rule operates: only a version the reviewer approved (generated or owner_reviewed) may run in a backtest, a trial or live."""
+    if status not in OPERATING_STATUSES:
+        raise SandboxError("not_reviewed", f"a rule version in status {status!r} cannot operate: only {', '.join(sorted(OPERATING_STATUSES))}")
 
 
 class Sandbox:

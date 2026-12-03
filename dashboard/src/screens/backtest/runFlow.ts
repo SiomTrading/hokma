@@ -2,7 +2,7 @@ import { ApiError } from "@/api";
 import { verdictApi } from "./api";
 import type { OptimizeRequest, RunRequest } from "./types";
 
-/** What Ejecutar asks for (SPEC-064 2.1): a plain backtest, or a grid first. */
+/** What Run asks for (SPEC-064 2.1): a plain backtest, or a grid first. */
 export interface Plan {
   mode: "run" | "optimize";
   base: RunRequest;
@@ -21,7 +21,7 @@ export interface Hooks {
 }
 
 /**
- * The order of Ejecutar. Always a NEW backtest, with the data asked again, and only after it the evaluation of the version, which reads the latest run, so it is the one just made.
+ * The order of Run. Always a NEW backtest, with the data asked again, and only after it the evaluation of the version, which reads the latest run, so it is the one just made.
  * A grid goes first when asked: the new run then uses the best point of the grid. Nothing here evaluates an old run. Answers the id of the evaluation job.
  */
 export async function execute(plan: Plan, hooks: Hooks): Promise<number | null> {

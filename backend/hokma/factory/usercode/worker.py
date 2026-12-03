@@ -20,7 +20,7 @@ THE LAYERS, in the order in which they stop a rule (decision of the owner, 2026-
  1. Static check (`static_check`, fixed rules: allowed names and attributes only, no underscore name, no closure, cell, frame or pidfd). It runs in the parent
     and again here. This is the main barrier.
  2. AI reviewer (Ben, session 3) reads the code before it can be approved.
- 3. Approval of the owner before the strategy operates (`owner_reviewed`: the owner read the exact hash).
+ 3. (Until 1.4: approval of the owner, `owner_reviewed`. From 1.5.0 the owner turns a strategy on in a desk and no longer approves its code.)
  4. Audit hook + restricted builtins + resolved importer. BEST EFFORT, an extra layer: it is Python inside the process it guards, and no more rounds of attack
     against it are planned. The importer holds only a read-only table of the allowed modules (no sys.modules, no report); ctypes is removed from the process
     (sys.modules, the numpy attribute that held it) and os.pidfd_open and signal.pidfd_send_signal are deleted before the hook goes on.

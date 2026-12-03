@@ -31,6 +31,8 @@ from hokma.i18n import t
 from hokma.market.cache import RateLimiter
 from hokma.market.messages import CONNECTION_CODES, connection_message
 from hokma.schwab.http import NOT_CONNECTED, SchwabError
+from hokma.status import mcp_auth
+from hokma.status.extensions_service import ServiceError as ExtensionsError
 from hokma.rpc.ws import SESSION_TOKEN
 
 log = logging.getLogger("hokma.connections")
@@ -131,6 +133,20 @@ async def set_priority(request: Request, x_hokma_token: str = Header(default="")
         raise _service_error(error) from None
     hub = await runtime.prepare()
     return {"groups": hub.groups(), "uses": hub.uses()}
+
+
+@router.put("/mcp-servers/{name}/key",
+            summary="Save the personal key of a remote MCP server (checked first, kept only in the credential store)")
+async def put_mcp_server_key(name: str, request: Request, x_hokma_token: str = Header(default=""),
+                             token: str = Query(default="")) -> dict:
+    _guard(x_hokma_token, token)
+    key = (await _json(request)).get("key")
+    if not isinstance(key, str) or not 1 <= len(key) <= 600:
+        raise _fail(400, "connections.bad_request")
+    try:
+        return await asyncio.to_thread(mcp_auth.set_key, name, key)
+    except ExtensionsError as error:
+        raise HTTPException(status_code=error.status, detail=error.message) from None
 
 
 @router.put("/{provider_id}/key", summary="Save the key in the system credential store")

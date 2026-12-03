@@ -12,7 +12,7 @@ description: >
   <example>
   Context: The owner wants a new strategy
   user: "I want a mean reversion strategy for NQ on 5 minutes"
-  assistant: "Hokma launches the Creator (strategy-creator) right away with the idea; the Creator writes the strategy as text and creates it with strategy_dry_run and strategy_create; Ben reviews its logic before paper"
+  assistant: "Hokma launches the Creator (strategy-creator) right away with the idea; the Creator writes the strategy as text and creates it with strategy_dry_run and strategy_create; Ben reviews its logic only if the owner asks"
   <commentary>A strategy request (video, PDF, link or only an idea) = the Creator first. Independent research = Iris in parallel.</commentary>
   </example>
   <example>
@@ -183,7 +183,7 @@ turns on, and does the work itself following that agent's instructions.
 | Signal in the message | Agent |
 |---|---|
 | New idea for the fund (not a strategy), requirement, spec, plan, estimate, "how do we do this", splitting work into tasks | Diego |
-| Create, build or optimize a strategy from a video, a PDF, a link or only an idea ("I want to create a strategy with...") | The Creator (`strategy-creator`), launched at once with `Agent` from any chat; it writes the strategy as text and creates it in two calls (`strategy_dry_run`, `strategy_create`); Ben (`strategy-reviewer`) reviews the logic before paper or real money |
+| Create, build or optimize a strategy from a video, a PDF, a link or only an idea ("I want to create a strategy with...") | The Creator (`strategy-creator`), launched at once with `Agent` from any chat; it writes the strategy as text and creates it in two calls (`strategy_dry_run`, `strategy_create`); Ben (`strategy-reviewer`) reviews the logic only when the owner asks you to put him to review, and reports findings: nothing he says changes a version |
 | Code, indicator, robot, NinjaScript, Pine Script, thinkScript, Python, bug, cross-platform conversion, fund tool, custom MCP | Joel |
 | Validate, review, test before use, "is this right?" about code or a strategy | Vera |
 | Publish to the repository, push changes, turn a robot on or off in simulation | Axel |

@@ -17,30 +17,20 @@ def approve_by_reviewer(kept):
     return ok("strategy_code_verdict", {"rule_version_id": kept["rule_version_id"], "verdict": "approved"}, caller(REVIEWER))
 
 
-def test_every_route_needs_the_token_and_the_two_that_decide_need_the_confirmation_of_the_owner(owner):
+def test_the_routes_need_the_token_and_the_owner_no_longer_approves_or_rejects(owner):
     kept = draft()
     path = f"/api/strategy-code/{kept['rule_version_id']}"
-    for method, url in (("get", "/api/strategy-code"), ("get", path), ("post", path + "/approve"), ("post", path + "/reject")):
-        assert getattr(owner.client, method)(url, **({"json": {"confirm": True}} if method == "post" else {})).status_code == 401, url
+    for url in ("/api/strategy-code", path):
+        assert owner.client.get(url).status_code == 401, url
     only_token = {"X-Hokma-Token": SESSION_TOKEN}
-    for url, body in ((path + "/approve", {"confirm": True}), (path + "/reject", {})):
-        res = owner.client.post(url, json=body, headers=only_token)
-        assert res.status_code == 403 and res.json()["detail"]["code"] == "owner_confirmation_required", url
     assert owner.client.get(path, headers=only_token).status_code == 200            # reading needs only the token
+    for tail in ("/approve", "/reject"):                                              # 1.5.0: there is no approval of the owner
+        res = owner.client.post(path + tail, json={"confirm": True}, headers=HEADERS)
+        assert res.status_code in (404, 405), tail
+    assert owner.client.get(path, headers=only_token).json()["stage"] == "draft"
 
 
-def test_the_owner_cannot_approve_what_the_reviewer_has_not_approved_and_needs_to_confirm(owner):
-    kept = draft()
-    path = f"/api/strategy-code/{kept['rule_version_id']}"
-    res = owner.client.post(path + "/approve", json={"confirm": True}, headers=HEADERS)
-    assert res.status_code == 409 and res.json()["detail"]["code"] == "agent_review_required"
-    approve_by_reviewer(kept)
-    no_confirm = owner.client.post(path + "/approve", json={}, headers=HEADERS)
-    assert no_confirm.status_code == 400 and no_confirm.json()["detail"]["code"] == "confirm_required"
-    assert owner.client.post("/api/strategy-code/9999/approve", json={"confirm": True}, headers=HEADERS).status_code == 404
-
-
-def test_the_notice_reads_the_generated_versions_and_the_owner_approves_after_confirming(owner):
+def test_the_rows_of_the_optimizer_are_the_versions_the_reviewer_approved_and_nothing_else_changes_them(owner):
     kept = draft()
     assert owner.client.get("/api/strategy-code?stage=generated", headers=HEADERS).json()["rows"] == []
     approve_by_reviewer(kept)
@@ -49,21 +39,7 @@ def test_the_notice_reads_the_generated_versions_and_the_owner_approves_after_co
     assert "inside bar" in row["summary"]
     detail = owner.client.get(f"/api/strategy-code/{kept['rule_version_id']}", headers=HEADERS).json()
     assert "class InsideBarBreakout" in detail["code"] and detail["agent_reviewed"] is True and detail["owner_reviewed"] is False
-    done = owner.client.post(f"/api/strategy-code/{kept['rule_version_id']}/approve", json={"confirm": True, "note": "read it"}, headers=HEADERS)
-    assert done.status_code == 200 and done.json()["status"] == "owner_reviewed"
-    assert owner.client.get("/api/strategy-code?stage=generated", headers=HEADERS).json()["rows"] == []
-    assert owner.client.post(f"/api/strategy-code/{kept['rule_version_id']}/approve", json={"confirm": True}, headers=HEADERS).status_code == 400
-
-
-def test_the_owner_can_reject_with_a_note_and_the_version_is_never_proposed(owner):
-    kept = draft("breakout_two")
-    approve_by_reviewer(kept)
-    done = owner.client.post(f"/api/strategy-code/{kept['rule_version_id']}/reject", json={"note": "not my kind of trade"}, headers=HEADERS)
-    assert done.status_code == 200 and done.json()["status"] == "rejected"
     from hokma.factory import user_rules
 
-    try:
-        user_rules.propose_gate(kept["registry_id"])
-        raise AssertionError("a rejected version cannot be proposed")
-    except user_rules.UserRuleError:
-        pass
+    user_rules.propose_gate(kept["registry_id"])                                     # a generated version can be proposed: no approval of the owner is asked
+    assert not hasattr(user_rules, "owner_decision")

@@ -111,25 +111,22 @@ def test_a_new_version_gets_the_next_number_and_a_new_copy(db):
     assert user_rules.copy_folder(made["slug"], 1, first["code_sha256"]).is_dir() and user_rules.copy_folder(made["slug"], 2, second["code_sha256"]).is_dir()
 
 
-def test_a_rejection_needs_findings_marks_the_version_failed_and_the_third_one_blocks_the_rule(db):
+def test_ben_never_rejects_a_draft_of_the_old_flow_findings_are_recorded_and_nothing_changes_or_blocks(db):
     bank_id, made, out = saved(db)
     with pytest.raises(UserRuleError, match="needs its findings"):
         user_rules.verdict(rule_version_id=out["rule_version_id"], verdict="rejected", findings=[], reviewer=REVIEWER, db=db)
     finding = [{"severity": "major", "line": 14, "message": "the short side does not check the minimum range"}]
-    first = user_rules.verdict(rule_version_id=out["rule_version_id"], verdict="rejected", findings=finding, reviewer=REVIEWER, db=db)
-    assert (first["status"], first["attempts_left"]) == ("failed", 2)
-    assert rows(db, "SELECT status FROM user_rule_versions")[0]["status"] == "failed"
-    with pytest.raises(UserRuleError, match="only a draft"):
-        user_rules.verdict(rule_version_id=out["rule_version_id"], verdict="approved", findings=[], reviewer=REVIEWER, db=db)
-    for n in (2, 3):
-        put_files(SLUG, strategy=STRATEGY + f"\n# change {n}\n", version=n)
-        again = user_rules.save_code(rule_id=made["rule_id"], caller=CODER, db=db)
-        last = user_rules.verdict(rule_version_id=again["rule_version_id"], verdict="rejected", findings=finding, reviewer=REVIEWER, db=db)
-    assert last["attempts_left"] == 0
-    put_files(SLUG, strategy=STRATEGY + "\n# change 4\n", version=4)
-    with pytest.raises(UserRuleError) as raised:
-        user_rules.save_code(rule_id=made["rule_id"], caller=CODER, db=db)
-    assert raised.value.code == "blocked" and "3 times" in raised.value.message
+    for n in (1, 2, 3, 4):
+        if n > 1:
+            put_files(SLUG, strategy=STRATEGY + f"\n# change {n}\n", version=n)
+            out = user_rules.save_code(rule_id=made["rule_id"], caller=CODER, db=db)
+        res = user_rules.verdict(rule_version_id=out["rule_version_id"], verdict="rejected", findings=finding, reviewer=REVIEWER, db=db)
+        assert res["status"] == "draft" and res["findings"] and "attempts_left" not in res
+        assert {r["status"] for r in rows(db, "SELECT status FROM user_rule_versions WHERE id = :i", i=out["rule_version_id"])} == {"draft"}
+    assert not rows(db, "SELECT 1 FROM user_rule_versions WHERE status = 'failed'")
+    assert len(rows(db, "SELECT 1 FROM user_rule_reviews")) == 4                         # recorded, never a veredict that moves the state
+    approved = approve(db, out)                                                          # the draft still can be approved after findings
+    assert approved["status"] == "generated"
 
 
 def test_an_approval_with_a_blocker_or_a_major_finding_is_refused(db):
@@ -212,7 +209,7 @@ def test_a_file_edited_by_hand_stops_loading_and_cannot_be_approved(db):
         user_rules.load_class("u_str001_v1", db=db)
 
 
-def test_a_failed_version_never_loads_and_the_base_refuses_to_generate_it_without_a_verdict(db):
+def test_a_draft_with_findings_never_loads_and_the_base_refuses_to_generate_it_without_a_verdict(db):
     bank_id, made, out = saved(db)
     user_rules.verdict(rule_version_id=out["rule_version_id"], verdict="rejected", findings=[{"severity": "major", "message": "wrong"}], reviewer=REVIEWER, db=db)
     assert "u_str001_v1" not in factory_spec.default_registry().entries
@@ -222,37 +219,19 @@ def test_a_failed_version_never_loads_and_the_base_refuses_to_generate_it_withou
             u.session.execute("UPDATE user_rule_versions SET status = 'generated' WHERE id = :i", {"i": out["rule_version_id"]})
 
 
-def test_the_owner_decides_after_the_reviewer_and_the_gates_of_the_proposal_and_of_real_money_wait_for_the_owner(db):
+def test_the_gates_of_the_proposal_and_of_real_money_ask_for_the_reviewer_and_not_for_the_owner(db):
     bank_id, made, out = saved(db)
     registry_id = out["registry_id"]
-    with pytest.raises(UserRuleError):                                          # the owner cannot decide on a draft
-        user_rules.owner_decision(rule_version_id=out["rule_version_id"], approve=True, db=db)
-    approve(db, out)
+    assert not hasattr(user_rules, "owner_decision")
     for gate in (user_rules.propose_gate, user_rules.live_gate):
-        with pytest.raises(UserRuleError, match="owner"):
+        with pytest.raises(UserRuleError, match="approv"):                      # a draft is not approved by anybody yet
             gate(registry_id, db=db)
     user_rules.propose_gate("ema_cross", db=db)                                 # a piece of the factory is not asked
-    with pytest.raises(factory_spec.BadSpec, match="owner"):
-        factory_spec.propose(registry_id, 1, db=db)
-    decided = user_rules.owner_decision(rule_version_id=out["rule_version_id"], approve=True, note="read it", db=db)
-    assert decided["status"] == "owner_reviewed"
+    approve(db, out)
     for gate in (user_rules.propose_gate, user_rules.live_gate):
         gate(registry_id, db=db)
-    [row] = rows(db, "SELECT status, reviewed_by, reviewed_sha256, code_sha256, review_note FROM user_rule_versions")
-    assert (row["status"], row["reviewed_by"], row["review_note"]) == ("owner_reviewed", "owner", "read it") and row["reviewed_sha256"] == row["code_sha256"]
     assert factory_spec.propose(registry_id, 1, db=db).status == "proposed"
     assert registry_id in factory_spec.default_registry().entries
-    with pytest.raises(UserRuleError):
-        user_rules.owner_decision(rule_version_id=out["rule_version_id"], approve=False, db=db)
-
-
-def test_the_owner_can_say_no_and_that_version_is_rejected_and_never_proposed(db):
-    bank_id, made, out = saved(db)
-    approve(db, out)
-    assert user_rules.owner_decision(rule_version_id=out["rule_version_id"], approve=False, note="I do not trade breakouts", db=db)["status"] == "rejected"
-    with pytest.raises(UserRuleError, match="owner"):
-        user_rules.propose_gate(out["registry_id"], db=db)
-    assert out["registry_id"] not in factory_spec.default_registry().entries
 
 
 def test_the_green_run_of_the_checks_stands_for_the_signal_and_size_tests_of_the_spec_and_only_for_generated_ids(db):

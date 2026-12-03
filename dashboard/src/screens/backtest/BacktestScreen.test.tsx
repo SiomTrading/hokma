@@ -35,32 +35,34 @@ const goReviews = () => userEvent.click(screen.getByRole("tab", { name: t("verdi
 const posts = (calls: Call[]) => calls.filter((c) => c.method === "POST" && !c.path.endsWith("/conversation")).map((c) => c.path);
 const suggestion = () => `${t("verdict.variant.no_go")}. ${t("verdict.questions.open.one")}`;
 
-describe("Registration and navigation (OPT-21)", () => {
-  it("the Backtest entry sits right under Money desks in the side menu, with its own icon", () => {
-    expect(SIDEBAR_SCREENS.indexOf("backtest")).toBe(SIDEBAR_SCREENS.indexOf("desks") + 1);
-    expect(BUILTIN_SCREENS.backtest).toMatchObject({ titleKey: "screen.backtest", navKey: "nav.backtest", icon: "backtest" });
-    expect(screenMeta("backtest")?.icon).toBe("backtest");
-    expect(t("nav.backtest")).toBe("Backtest");
+describe("Registration and navigation (OPT-21, 1.5.0)", () => {
+  it("the Backtest has no entry of its own in the side menu: it is the tab Optimizador of Estrategias, and the id only restores an old tab", () => {
+    expect(SIDEBAR_SCREENS).not.toContain("backtest");
+    expect(SIDEBAR_SCREENS.indexOf("strategies")).toBe(SIDEBAR_SCREENS.indexOf("desks") + 1);
+    expect(BUILTIN_SCREENS.backtest).toMatchObject({ titleKey: "screen.strategies", navKey: "nav.strategies" });
+    expect(screenMeta("backtest")?.icon).toBe("strategies");
+    expect(t("nav.strategies")).toBe("Estrategias");
   });
 
-  it("the side menu shows it after Money desks", () => {
+  it("the side menu shows Estrategias after Money desks and no Backtest", () => {
     resetRegistry();
     renderShell();
     const menu = screen.getByRole("complementary", { name: t("nav.menu") });
     const names = within(menu).getAllByRole("button").map((b) => b.getAttribute("aria-label") ?? b.textContent ?? "");
     const desks = names.findIndex((n) => n.includes(t("nav.desks")));
     expect(desks).toBeGreaterThanOrEqual(0);
-    expect(names[desks + 1]).toContain(t("nav.backtest"));
+    expect(names[desks + 1]).toContain(t("nav.strategies"));
+    expect(names.some((n) => n.includes("Backtest"))).toBe(false);
   });
 
-  it("registers the screen with a title that names the strategy and version", async () => {
+  it("registers the id backtest for the tabs that an older Hokma saved, with the title of the module and never the id of the strategy", async () => {
     vi.resetModules();
     const registry = await import("@/shell/registry");
     await import("./register");
     const registration = registry.getScreen("backtest");
     expect(registration?.component).toBeTypeOf("function");
-    expect(registration?.title?.({}, t)).toBe("Backtest");
-    expect(registration?.title?.({ strategy: "ema_cross_nq", version: "3" }, t)).toBe("Backtest: ema_cross_nq v3");
+    expect(registration?.title?.({}, t)).toBe("Estrategias");
+    expect(registration?.title?.({ strategy: "u_str012_v3", version: "3" }, t)).toBe("Estrategias");
   });
 
   it("without parameters it shows the selector with the strategies that have a finished run and nothing else", async () => {
@@ -81,8 +83,8 @@ describe("Registration and navigation (OPT-21)", () => {
     await waitFor(() => expect(within(select).getAllByRole("option").length).toBeGreaterThan(1));
     await userEvent.selectOptions(select, "ema_cross_nq@3");
     expect(await screen.findByText(suggestion())).toBeInTheDocument();
-    expect(tabNames()).toEqual(["Resumen", "Operaciones", "Gráfico", "Optimización", "Revisiones"]);
-    expect(screen.getByRole("tab", { name: "Resumen" })).toHaveAttribute("aria-selected", "true");
+    expect(tabNames()).toEqual(["summary", "trades", "chart", "optimization", "reviews"].map((k) => t(`verdict.tab.${k}`)));
+    expect(screen.getByRole("tab", { name: t("verdict.tab.summary") })).toHaveAttribute("aria-selected", "true");
     expect(await screen.findByRole("table", { name: t("verdict.tab.summary") })).toBeInTheDocument();
   });
 
@@ -102,7 +104,7 @@ describe("Registration and navigation (OPT-21)", () => {
 });
 
 describe("Nothing recalculates by itself and the reviews are closed (SPEC-064 2.6)", () => {
-  it("there is no Evaluar button on the screen: the only way to a verdict is Ejecutar", async () => {
+  it("there is no Evaluar button on the screen: the only way to a verdict is Run", async () => {
     mockApi(routes());
     renderWithApp(<BacktestScreen {...PROPS} params={{ strategy: "ema_cross_nq", version: "3" }} />);
     await screen.findByText(suggestion());
@@ -293,7 +295,7 @@ describe("States of the screen (7.3)", () => {
     await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.path.endsWith("/copy-from/SWC"))).toBe(true));
   });
 
-  it("without the owner confirmation everything is visible but Remove, Save, Answer and Ejecutar are off, with the notice", async () => {
+  it("without the owner confirmation everything is visible but Remove, Save, Answer and Run are off, with the notice", async () => {
     mockApi(routes({ "POST /api/verdict/41/exclude": () => json({ code: "owner_confirmation_required", detail: "owner confirmation required" }, 403) }));
     renderWithApp(<BacktestScreen {...PROPS} params={{ strategy: "ema_cross_nq", version: "3" }} />);
     await screen.findByText(suggestion());

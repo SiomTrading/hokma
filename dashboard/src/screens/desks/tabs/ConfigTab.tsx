@@ -8,6 +8,7 @@ import { DeleteDeskModal } from "../DeleteDeskModal";
 import { DeskEmptyState } from "../EmptyState";
 import { ConnectionsSection } from "./config/ConnectionsSection";
 import { ObjectiveSection } from "./config/ObjectiveSection";
+import { StrategiesSection } from "./config/StrategiesSection";
 import type { TabProps } from "./types";
 
 /**
@@ -68,6 +69,7 @@ export function ConfigTab({ desk }: TabProps) {
         ) : null}
         {section === "objective" && detail ? <ObjectiveSection key={desk.id} deskId={desk.id} detail={detail} onSaved={setDetail} /> : null}
         {section === "connections" ? <ConnectionsSection key={desk.id} deskId={desk.id} /> : null}
+        {section === "strategies" ? <StrategiesSection key={desk.id} deskId={desk.id} /> : null}
         {section === "memory" ? (
           <DeskEmptyState icon="library" title={t("desks.cfg.memory.title")} text={t("desks.cfg.memory.text")} />
         ) : null}

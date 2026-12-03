@@ -1,83 +1,170 @@
-import { useEffect, useMemo, useState } from "react";
-import { EmptyState, ErrorState, Input, Loading, Pane } from "@/design";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ErrorState, Loading, Pane } from "@/design";
 import { useI18n } from "@/i18n";
 import { strategyBankApi } from "@/api/strategyBank";
-import type { BankRow } from "@/api/strategyBank";
+import type { StrategyTree as TreeData } from "@/api/strategyBank";
+import type { ScreenProps } from "@/shell/registry";
+import { BacktestScreen } from "../backtest/BacktestScreen";
+import { ChatSplitter } from "../desks/ChatSplitter";
+import { DeskChat } from "../desks/DeskChat";
+import { readConversation } from "../desks/deskChatApi";
+import { loadChatHidden, loadChatWidth, saveChatHidden, saveChatWidth } from "../desks/terminalPrefs";
+import "../desks/desks.css";
 import "./strategies.css";
-import { StrategyDetail } from "./StrategyDetail";
+import { StrategyTree } from "./StrategyTree";
+import { findStrategy, namesOf, optimizerOf, selOfRegistry, versionOf } from "./treeModel";
+import type { NodeSel } from "./treeModel";
 
-export function originName(row: Pick<BankRow, "origin">, t: (key: string) => string): string {
-  return row.origin.kind === "hokma" ? t("strategy.notice.hokma") : row.origin.desk_name ?? t("strategy.notice.desk");
+/** How often the tree asks the server whether the creator saved something (ms). A new version shows up within this time. */
+export const TREE_POLL_MS = 5000;
+
+type TabId = "strategies" | "optimizer";
+const TABS: TabId[] = ["strategies", "optimizer"];
+
+interface Loose {
+  strategy: string;
+  version: number;
 }
 
-/** The bank of strategies: what Hokma and the desks created, with its state, its version and where it comes from. Reading only; the detail has the two answers of the owner. */
-export function StrategiesScreen() {
-  const { t } = useI18n();
-  const [rows, setRows] = useState<BankRow[] | null>(null);
-  const [failed, setFailed] = useState(false);
-  const [query, setQuery] = useState("");
-  const [open, setOpen] = useState<number | null>(null);
+function looseFrom(params: Record<string, string>): Loose | null {
+  const version = Number(params.version);
+  return params.strategy && Number.isInteger(version) && version >= 1 ? { strategy: params.strategy, version } : null;
+}
 
-  useEffect(() => {
-    let live = true;
+/**
+ * The module Estrategias (SPEC-033): the tab Estrategias has the tree on the left and one chat of Hokma on the right; the tab Optimizador is the screen Backtest
+ * (SPEC-064) opened on the version that is selected in the tree. The selection is one for both tabs.
+ */
+export function StrategiesScreen({ params, active = true, initialTab }: Partial<ScreenProps> & { initialTab?: TabId }) {
+  const { t } = useI18n();
+  const [tab, setTab] = useState<TabId>(initialTab ?? "strategies");
+  const [tree, setTree] = useState<TreeData | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [sel, setSel] = useState<NodeSel>(null);
+  // A version of the Optimizer that the tree does not have (a strategy of the factory, or a tab saved by an older Hokma): it is shown in the Optimizer and the tree marks nothing.
+  const [loose, setLoose] = useState<Loose | null>(() => looseFrom(params ?? {}));
+  const [chatWidth, setChatWidth] = useState(() => loadChatWidth("strategies"));
+  const [chatHidden, setChatHidden] = useState(() => loadChatHidden("strategies"));
+  const alive = useRef(true);
+
+  const read = useCallback(() => {
     strategyBankApi
-      .list()
-      .then((out) => live && setRows(Array.isArray(out?.rows) ? out.rows : []))
-      .catch(() => live && setFailed(true));
-    return () => {
-      live = false;
-    };
+      .tree()
+      .then((next) => {
+        if (!alive.current) return;
+        setTree(next && Array.isArray(next.folders) && Array.isArray(next.strategies) ? next : { folders: [], strategies: [] });
+        setFailed(false);
+      })
+      .catch(() => alive.current && setFailed(true));
   }, []);
 
-  const shown = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    if (!rows) return [];
-    if (!needle) return rows;
-    return rows.filter((r) => [r.title, r.slug, originName(r, t), t(`strategies.status.${r.status}`), r.source.kind, r.source.reference ?? ""].some((v) => v.toLowerCase().includes(needle)));
-  }, [rows, query, t]);
+  useEffect(() => {
+    alive.current = true;
+    read();
+    return () => {
+      alive.current = false;
+    };
+  }, [read]);
+
+  useEffect(() => {
+    if (!active) return;
+    const timer = setInterval(() => {
+      if (document.visibilityState !== "hidden") read();
+    }, TREE_POLL_MS);
+    return () => clearInterval(timer);
+  }, [active, read]);
+
+  // What the tab saved before the module existed lands on the version it names, when the tree has it.
+  useEffect(() => {
+    if (!tree || !loose) return;
+    const found = selOfRegistry(tree, loose.strategy);
+    if (found) {
+      setSel(found);
+      setLoose(null);
+    }
+  }, [tree, loose]);
+
+  // A selection that was deleted (here or elsewhere) goes away with it.
+  useEffect(() => {
+    if (!tree || sel === null) return;
+    const gone =
+      sel.kind === "folder" ? !tree.folders.some((f) => f.id === sel.id) : sel.kind === "strategy" ? !findStrategy(tree, sel.bankId) : !findStrategy(tree, sel.bankId)?.versions.some((v) => v.version === sel.version);
+    if (gone) setSel(null);
+  }, [tree, sel]);
+
+  const names = useMemo(() => namesOf(tree), [tree]);
+  const opened = loose ?? optimizerOf(tree, sel);
+
+  const select = (next: NodeSel) => {
+    setSel(next);
+    setLoose(null);
+  };
+  const fromOptimizer = (next: Loose | null) => {
+    const found = next ? selOfRegistry(tree, next.strategy) : null;
+    if (found) {
+      setSel(found);
+      setLoose(null);
+    } else {
+      setSel(null);
+      setLoose(next);
+    }
+  };
+
+  const on = versionOf(tree, sel);
+  const bankId = on?.strategy.bank_id;
+  const openChat = useCallback(() => strategyBankApi.conversation(bankId).then((found) => readConversation({ ...found, id: found.conversation_id })), [bankId]);
+  const about = on ? t("strategies.chat.about", { name: on.version.display_name, id: on.strategy.bank_id }) : undefined;
+  const label = on ? t("strategies.chat.label", { name: on.version.display_name }) : t("strategies.chat.new");
+
+  const words = {
+    title: on ? t("strategies.chat.titleOn", { name: on.version.display_name }) : t("strategies.chat.titleNew"),
+    emptyTitle: t("strategies.chat.emptyTitle"),
+    emptyText: t("strategies.chat.emptyText"),
+    placeholder: t("strategies.chat.placeholder"),
+    input: t("strategies.chat.input"),
+  };
+  const resize = (width: number, final: boolean) => {
+    setChatWidth(width);
+    if (final) saveChatWidth("strategies", width);
+  };
+  const showChat = (visible: boolean) => {
+    setChatHidden(!visible);
+    saveChatHidden("strategies", !visible);
+  };
 
   return (
-    <Pane as="section" aria-label={t("screen.strategies")} style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "auto" }}>
-      <div className="str-page" data-testid="strategies-screen">
-        {open !== null ? (
-          <StrategyDetail bankId={open} onBack={() => setOpen(null)} />
-        ) : (
-          <>
-            <h1 className="disp">{t("strategies.title")}</h1>
-            <Input type="search" aria-label={t("strategies.search")} placeholder={t("strategies.search")} value={query} onChange={(e) => setQuery(e.target.value)} />
-            {failed ? (
-              <ErrorState message={t("strategies.error")} />
-            ) : rows === null ? (
-              <Loading />
-            ) : shown.length === 0 ? (
-              <EmptyState title={rows.length === 0 ? t("strategies.empty") : t("strategies.noMatch")} />
-            ) : (
-              <table className="str-table">
-                <thead>
-                  <tr>
-                    <th scope="col">{t("strategies.col.name")}</th>
-                    <th scope="col">{t("strategies.col.origin")}</th>
-                    <th scope="col">{t("strategies.col.status")}</th>
-                    <th scope="col">{t("strategies.col.version")}</th>
-                    <th scope="col">{t("strategies.col.source")}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {shown.map((r) => (
-                    <tr key={r.bank_id} className="str-row" data-testid="strategy-row" tabIndex={0} onClick={() => setOpen(r.bank_id)} onKeyDown={(e) => (e.key === "Enter" ? setOpen(r.bank_id) : undefined)}>
-                      <td>{r.title}</td>
-                      <td>{originName(r, t)}</td>
-                      <td>{t(`strategies.status.${r.status}`)}</td>
-                      <td>v{r.version}</td>
-                      <td>{[r.source.kind, r.source.reference].filter(Boolean).join(": ")}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </>
-        )}
+    <Pane as="section" aria-label={t("screen.strategies")} className="strm" data-testid="strategies-screen">
+      <div className="strm-tabs" role="tablist" aria-label={t("strategies.tabs")}>
+        {TABS.map((id) => (
+          <button key={id} type="button" role="tab" id={`strm-tab-${id}`} aria-selected={tab === id} aria-controls={`strm-panel-${id}`} className={tab === id ? "strm-tab on" : "strm-tab"} onClick={() => setTab(id)}>
+            {t(`strategies.tab.${id}`)}
+          </button>
+        ))}
       </div>
+
+      {tab === "strategies" ? (
+        <div className={chatHidden ? "strm-layout nochat" : "strm-layout"} role="tabpanel" id="strm-panel-strategies" aria-labelledby="strm-tab-strategies" style={{ "--chat-w": `${chatWidth}px` } as React.CSSProperties}>
+          <div className="strm-tree">
+            {failed && !tree ? <ErrorState message={t("strategies.error")} onRetry={read} /> : null}
+            {!tree && !failed ? <Loading /> : null}
+            {tree ? <StrategyTree data={tree} sel={sel} onSelect={select} onChanged={read} /> : null}
+          </div>
+          {chatHidden ? (
+            <button type="button" className="strm-chat-tab" onClick={() => showChat(true)}>
+              {t("strategies.chat.show")}
+            </button>
+          ) : (
+            <>
+              <ChatSplitter width={chatWidth} onChange={resize} />
+              <DeskChat key={bankId ?? "new"} open={openChat} label={label} about={about} onHide={() => showChat(false)} words={words} />
+            </>
+          )}
+        </div>
+      ) : (
+        <div className="strm-optimizer" role="tabpanel" id="strm-panel-optimizer" aria-labelledby="strm-tab-optimizer">
+          {tree === null && !failed ? <Loading /> : <BacktestScreen tabKey="optimizer" params={{}} active={active} embed={{ selection: opened, names, pickText: t("strategies.optimizer.pick"), onSelect: fromOptimizer }} />}
+        </div>
+      )}
     </Pane>
   );
 }

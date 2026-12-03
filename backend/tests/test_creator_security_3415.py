@@ -59,16 +59,15 @@ def test_a_saved_version_is_never_written_over_and_the_versions_table_of_the_spe
     assert approved["status"] == "generated" and "approved, ready for backtest" in (folder.parent.parent / "spec.md").read_text(encoding="utf-8")
 
 
-def test_the_registry_of_real_money_holds_a_generated_strategy_only_after_the_owner_approved_this_code(db):
+def test_the_registry_of_real_money_holds_a_strategy_the_reviewer_approved_and_not_a_draft_or_a_retired_one(db):
     _bank, _made, out = road(db)
     registry_id = out["registry_id"]
+    assert registry_id not in factory_spec.live_registry().entries                 # a draft is in no registry
+    with pytest.raises(UserRuleError, match="not an approved strategy"):
+        user_rules.live_gate(registry_id, db=db)
     user_rules.verdict(rule_version_id=out["rule_version_id"], verdict="approved", findings=[], reviewer=REVIEWER, db=db)
     assert registry_id in factory_spec.default_registry().entries                  # the optimizer and the backtest may run it
-    assert registry_id not in factory_spec.live_registry().entries                 # a desk may not
-    with pytest.raises(UserRuleError, match="owner's approval"):
-        user_rules.live_gate(registry_id, db=db)
-    user_rules.owner_decision(rule_version_id=out["rule_version_id"], approve=True, db=db)
-    assert registry_id in factory_spec.live_registry().entries
+    assert registry_id in factory_spec.live_registry().entries                     # and the owner may turn it on: nobody else approves it
     user_rules.live_gate(registry_id, db=db)
     assert "ema_cross" in factory_spec.live_registry().entries                       # the pieces of the kit are there as always
     assert hokma_home().is_dir()

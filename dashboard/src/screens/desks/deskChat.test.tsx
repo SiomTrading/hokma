@@ -313,6 +313,27 @@ describe("chat that is not a desk's (Backtest, SPEC-064)", () => {
     expect(screen.queryByText(/About/)).toBeNull();
   });
 
+  it("the line of the module Estrategias and the new line of the Optimizador are hidden too, with the name of the strategy that has spaces", async () => {
+    stubBackend();
+    renderWithApp(<DeskChat open={open} label="x" />);
+    await screen.findByRole("textbox", { name: t("desks.chat.input") });
+    server.open();
+    server.emit({
+      type: "history",
+      conversation_id: "c1",
+      messages: [
+        { id: "m1", role: "user", text: "Sobre: Cruce VWAP v2 (bank_id 5)\nsube el stop", status: "complete", tokens_in: 0, tokens_out: 0, created_at: 1 },
+        { id: "m2", role: "user", text: "Sobre Cruce VWAP v3 (u_str005_v3 v1), corrida 418:\ny esta corrida?", status: "complete", tokens_in: 0, tokens_out: 0, created_at: 2 },
+        { id: "m3", role: "user", text: "Sobre el stop: no entiendo\nuna pregunta mia", status: "complete", tokens_in: 0, tokens_out: 0, created_at: 3 },
+      ],
+    });
+    expect(await screen.findByText("sube el stop")).toBeInTheDocument();
+    expect(screen.getByText("y esta corrida?")).toBeInTheDocument();
+    expect(screen.queryByText(/bank_id/)).toBeNull();
+    expect(screen.queryByText(/corrida 418/)).toBeNull();
+    expect(screen.getByText(/Sobre el stop: no entiendo/)).toBeInTheDocument();     // what the owner wrote is never taken for a line of the screen
+  });
+
   it("the model selector changes the model of this conversation through the chat socket, not a desk", async () => {
     await mountBare();
     const user = userEvent.setup();

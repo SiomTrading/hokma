@@ -63,7 +63,7 @@ describe("Chat fijo de Backtest", () => {
     await userEvent.click(screen.getByRole("tab", { name: t("verdict.tab.optimization") }));
     await userEvent.click(await screen.findByRole("table", { name: t("verdict.optTab.table") }).then(() => document.querySelector('tr[data-trial="1"]') as HTMLElement));
     await userEvent.setup().type(screen.getByRole("textbox", { name: t("desks.chat.input") }), "y esta fila?{Enter}");
-    expect(server.last("send")).toMatchObject({ text: "Sobre ema_cross_nq v3, corrida 902, optimización 818, fila fast 12, slow 40:\ny esta fila?" });
+    expect(server.last("send")).toMatchObject({ text: `${t("verdict.chat.about", { strategy: "ema_cross_nq", version: "3" })}${t("verdict.chat.run", { run: 902 })}${t("verdict.chat.opt", { opt: 818 })}${t("verdict.chat.row", { params: "fast 12, slow 40" })}:\ny esta fila?` });
   });
 
   it("the splitter makes the chat wider with the arrow keys and the width is remembered after a reload", async () => {

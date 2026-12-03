@@ -24,6 +24,7 @@ def creation_report(u, c, a: dict) -> str:
 
 
 LINES = ("RF", "DT", "SWC", "SWO", "LP")
+ASSET_TYPES = ("futures", "options", "stocks", "etf", "forex", "crypto", "other")
 
 
 @TOOLSET.tool("strategy_dry_run", "Check a strategy written in pandas before keeping it. Give the code as text (PARAMS and generate_signals(df, params)); nothing is saved and you give no path. It runs on a "
@@ -43,13 +44,14 @@ def strategy_dry_run(u, c, a: dict) -> str:
 
 
 @TOOLSET.tool("strategy_create", "Create a strategy written in pandas from text, with ALL the paperwork done by Hokma: it runs the checks again (nothing is saved if they fail and you get the problems), then makes the card of the bank "
-              "and its number STR-NNN, the folder with spec.md, checklist.md, plan.md, tasks.md and versions/v1/strategy.py, the requirement, the saved version linked to its spec, the tasks (the review of Ben and "
+              "and its folder (it is put in the folder of its asset type), the folder with spec.md, checklist.md, plan.md, tasks.md and versions/v1/strategy.py, the requirement, the saved version linked to its spec, the tasks (the review of Ben and "
               "the backtest) and the journal entry. You give the spec and the code as text, never a path. The strategy is ready for backtest_run and backtest_optimize at once (the optimizer walks PARAMS "
-              "when you give no space); Ben reviews the logic against the spec before paper or real money, and the owner approves real money. With bank_id it saves the next version of that strategy. The answer "
-              "carries the measure of the creation against the baseline of 1.2.8: show it to the owner.", {
-    "title": _s("Name of the strategy, 1 to 160 characters."), "summary": _s("What it does in one or two sentences, 10 to 1000 characters."),
+              "when you give no space); Ben reviews the logic against the spec and his findings go to the owner. With bank_id it saves the next version of that strategy. The answer "
+              "carries display_name (the name and version to use when you talk about it) and the measure of the creation against the baseline of 1.2.8: show it to the owner.", {
+    "title": _s("Name of the strategy as the owner gave it, 1 to 160 characters."), "summary": _s("What it does in one or two sentences, 10 to 1000 characters."),
     "spec": _s("The spec in text (markdown): what it trades, entry, exit, stop, session, parameters and what it must not do."), "code": _s("The text of the strategy: PARAMS and generate_signals(df, params)."),
     "line": _s("RF, DT, SWC, SWO or LP (default DT).", enum=list(LINES)), "market": _s("The market, such as NQ."), "timeframe": _s("The bar the dry run used, such as 5m (default 5m)."),
+    "asset_type": _s("What the strategy trades. Required for a new strategy; with bank_id it is the one the strategy has.", enum=list(ASSET_TYPES)),
     "bank_id": _i("Save the next version of this strategy of the bank instead of a new one.")}, ["title", "summary", "spec", "code"], writes=True)
 @_guarded
 def strategy_create(u, c, a: dict) -> str:
@@ -57,7 +59,7 @@ def strategy_create(u, c, a: dict) -> str:
     from hokma.kit.source_tools import _caller, own_desk
 
     return _dump(creation.create(title=a["title"], summary=a["summary"], spec=a["spec"], code=a["code"], caller=_caller(c), origin=own_desk(c), conversation_id=getattr(c, "conversation_id", None),
-                                 line=a.get("line"), market=a.get("market"), timeframe=a.get("timeframe"), bank_id=a.get("bank_id")))
+                                 line=a.get("line"), market=a.get("market"), timeframe=a.get("timeframe"), bank_id=a.get("bank_id"), asset_type=a.get("asset_type")))
 
 
 TOOLS = TOOLSET.tools

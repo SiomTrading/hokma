@@ -215,8 +215,8 @@ def default_registry(stages: tuple[str, ...] = ("generated", "owner_reviewed")) 
 
 
 def live_registry() -> Registry:
-    """The registry that a desk or anything with real money resolves a strategy id from: a strategy written as code is in it only when the owner approved this very code."""
-    return default_registry(("owner_reviewed",))
+    """The registry that a desk or anything with real money resolves a strategy id from: a strategy written as code is in it when the code reviewer approved it (generated or owner_reviewed) and it is not retired."""
+    return default_registry(("generated", "owner_reviewed"))
 
 
 # ---------------------------------------------------------------------------------------------------- SKL-002
@@ -332,7 +332,7 @@ def propose(strategy_id: str, version: int, *, registry: Registry | None = None,
     from hokma.factory import user_rules
 
     try:
-        user_rules.propose_gate(strategy_id, db=db)                           # a generated strategy is proposed only after the owner approved its code
+        user_rules.propose_gate(strategy_id, db=db)                           # a generated strategy is proposed only after the code reviewer approved it
     except user_rules.UserRuleError as exc:
         raise BadSpec(exc.message) from None
     with (db or get_database()).write() as u:

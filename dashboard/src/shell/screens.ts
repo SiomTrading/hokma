@@ -7,7 +7,8 @@ export const BUILTIN_SCREENS: Record<string, ScreenMeta & { navKey: string; menu
   chat: { titleKey: "screen.chat", navKey: "nav.chat", menuKey: "nav.newChat", icon: "chat", dot: "acc", addMenu: true },
   panel: { titleKey: "screen.panel", navKey: "nav.panel", menuKey: "nav.panel", icon: "panel", dot: "muted", addMenu: true },
   desks: { titleKey: "screen.desks", navKey: "nav.desks", icon: "desks", dot: "acc" },
-  backtest: { titleKey: "screen.backtest", navKey: "nav.backtest", icon: "backtest", dot: "acc" },
+  // Only to restore a tab that an older Hokma saved: the Backtest is now the tab Optimizador of the module Estrategias, with no entry in the side menu.
+  backtest: { titleKey: "screen.strategies", navKey: "nav.strategies", icon: "strategies", dot: "acc" },
   strategies: { titleKey: "screen.strategies", navKey: "nav.strategies", icon: "strategies", dot: "acc" },
   chart: { titleKey: "screen.chart", navKey: "nav.chart", icon: "chart", dot: "org" },
   library: { titleKey: "screen.library", navKey: "nav.library", icon: "library", dot: "muted" },
@@ -17,7 +18,7 @@ export const BUILTIN_SCREENS: Record<string, ScreenMeta & { navKey: string; menu
 };
 
 /** Order of the main sidebar entries, as in the design. */
-export const SIDEBAR_SCREENS = ["chat", "desks", "backtest", "strategies", "panel", "chart", "library", "connections", "tasks"] as const;
+export const SIDEBAR_SCREENS = ["chat", "desks", "strategies", "panel", "chart", "library", "connections", "tasks"] as const;
 /** Order of the "Modules" list in the "+" menu, as in the design. */
 export const ADD_MENU_SCREENS = ["chat", "panel", "tasks", "learn"] as const;
 

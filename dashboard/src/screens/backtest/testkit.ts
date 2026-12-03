@@ -277,7 +277,7 @@ export function fail(status: number, code: string, detail = code): Response {
 export const FEE_TABLES: FeeTable[] = [
   { id: "ibkr_futures", name: "Interactive Brokers, futuros", reference: "Interactive Brokers, US futures, per contract per side, all in", currency: "USD" },
   { id: "schwab", name: "Charles Schwab", reference: "Public price list of the broker, per side", currency: "USD" },
-  { id: "zero", name: "Sin comisión", reference: "No commission at all", currency: "USD" },
+  { id: "zero", name: "Sin comisi\u00f3n", reference: "No commission at all", currency: "USD" },
 ];
 export const DATA_SOURCES: DataSource[] = [
   { id: "schwab", name: "Charles Schwab", default: true },

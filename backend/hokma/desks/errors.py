@@ -51,6 +51,7 @@ _MESSAGES: dict[str, Callable[[], str]] = {
     "bad_option_detail_args": lambda: t("desks.err.bad_option_detail_args"),
     "bad_saved_strategy": lambda: t("desks.err.bad_saved_strategy"),
     "saved_strategies_full": lambda: t("desks.err.saved_strategies_full"),
+    "strategy_version_unavailable": lambda: t("desks.err.strategy_version_unavailable"),
     "saved_strategy_not_found": lambda: t("desks.err.saved_strategy_not_found"),
 }
 

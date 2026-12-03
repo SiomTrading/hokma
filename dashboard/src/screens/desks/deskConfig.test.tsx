@@ -58,6 +58,8 @@ function stubServer(over: Partial<Server> = {}): Server {
       if (path === "/api/desks/7/assets" && method === "PUT") {
         return server.assetsStatus === 200 ? json({ ok: true }) : json({ detail: { code: "desks.unknown_symbol", message: "That symbol is not in the catalog." } }, server.assetsStatus);
       }
+      if (path === "/api/strategy-bank/tree") return json({ folders: [], strategies: [] });
+      if (path === "/api/desks/7/strategy-versions" && method === "GET") return json({ strategies: [] });
       if (path === "/api/desks/7/connections" && method === "GET") return json({ connections: server.connections });
       if (path === "/api/desks/7/connections/activate" && method === "POST") {
         return json({ activated: ["alpaca"], providers: ["finnhub", "alpaca"], fallback_only: false });
@@ -196,14 +198,14 @@ describe("Settings: objective and capital", () => {
 });
 
 describe("Settings: menu", () => {
-  const entries = ["objective", "connections", "memory", "accounts"] as const;
+  const entries = ["objective", "connections", "strategies", "memory", "accounts"] as const;
 
   it("no longer has an Assets section: the Terminal owns the assets", async () => {
     stubServer();
     open("config");
     await screen.findByLabelText(t("desks.field.capital"));
     const nav = screen.getByRole("navigation", { name: t("desks.cfg.nav") });
-    expect(within(nav).getAllByRole("button")).toHaveLength(4);
+    expect(within(nav).getAllByRole("button")).toHaveLength(5);
     expect(within(nav).queryByRole("button", { name: /^Activos$/ })).not.toBeInTheDocument();
     expect(screen.queryByLabelText(t("desks.wizard.assetsList"))).not.toBeInTheDocument();
   });

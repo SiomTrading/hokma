@@ -39,6 +39,8 @@ export interface RemoteServer {
   pending?: boolean;
   /** There is a token of this address to revoke. */
   signed_in?: boolean;
+  /** First characters of a personal key saved for this server (never the whole key). */
+  key_hint?: string;
 }
 
 export interface MarketplaceSource {

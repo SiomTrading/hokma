@@ -35,7 +35,7 @@ const job = (over: Partial<JobStatus>): JobStatus => ({
 
 const suggestion = () => t("verdict.variant.no_go") + ". " + t("verdict.questions.open.one");
 
-/** The routes of the version with a run and an evaluation, plus what Ejecutar calls. */
+/** The routes of the version with a run and an evaluation, plus what Run calls. */
 function routes(extra: Record<string, unknown> = {}): Record<string, unknown> {
   return backtestRoutes({
     "POST /api/verdict/run": { run_id: 913, status: "done" },
@@ -94,7 +94,7 @@ describe("An evaluation that fails or has not counted its neighbors yet", () => 
     expect(screen.getByRole("progressbar")).toHaveAttribute("value", "2");
   });
 
-  it("Ejecutar says it is running the backtest while it runs, evaluates that run and shows it when the verdict is done", async () => {
+  it("Run says it is running the backtest while it runs, evaluates that run and shows it when the verdict is done", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let step = 0;
     let release: (() => void) | undefined;

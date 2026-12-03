@@ -30,7 +30,7 @@ import "./backtest.css";
 /** How often the screen asks whether a new evaluation finished (ms). */
 export const POLL_MS = 2000;
 
-interface Selection {
+export interface Selection {
   strategy: string;
   version: number;
 }
@@ -82,16 +82,31 @@ export function fitColumns(room: number | null, config: number, chat: number, ch
 
 /**
  * The Backtest screen, like the Strategy Analyzer of NinjaTrader (SPEC-064): the setup on the left, the results in tabs in the middle and the chat of Hokma fixed on the right.
- * Ejecutar always runs a new backtest and then evaluates it; the old verdict is never evaluated again from here.
+ * Run always runs a new backtest and then evaluates it; the old verdict is never evaluated again from here.
  */
-export function BacktestScreen({ params }: ScreenProps) {
+export interface Embed {
+  /** The version the module Estrategias has open (null: none). The screen then does not keep its own selection. */
+  selection: Selection | null;
+  /** registry id -> "Name vN": what the selector, the chat and its label call a version. A strategy of the factory has no name here and keeps its own. */
+  names: Record<string, string>;
+  /** What the empty screen says when nothing is selected. */
+  pickText?: string;
+  onSelect: (selection: Selection | null) => void;
+}
+
+export function BacktestScreen({ params, embed }: Partial<ScreenProps> & { embed?: Embed }) {
   const { t } = useI18n();
   const ownerBlocked = useOwnerBlocked();
   const strategies = useApiQuery<StrategyRow[]>(paths.strategies);
-  const approved = useApiQuery<{ rows: CodeRow[] }>(paths.codeStrategies);
+  const generated = useApiQuery<{ rows: CodeRow[] }>(paths.codeGenerated);
+  const reviewed = useApiQuery<{ rows: CodeRow[] }>(paths.codeStrategies);
   const feeTables = useApiQuery<FeeTable[]>(paths.feeTables);
   const dataSources = useApiQuery<DataSource[]>(paths.dataSources);
-  const [sel, setSel] = useState<Selection | null>(() => fromParams(params));
+  const [own, setOwn] = useState<Selection | null>(() => fromParams(params ?? {}));
+  const sel = embed ? embed.selection : own;
+  const setSel = (next: Selection | null) => (embed ? embed.onSelect(next) : setOwn(next));
+  const names = embed?.names ?? {};
+  const shown = (s: Selection) => names[s.strategy] ?? `${s.strategy} v${s.version}`;
   const [local, setLocal] = useState<Verdict | null>(null);
   const [thresholdsOpen, setThresholdsOpen] = useState(false);
   const [questionsOpen, setQuestionsOpen] = useState(false);
@@ -139,11 +154,11 @@ export function BacktestScreen({ params }: ScreenProps) {
   const list = strategies.data ?? [];
   const choices = useMemo<Choice[]>(() => {
     const out: Choice[] = list.map((r) => ({ strategy: r.strategy_id, version: r.version, line: r.line }));
-    for (const code of approved.data?.rows ?? []) {
+    for (const code of [...(generated.data?.rows ?? []), ...(reviewed.data?.rows ?? [])]) {
       if (!out.some((c) => c.strategy === code.registry_id)) out.push({ strategy: code.registry_id, version: 1, line: null });
     }
     return out;
-  }, [list, approved.data]);
+  }, [list, generated.data, reviewed.data]);
 
   const row = sel ? list.find((r) => r.strategy_id === sel.strategy && r.version === sel.version) : undefined;
   const line: LineId | null = verdict?.line ?? row?.line ?? null;
@@ -258,14 +273,15 @@ export function BacktestScreen({ params }: ScreenProps) {
     const onTrial = tab === "optimization" && pick !== null;
     const shownRun = onTrial ? (pick.runId ?? runId) : runId;
     return [
-      t("verdict.chat.about", { strategy: sel.strategy, version: sel.version }),
+      names[sel.strategy] ? t("verdict.chat.aboutNamed", { name: shown(sel), strategy: sel.strategy, version: sel.version }) : t("verdict.chat.about", { strategy: sel.strategy, version: sel.version }),
       shownRun === null ? null : t("verdict.chat.run", { run: shownRun }),
       tab === "optimization" && optId !== null ? t("verdict.chat.opt", { opt: optId }) : null,
       onTrial ? t("verdict.chat.row", { params: describeParams(pick.params, "en") }) : null,
     ]
       .filter(Boolean)
       .join("") + ":";
-  }, [sel, tab, pick, runId, optId, t]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sel, tab, pick, runId, optId, t, embed?.names]);
 
   const resize = (width: number, final: boolean) => {
     setChatWidth(width);
@@ -288,6 +304,7 @@ export function BacktestScreen({ params }: ScreenProps) {
         <ConfigPanel
           form={form}
           choices={choices}
+          names={names}
           selected={sel}
           onSelect={(value) => setSel(parseKey(value))}
           noAxes={axes !== null && axes.length === 0}
@@ -302,7 +319,7 @@ export function BacktestScreen({ params }: ScreenProps) {
         />
 
         <div className="bt-center">
-          <h1 className="h2 bt-title">{t("verdict.screen.title")}</h1>
+          <h1 className="h2 bt-title">{embed ? t("strategies.tab.optimizer") : t("verdict.screen.title")}</h1>
 
           {ownerBlocked ? (
             <p className="bt-owner-warning" role="status">
@@ -347,7 +364,7 @@ export function BacktestScreen({ params }: ScreenProps) {
 
           {!sel && strategies.loading && !strategies.data ? <Loading /> : null}
           {!sel && strategies.error ? <ErrorState message={strategies.error.message} onRetry={strategies.reload} /> : null}
-          {!sel && strategies.data ? <EmptyState icon="backtest" title={choices.length === 0 ? t("verdict.screen.noStrategies") : t("verdict.screen.pick")} /> : null}
+          {!sel && strategies.data ? <EmptyState icon="backtest" title={choices.length === 0 ? t("verdict.screen.noStrategies") : (embed?.pickText ?? t("verdict.screen.pick"))} /> : null}
 
           {sel ? (
             <>
@@ -411,7 +428,7 @@ export function BacktestScreen({ params }: ScreenProps) {
           <>
             <ChatSplitter width={chatWidth} onChange={resize} />
             {sel ? (
-              <DeskChat key={keyOf(sel)} open={openChat} label={t("verdict.chat.label", { strategy: sel.strategy, version: sel.version })} about={about} onHide={() => showChat(false)} />
+              <DeskChat key={keyOf(sel)} open={openChat} label={t("verdict.chat.label", { name: shown(sel) })} about={about} onHide={() => showChat(false)} />
             ) : (
               <Pane className="dterm-chat" aria-label={t("desks.terminal.chat")}>
                 <EmptyState icon="chat" title={t("verdict.chat.pick")} />
