@@ -63,10 +63,31 @@ describe("left menu by height (task 3137)", () => {
     }
   }
 
-  it("1366x768 laptop with the Terminal open folds Recents away instead of cutting the bottom", () => {
+  it("1366x768 laptop with the Terminal open stays tight and keeps the conversation search in the menu (task 3571)", () => {
     height = menuHeight(650, true); // 768 px screen minus the browser bars
     renderShell();
     expect(menu()).toHaveAttribute("data-density", "tight");
+    expect(within(menu()).getByRole("searchbox", { name: t("sidebar.search") })).toBeInTheDocument();
+  });
+
+  it("narrow window: the Search button opens the full menu over the screen, Escape closes it (task 3571)", async () => {
+    const original = window.matchMedia;
+    window.matchMedia = ((query: string) => ({ matches: true, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, onchange: null, dispatchEvent: () => false })) as unknown as typeof window.matchMedia;
+    try {
+      height = menuHeight(600, true);
+      renderShell();
+      expect(menu()).not.toHaveClass("peek");
+      await act(async () => {
+        within(menu()).getByRole("button", { name: t("sidebar.search") }).click();
+      });
+      expect(menu()).toHaveClass("peek");
+      await act(async () => {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      });
+      expect(menu()).not.toHaveClass("peek");
+    } finally {
+      window.matchMedia = original;
+    }
   });
 
   // 830 px: the Backtest entry (SPEC-032) and the Strategies entry (1.2.1) each added a row, so the roomy design needs a taller window than 768 px.

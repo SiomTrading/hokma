@@ -1,4 +1,4 @@
-import { Fragment, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { isFirefox, useSessionInfo } from "@/api";
 import { IconButton, Input, Isotype, NavItem, NavLink } from "@/design";
 import { useI18n } from "@/i18n";
@@ -21,9 +21,37 @@ export function Sidebar() {
   const sideRef = useRef<HTMLElement>(null);
   const density = useSidebarDensity(sideRef);
   const compact = shell.layout.sidebar === 1;
+  // Narrow window: the menu is a column of icons, so Search opens the full menu on top of the screen (Esc or a pick closes it).
+  const [peek, setPeek] = useState(false);
+  useEffect(() => {
+    if (!peek) return;
+    const close = (event: Event) => {
+      if (event instanceof KeyboardEvent ? event.key === "Escape" : !sideRef.current?.contains(event.target as Node)) setPeek(false);
+    };
+    document.addEventListener("keydown", close);
+    document.addEventListener("pointerdown", close);
+    return () => {
+      document.removeEventListener("keydown", close);
+      document.removeEventListener("pointerdown", close);
+    };
+  }, [peek]);
+  const openSearch = () => {
+    if (window.matchMedia("(max-width: 899px)").matches) {
+      setPeek(true);
+      requestAnimationFrame(() => document.getElementById("sidebar-search")?.focus());
+    } else shell.focusSearch();
+  };
 
   return (
-    <aside ref={sideRef} className="side" data-density={density} aria-label={t("nav.menu")}>
+    <aside
+      ref={sideRef}
+      className={peek ? "side peek" : "side"}
+      data-density={density}
+      aria-label={t("nav.menu")}
+      onClick={(event) => {
+        if (peek && (event.target as Element).closest(".nav:not(.side-search-btn), .conv, .chat-conv a")) setPeek(false);
+      }}
+    >
       <div className="brand">
         <Isotype size={30} className="brand-mark" />
         <div className="hide-c" style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
@@ -53,6 +81,7 @@ export function Sidebar() {
           shell.newConversation();
         }}
       />
+      <NavItem icon="search" className="side-search-btn" label={t("sidebar.search")} title={t("sidebar.search")} onClick={openSearch} />
       <div className="sep" />
       {SIDEBAR_SCREENS.map((id) => {
         const meta = BUILTIN_SCREENS[id]!;
@@ -77,12 +106,15 @@ export function Sidebar() {
         <Input
           id="sidebar-search"
           type="search"
-          style={{ minHeight: 34, marginBottom: 4, fontSize: 12 }}
+          className="side-search"
+          style={{ minHeight: 34, fontSize: 12 }}
           placeholder={t("sidebar.search")}
           value={shell.sidebarQuery}
           onChange={(event) => shell.setSidebarQuery(event.target.value)}
         />
-        <Slot name="sidebar.conversations" query={shell.sidebarQuery} />
+        <div className="side-list">
+          <Slot name="sidebar.conversations" query={shell.sidebarQuery} />
+        </div>
       </div>
       <div className="sep" />
       <NavItem icon="learn" iconSize={16} label={t("nav.learn")} title={t("nav.learn")} active={activeScreen === "learn"} onClick={() => shell.openScreen("learn")} />

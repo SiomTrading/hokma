@@ -8,7 +8,8 @@
 .side > :not(.side-scroll) { flex-shrink: 0; }
 .center { grid-column: 2; grid-row: 2; display: flex; flex-direction: column; gap: 8px; padding: 8px; min-width: 0; min-height: 0; }
 .right { grid-column: 3; grid-row: 2; display: flex; flex-direction: column; border-left: 1px solid var(--border); min-width: 0; overflow: hidden; }
-.term { grid-column: 1 / -1; grid-row: 3; border-top: 1px solid var(--border); background: var(--term); display: flex; flex-direction: column; height: 170px; }
+/* Never taller than a quarter of the window, so a small screen keeps room for the screen above it. */
+.term { grid-column: 1 / -1; grid-row: 3; border-top: 1px solid var(--border); background: var(--term); display: flex; flex-direction: column; height: clamp(88px, 26dvh, 170px); min-height: 0; }
 .status { grid-column: 1 / -1; grid-row: 4; display: flex; align-items: center; gap: 16px; padding: 0 12px; border-top: 1px solid var(--border); font: 400 11px "JetBrains Mono", monospace; color: var(--t3); white-space: nowrap; overflow: hidden; }
 .status b { font-weight: 500; color: var(--t2); }
 .status .end { margin-left: auto; display: flex; align-items: center; gap: 16px; }
@@ -26,14 +27,20 @@
 .side[data-density="tight"] { padding-top: 6px; padding-bottom: 6px; }
 .side[data-density="tight"] .nav { min-height: 24px; }
 .side[data-density="tight"] .brand { padding-bottom: 4px; }
-.side[data-density="tight"] .side-scroll, .side[data-density="tight"] .side-recents-sep { display: none; }
+/* Tight keeps Recents and its search: the block gets a short fixed height and the menu scrolls as a whole around it. */
+.side[data-density="tight"] .side-scroll { flex: 1 0 132px; }
 /* Icons-only menu stacks the brand: when it is also tight, the logo gives its row to the buttons. */
 .hk.sbc .side[data-density="tight"] .brand-mark { display: none; }
 .hk.sbc .side[data-density="tight"] .brand { gap: 0; }
 
 .top-tabs { display: flex; gap: 4px; align-items: center; min-width: 0; overflow-x: auto; flex: 1; scrollbar-width: none; }
 .top-tabs::-webkit-scrollbar { display: none; }
-.side-scroll { display: flex; flex-direction: column; gap: 2px; min-height: 0; overflow: auto; flex: 1; }
+.side-scroll { display: flex; flex-direction: column; gap: 4px; min-height: 0; overflow: hidden; flex: 1 1 auto; }
+/* The search box stays put; only the list under it scrolls. */
+.side-search { flex: none; }
+.side-list { display: flex; flex-direction: column; gap: 2px; min-height: 0; overflow-y: auto; overflow-x: hidden; flex: 1; scrollbar-width: thin; }
+.side-search-btn { display: none; }
+.hk.sbc .side-search-btn { display: flex; }
 .sr-only { position: absolute; left: -9999px; }
 
 .brand { display: flex; align-items: center; gap: 10px; padding: 2px 6px 8px; }
@@ -63,4 +70,14 @@
   .hk .brand-toggle { margin-left: 0; }
   .hk .side[data-density="tight"] .brand-mark { display: none; }
   .hk .side[data-density="tight"] .brand { gap: 0; }
+  .hk .side-search-btn { display: flex; }
+  /* Search (or Esc / a pick) opens the full menu over the screen: the 60px column keeps its place in the grid. */
+  .hk .side.peek { width: min(300px, 88vw); position: relative; z-index: 8; background: var(--pop); backdrop-filter: blur(24px); box-shadow: var(--shadow-menu); padding-left: 8px; padding-right: 8px; }
+  .hk .side.peek .side-scroll { display: flex; }
+  .hk .side.peek .nav > .hide-c, .hk .side.peek .nav .kbd { display: inline; }
+  .hk .side.peek .nav { justify-content: flex-start; padding: 0 10px; }
+  .hk .side.peek .brand { flex-direction: row; gap: 10px; padding: 2px 6px 8px; }
+  .hk .side.peek .brand .hide-c { display: flex; }
+  .hk .side.peek .brand-toggle { margin-left: auto; }
+  .hk .side.peek .side-search-btn { display: none; }
 }

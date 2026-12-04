@@ -7,12 +7,12 @@ import { SIDEBAR_SCREENS } from "./screens";
  * the status bar and the Terminal when it is open). The CSS in shell.css draws each level:
  * - normal: the approved design.
  * - compact: shorter rows, smaller gaps and separators.
- * - tight: compact and the Recents block folded away, so Learn, Settings and Shut down always fit.
+ * - tight: smaller rows and a short Recents block (search always visible); the menu scrolls as a whole around it.
  * Below the tight height the menu scrolls by itself (overflow-y: auto) instead of cutting the bottom.
  */
 export type SidebarDensity = "normal" | "compact" | "tight";
 
-/** Pixel sizes of each level, mirrored from shell.css. */
+/** Pixel sizes of each level, mirrored from shell.css. Tight counts no Recents height: that block is optional space (CSS gives it 132px and the menu scrolls). */
 export const DENSITY_METRICS: Record<SidebarDensity, { row: number; gap: number; sep: number; brand: number; padding: number; recents: number }> = {
   normal: { row: 36, gap: 4, sep: 13, brand: 40, padding: 20, recents: 120 },
   compact: { row: 29, gap: 2, sep: 7, brand: 36, padding: 16, recents: 96 },

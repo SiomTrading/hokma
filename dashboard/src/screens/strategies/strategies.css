@@ -1,10 +1,10 @@
 /* Module Estrategias (SPEC-033). Glass tokens only. */
-.strm { flex: 1; display: flex; flex-direction: column; gap: 10px; min-height: 0; padding: 10px; overflow: hidden; }
+.strm { flex: 1; display: flex; flex-direction: column; gap: 10px; min-height: 0; padding: 10px; overflow: auto; }
 .strm-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
 .strm-tab { background: transparent; border: 0; border-bottom: 2px solid transparent; padding: 8px 12px; cursor: pointer; font: 600 13px Montserrat, sans-serif; color: var(--t3); }
 .strm-tab.on { color: var(--t1); border-bottom-color: var(--acc); }
 .strm-tab:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
-.strm-layout { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(200px, 1fr) auto minmax(0, var(--chat-w, 380px)); gap: 10px; }
+.strm-layout { flex: 1; min-height: 280px; display: grid; grid-template-columns: minmax(200px, 1fr) auto minmax(0, var(--chat-w, 380px)); gap: 10px; }
 .strm-layout.nochat { grid-template-columns: minmax(0, 1fr) auto; }
 .strm-layout .dterm-chat, .strm-layout .dterm-split { grid-row: 1; }
 .strm-layout .dterm-chat { min-height: 0; }
