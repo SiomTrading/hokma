@@ -192,13 +192,17 @@ describe("Claude is always listed in Settings > Engines (bug 1123)", () => {
   });
 
   /** A server that keeps the Disconnect the way the real one does: the flag is on while there is only a removed Claude row. */
-  function serverWithFlag(initial: { rows: unknown[]; disabled: boolean }, calls: string[]) {
+  function serverWithFlag(initial: { rows: unknown[]; disabled: boolean }, calls: string[], claudeState = { value: "connected" }) {
     const state = { ...initial };
     vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const method = init?.method ?? "GET";
       if (method !== "GET") calls.push(`${method} ${url.replace(/^.*\/api/, "/api")}`);
-      if (url.endsWith("/api/claude")) return reply({ state: "connected", installed: true, plan: null, login: { url: null, error: null } });
+      if (url.endsWith("/api/claude")) return reply({ state: claudeState.value, installed: true, plan: null, login: { url: null, error: null } });
+      if (url.endsWith("/api/claude/relogin")) {
+        claudeState.value = "no_session";            // the server closed Hokma's own session and started a new sign-in
+        return reply({ running: true, url: "https://claude.com/oauth", closed: true });
+      }
       if (url.endsWith("/api/engines/1") && method === "DELETE") {
         state.rows = [];
         state.disabled = true;
@@ -227,8 +231,12 @@ describe("Claude is always listed in Settings > Engines (bug 1123)", () => {
     expect(calls).toEqual(["DELETE /api/engines/1"]);            // no restoration POST although the CLI session still works
     await userEvent.click(screen.getByRole("button", { name: t("eng.claude.connect") }));
     await waitFor(() => expect(calls).toContain("POST /api/engines/claude"));
-    expect(await screen.findByText(t("eng.claude.state.connected"))).toBeInTheDocument();
+    // 1.5.1: Connect does not say Connected; it opens the sign-in in the same click (bug 1281)
+    await waitFor(() => expect(calls).toContain("POST /api/claude/relogin"));
+    expect(calls.indexOf("POST /api/engines/claude")).toBeLessThan(calls.indexOf("POST /api/claude/relogin") + 1);
+    expect(await screen.findByText(t("eng.claude.state.expired"))).toBeInTheDocument();
     expect(screen.queryByText(t("eng.claude.state.disconnected"))).not.toBeInTheDocument();
+    expect(screen.queryByText(t("eng.claude.state.connected"))).not.toBeInTheDocument();
   });
 
   it("the Disconnect survives leaving Settings and coming back, and nothing is restored by itself", async () => {
@@ -272,7 +280,7 @@ describe("Claude is always listed in Settings > Engines (bug 1123)", () => {
     let state = "unknown";
     vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
-      if (url.endsWith("/api/claude")) return reply({ state, installed: true, plan: null, login: { url: null, error: null } });
+      if (/\/api\/claude(\?verify=1)?$/.test(url)) return reply({ state, installed: true, plan: null, login: { url: null, error: null } });
       if (url.endsWith("/api/engines") && (init?.method ?? "GET") === "GET") return reply({ ...LISTING, connections: [] });
       return reply({}, 404);
     }));
@@ -326,7 +334,7 @@ describe("Claude is always listed in Settings > Engines (bug 1123)", () => {
       const url = String(input);
       const method = init?.method ?? "GET";
       if (method !== "GET") calls.push(`${method} ${url.replace(/^.*\/api/, "/api")}`);
-      if (url.endsWith("/api/claude")) return reply({ state: signedIn ? "connected" : "no_session", installed: true, plan: null, login: { url: null, error: null } });
+      if (/\/api\/claude(\?verify=1)?$/.test(url)) return reply({ state: signedIn ? "connected" : "no_session", installed: true, plan: null, login: { url: null, error: null } });
       if (url.endsWith("/api/engines") && method === "GET") return reply({ ...LISTING, connections: [] });
       if (url.endsWith("/api/engines/claude")) return reply({ id: 5, engine: "claude_code", label: "Claude", status: "connected", is_default: false });
       return reply({}, 404);
@@ -434,4 +442,75 @@ describe("Claude is always listed in Settings > Engines (bug 1123)", () => {
       expect(t("eng.claude.disconnectedBody")).not.toMatch(/\u2014/);
     }
   });
+});
+
+describe("Claude session real and Sign in again (bug 1281, 1.5.1)", () => {
+  const ROW = { id: 1, engine: "claude_code", label: "Claude", auth_kind: "subscription", status: "connected", status_detail: null, is_default: true };
+
+  function server(claude: { state: string }, calls: string[], opts: { afterRelogin?: string; verified?: string } = {}) {
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      calls.push(`${method} ${url.replace(/^.*\/api/, "/api")}`);
+      if (url.endsWith("/api/claude/relogin")) {
+        if (opts.afterRelogin) claude.state = opts.afterRelogin;
+        return reply({ running: true, url: "https://claude.com/oauth", closed: true });
+      }
+      if (url.endsWith("/api/claude?verify=1")) {
+        if (opts.verified) claude.state = opts.verified;
+        return reply({ state: claude.state, installed: true, plan: null, login: { url: null, error: null } });
+      }
+      if (url.endsWith("/api/claude")) return reply({ state: claude.state, installed: true, plan: null, login: { url: "https://claude.com/oauth", error: null, running: true } });
+      if (url.endsWith("/api/engines") && method === "GET") return reply({ ...LISTING, connections: [ROW] });
+      if (url.includes("/api/engines/1/test")) return reply({ ok: true, status: "connected", code: "" });
+      return reply({}, 404);
+    }));
+  }
+
+  it("opening the card never spends a verification turn; Sign in again and Check again are there when connected", async () => {
+    const calls: string[] = [];
+    server({ state: "connected" }, calls);
+    renderWithApp(<EnginesSettings />);
+    expect(await screen.findByText(t("eng.claude.state.connected"))).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: t("eng.claude.relogin") })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: t("eng.claude.recheck") })).toBeInTheDocument();
+    expect(calls.some((c) => c.includes("verify=1"))).toBe(false);
+  });
+
+  it("Check again proves the session against the service and a refused one reads Session expired", async () => {
+    const calls: string[] = [];
+    server({ state: "connected" }, calls, { verified: "no_session" });
+    renderWithApp(<EnginesSettings />);
+    await userEvent.click(await screen.findByRole("button", { name: t("eng.claude.recheck") }));
+    expect(await screen.findByText(t("eng.claude.state.expired"))).toBeInTheDocument();
+    expect(calls).toContain("GET /api/claude?verify=1");
+  });
+
+  it("the sign-in button is there when expired and when it could not be checked, and not when Claude is not installed", async () => {
+    for (const [state, shown] of [["no_session", true], ["unknown", true], ["no_cli", false]] as const) {
+      const calls: string[] = [];
+      server({ state }, calls);
+      const view = renderWithApp(<EnginesSettings />);
+      await screen.findByTestId("claude-card");
+      await waitFor(() => expect(screen.queryByText(t("firstrun.claude.checking"))).not.toBeInTheDocument());
+      const card = within(screen.getByTestId("claude-card"));
+      if (shown) expect(card.getByRole("button", { name: t("eng.claude.relogin") })).toBeInTheDocument();
+      else expect(card.queryByRole("button", { name: t("eng.claude.relogin") })).not.toBeInTheDocument();
+      view.unmount();
+    }
+  });
+
+  it("Sign in again from Connected closes the old session, shows the link and the code field, and ends in Connected", async () => {
+    const calls: string[] = [];
+    const claude = { state: "connected" };
+    server(claude, calls, { afterRelogin: "no_session" });
+    renderWithApp(<EnginesSettings />);
+    await userEvent.click(await screen.findByRole("button", { name: t("eng.claude.relogin") }));
+    await waitFor(() => expect(calls).toContain("POST /api/claude/relogin"));
+    expect(await screen.findByText(t("eng.claude.state.expired"))).toBeInTheDocument();
+    expect(await screen.findByLabelText(t("firstrun.claude.codeLabel"))).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: t("firstrun.claude.loginLink") })).toBeInTheDocument();
+    claude.state = "connected";                                   // the student finished the sign-in; the next check says so
+    expect(await screen.findByText(t("eng.claude.state.connected"), {}, { timeout: 6000 })).toBeInTheDocument();
+  }, 15000);
 });

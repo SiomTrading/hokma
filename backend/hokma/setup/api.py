@@ -132,8 +132,9 @@ def complete_setup(request: Request) -> dict:
 # ---------------------------------------------------------------- Claude
 
 @router.get("/api/claude")
-def get_claude(request: Request) -> dict:
-    state = claude.detect()
+def get_claude(request: Request, verify: int = Query(default=0)) -> dict:
+    """`?verify=1` proves the session against the service (one minimal turn); the panel asks for it only on "Check again"."""
+    state = claude.detect(verify=bool(verify))
     _remember_claude(state)
     return state.to_dict(lang_of(request))
 
@@ -141,6 +142,20 @@ def get_claude(request: Request) -> dict:
 @router.post("/api/claude/login")
 def claude_login(request: Request) -> dict:
     return _run(request, lambda lang: claude.start_login())
+
+
+@router.post("/api/claude/relogin")
+def claude_relogin(request: Request) -> dict:
+    """Sign in again from any state: stop a login in progress, close Hokma's own Claude session, start a new login."""
+    def go(lang: str) -> dict:
+        claude.stop_login()
+        result = claude.logout()                   # a failed logout is already in engine.log and does not stop the sign-in
+        claude.invalidate_verification()
+        _remember_claude(claude.ClaudeState("no_session", True))
+        info = claude.start_login()
+        return {**info, "closed": bool(result.get("ok"))}
+
+    return _run(request, go)
 
 
 @router.post("/api/claude/login/code")

@@ -225,6 +225,7 @@ def test_a_signed_out_claude_is_an_auth_error_not_a_generic_one(env):
         failed = turn(ws, "[notlogged] hi")
         assert failed[-1]["type"] == "error" and failed[-1]["code"] == "auth"
         assert "Not logged in" in failed[-1]["message"]
+        assert failed[-1]["engine"] == "claude_code"           # 1.5.1: the chat offers Sign in again for the Claude subscription
 
 
 def test_bad_messages_do_not_close_the_socket(env):

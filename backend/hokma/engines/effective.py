@@ -33,8 +33,9 @@ def installed(kind: str) -> bool:
 
 def claude_disabled_by_user() -> bool:
     """The student pressed Disconnect on the Claude card: there is a Claude subscription row with status 'removed' and no
-    live one. The row is the durable record of that intent (no migration); `claude auth logout` is never run, so the
-    student's own Claude Code session outside Hokma stays open. Connect revives the row and the flag falls."""
+    live one. The row is the durable record of that intent (no migration). Disconnect also runs `claude auth logout` on
+    Hokma's own configuration folder (setup/claude.logout, which refuses any other folder), so the student's own Claude Code
+    session outside Hokma stays open. Connect revives the row (waiting for a sign-in) and the flag falls."""
     try:
         from hokma.db import get_database
 

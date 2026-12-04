@@ -460,6 +460,24 @@ describe("Order of use", () => {
   });
 });
 
+describe("an OAuth card with a live session", () => {
+  it("shows Connected when the session is signed in but the stream says not_connected", async () => {
+    connect("schwab", { auth: "oauth", state: "not_connected", session: { state: "signed_in", session_expires_at: Math.floor(Date.now() / 1000) + 5 * 86400, accounts: [] } });
+    await show();
+    const pill = within(rowOf("schwab")).getByTestId("conn-state");
+    expect(pill).toHaveAttribute("data-state", "connected");
+    expect(pill).toHaveTextContent(t("connections.state.connected"));
+  });
+
+  it("keeps showing error when the card is in error", async () => {
+    connect("schwab", { auth: "oauth", state: "error", error_code: "connections.auth_failed", session: { state: "signed_in", session_expires_at: Math.floor(Date.now() / 1000) + 5 * 86400, accounts: [] } });
+    await show();
+    const pill = within(rowOf("schwab")).getByTestId("conn-state");
+    expect(pill).toHaveAttribute("data-state", "error");
+    expect(pill).toHaveTextContent(t("connections.state.error"));
+  });
+});
+
 describe("the state follows the engine without a reload", () => {
   const status = (provider: string, state: string, extra: Record<string, unknown> = {}) => ({
     type: "connection_status", provider, source: provider, epoch: "e1", state, data_state: "live", error_code: null, enabled: true, key_state: "not_required", symbols_in_use: 0, ...extra,

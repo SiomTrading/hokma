@@ -187,7 +187,9 @@ def model_menu() -> list[dict[str, Any]]:
 def ensure_claude_connection() -> dict[str, Any]:
     """The connection row of Claude Code itself, made once when the student picks Claude in the model button, so that
     every engine the button lists is a saved connection (a conversation can be attached to it). This is also "Connect"
-    after a Disconnect: the removed row is revived (same id), which drops claude_disabled_by_user."""
+    after a Disconnect: the removed row is revived (same id), which drops claude_disabled_by_user. A revived row is NOT
+    "connected": Disconnect closed Hokma's own Claude session, so it waits in `no_session` until a sign-in ends and the
+    session is verified (the panel starts that sign-in in the same click)."""
     with get_database().write() as u:
         rows = [c for c in u.engine_connections.list(include_removed=True)
                 if c.engine == "claude_code" and c.auth_kind == "subscription"]
@@ -195,7 +197,7 @@ def ensure_claude_connection() -> dict[str, Any]:
             if c.status != "removed":
                 return public_view(c)
         if rows:
-            return public_view(u.engine_connections.set_status(rows[-1].id, "connected", None))
+            return public_view(u.engine_connections.set_status(rows[-1].id, "no_session", "auth"))
         conn = u.engine_connections.add("claude_code", "Claude", "subscription", auto_default=False)
         u.engine_connections.set_status(conn.id, "connected", None)
         return public_view(u.engine_connections.get(conn.id))
@@ -236,9 +238,17 @@ def refresh_all_tiers() -> None:
 def remove(connection_id: int) -> None:
     with get_database().write() as u:
         row = u.engine_connections.remove(connection_id)
-        if row.engine == "claude_code" and row.auth_kind == "subscription":
+        is_claude = row.engine == "claude_code" and row.auth_kind == "subscription"
+        if is_claude:
             u.engine_connections.detach_conversations(connection_id)     # Connect later: they answer with Claude again (bug 1159)
     secrets.delete(connection_id)
+    if is_claude:
+        # Disconnect closes Hokma's own Claude session (never the student's personal one: logout() refuses any other folder).
+        from hokma.setup import claude as claude_setup
+
+        claude_setup.stop_login()
+        claude_setup.logout()                                            # a failure is in engine.log and does not undo the Disconnect
+        claude_setup.mark_signed_out("disconnect")
 
 
 def set_default(connection_id: int) -> None:
@@ -322,7 +332,7 @@ async def ping(connection_id: int, owner: Any = None) -> dict[str, Any]:
         # Refresh the saved sign-in state (`claude auth status`): a signed-out Claude must not stay "connected" (bug 1112)
         from hokma.setup import claude as claude_setup
 
-        state = await asyncio.to_thread(claude_setup.detect)
+        state = await asyncio.to_thread(claude_setup.detect, True)      # Test proves the session against the service (bug 1281)
         with get_database().write() as u:
             if u.profile.get() is not None:
                 u.profile.set_claude_status(state.state, state.plan)

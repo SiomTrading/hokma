@@ -1,4 +1,4 @@
-import { useCallback, useRef } from "react";
+import { useCallback, useRef, useState } from "react";
 import { Button, Dot, Loading, Pill } from "@/design";
 import { useI18n } from "@/i18n";
 import { useShell } from "@/shell/useShell";
@@ -25,10 +25,12 @@ interface ClaudeCardProps {
 
 type View = "loading" | "connected" | "disconnected" | "expired" | "notInstalled" | "unknown";
 
-function viewOf(claude: ClaudeDto | null, disabled: boolean): View {
+function viewOf(claude: ClaudeDto | null, disabled: boolean, signingIn = false): View {
   // The student's Disconnect wins (the Claude session outside Hokma stays open, so the CLI still says connected).
   if (disabled) return "disconnected";
   if (claude === null) return "loading";
+  // While Sign in again runs the card shows the sign-in, whatever the last read said.
+  if (signingIn && claude.state !== "no_cli") return "expired";
   if (claude.state === "no_cli") return "notInstalled";
   if (claude.state === "no_session") return "expired";
   // Not being able to read the CLI is not a sign-out (bug 1128): say so, never show the sign-in.
@@ -44,10 +46,30 @@ function viewOf(claude: ClaudeDto | null, disabled: boolean): View {
 export function ClaudeCard({ row, claude, act, onState, disabled = false, activeId = null, onRecheck }: ClaudeCardProps) {
   const { t } = useI18n();
   const shell = useShell();
-  const view = viewOf(claude, disabled);
+  // Sign in again (bug 1281): a counter for ClaudeStep, and whether the card is waiting for that sign-in to end.
+  const [signIn, setSignIn] = useState(0);
+  const [signingIn, setSigningIn] = useState(false);
+  const armed = useRef(false);
+  const view = viewOf(claude, disabled, signingIn);
   const latest = useRef(onState);
   latest.current = onState;
-  const stateChanged = useCallback((state: ClaudeDto["state"]) => latest.current(state), []);
+  const signingRef = useRef(signingIn);
+  signingRef.current = signingIn;
+  const stateChanged = useCallback((state: ClaudeDto["state"]) => {
+    if (signingRef.current) {
+      if (state !== "connected") armed.current = true;
+      else if (armed.current) {
+        armed.current = false;
+        setSigningIn(false);
+      }
+    }
+    latest.current(state);
+  }, []);
+  const startSignIn = () => {
+    armed.current = view !== "connected";            // from "Connected" the first read still says connected: wait for the change
+    setSigningIn(true);
+    setSignIn((n) => n + 1);
+  };
   const tone = view === "connected" ? "ok" : "warn";
   const label = row?.label ?? "Claude";
 
@@ -87,15 +109,33 @@ export function ClaudeCard({ row, claude, act, onState, disabled = false, active
           {t(errorKey(row.status_detail), { provider: label, cli: label })}
         </p>
       ) : null}
-      {view === "expired" || view === "notInstalled" ? <ClaudeStep compact known={claude?.state} onState={stateChanged} /> : null}
+      {view === "expired" || view === "notInstalled" ? <ClaudeStep compact known={claude?.state} onState={stateChanged} relogin={signIn} /> : null}
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
         {view === "disconnected" ? (
-          <Button size="sm" variant="primary" onClick={() => void act(() => enginesApi.claudeConnection())}>
+          <Button
+            size="sm"
+            variant="primary"
+            onClick={() => {
+              // Connect opens the sign-in in the same click: the old session was closed by Disconnect (bug 1281).
+              startSignIn();
+              void act(() => enginesApi.claudeConnection());
+            }}
+          >
             {t("eng.claude.connect")}
           </Button>
         ) : null}
         {view === "unknown" ? (
           <Button size="sm" onClick={() => onRecheck?.()}>
+            {t("eng.claude.recheck")}
+          </Button>
+        ) : null}
+        {view === "connected" || view === "expired" || view === "unknown" ? (
+          <Button size="sm" onClick={startSignIn}>
+            {t("eng.claude.relogin")}
+          </Button>
+        ) : null}
+        {view === "connected" && !signingIn ? (
+          <Button size="sm" variant="ghost" onClick={() => onRecheck?.()}>
             {t("eng.claude.recheck")}
           </Button>
         ) : null}

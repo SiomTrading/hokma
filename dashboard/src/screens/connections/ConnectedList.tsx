@@ -122,6 +122,7 @@ function ProviderRow({ card, focused, onCard, onStoreMissing, onOpen, onViewAcco
   const oauth = card.auth === "oauth";
   const session = card.session ?? null;
   const expired = oauth && session?.state === "expired";
+  const shown = oauth && (session?.state === "signed_in" || session?.state === "expiring") && card.state === "not_connected" ? "connected" : card.state;
   const errorText = expired ? t("connections.err.schwab_expired") : card.state === "error" ? codeText(card.error_code, card.error_message) : "";
   const mask = session?.accounts?.[0]?.mask;
   const days = oauth && (session?.state === "signed_in" || session?.state === "expiring") ? daysLeft(session) : 0;
@@ -159,7 +160,7 @@ function ProviderRow({ card, focused, onCard, onStoreMissing, onOpen, onViewAcco
 
   return (
     <li className={"conn-row" + (focused ? " focus" : "")} data-testid={"connection-" + card.id} data-provider={card.id} data-focus={focused ? "true" : undefined}>
-      <Dot live={card.enabled && card.state === "connected"} />
+      <Dot live={card.enabled && shown === "connected"} />
       <div className="conn-row-main">
         <span className="h2">{card.name}</span>
         {detail ? (
@@ -180,8 +181,8 @@ function ProviderRow({ card, focused, onCard, onStoreMissing, onOpen, onViewAcco
           </Pill>
         ) : (
           <>
-            <Pill tone={STATE_TONE[card.state]} data-testid="conn-state" data-state={card.state}>
-              {card.state === "connected"
+            <Pill tone={STATE_TONE[shown]} data-testid="conn-state" data-state={shown}>
+              {shown === "connected"
                 ? t("connections.state.connected")
                 : card.state === "reconnecting"
                   ? t("connections.state.reconnecting")

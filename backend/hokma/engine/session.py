@@ -27,9 +27,10 @@ GROUP_WINDOW = 4.0                 # seconds after an ending or an automatic tur
 
 
 class TurnError(Exception):
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, engine: str = "") -> None:
         super().__init__(message)
         self.code, self.message = code, message
+        self.engine = engine            # set for a sign-out of the Claude subscription: the chat then offers Sign in again (bug 1281)
 
 
 class Pending:
@@ -473,7 +474,8 @@ class ChatSession:
             if self._stop_requested:
                 ctx.status = "stopped"
             else:
-                ctx.status, ctx.error = "error", TurnError(ev.get("code", "engine_error"), self._error_text(ev))
+                ctx.status, ctx.error = "error", TurnError(ev.get("code", "engine_error"), self._error_text(ev),
+                                                             "claude_code" if ev.get("claude_session") else "")
             return not background
         if self._bg:
             self._bg = [t for t in self._bg if t.working()]
@@ -701,7 +703,8 @@ class ChatSession:
                 pass                              # an automatic turn with nothing to show: the panel never saw it
             elif error is not None:
                 errlog.log(f"conversation {self.conversation_id}: {error.code}: {error.message}"[:4000])
-                await self.emit({"type": "error", "turn_id": turn_id, "code": error.code, "message": error.message})
+                await self.emit({"type": "error", "turn_id": turn_id, "code": error.code, "message": error.message,
+                                 **({"engine": error.engine} if error.engine else {})})
             else:
                 zero = {"tokens_in": 0, "tokens_out": 0, "cache_read": 0, "cost_usd": 0.0}
                 await self.emit({"type": "done", "turn_id": turn_id, "message_id": message_id,

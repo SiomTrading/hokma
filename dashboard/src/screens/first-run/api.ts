@@ -4,7 +4,10 @@ import type { ClaudeDto, DbChoice, DirListing, LoginInfo, MigrationDto, SetupSta
 export const setupApi = {
   state: () => api.get<SetupState>("/api/setup"),
   complete: () => api.post<SetupState>("/api/setup"),
-  claude: () => api.get<ClaudeDto>("/api/claude"),
+  /** `verify` proves the session against the service with one minimal turn: only for "Check again" (bug 1281). */
+  claude: (verify = false) => (verify ? api.get<ClaudeDto>("/api/claude?verify=1", { timeoutMs: 60000 }) : api.get<ClaudeDto>("/api/claude")),
+  /** Closes Hokma's own Claude session and starts a new sign-in, from any state. */
+  relogin: () => api.post<LoginInfo>("/api/claude/relogin", undefined, { timeoutMs: 60000 }),
   login: () => api.post<LoginInfo>("/api/claude/login"),
   sendCode: (code: string) => api.post<{ sent: boolean }>("/api/claude/login/code", { code }),
   dirs: (path: string | null) => api.get<DirListing>(path ? "/api/fs/dirs?path=" + encodeURIComponent(path) : "/api/fs/dirs"),

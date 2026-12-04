@@ -16,7 +16,8 @@ from hokma.setup import claude as claude_setup
 
 
 @pytest.fixture
-def ready(env):
+def ready(env, monkeypatch):
+    monkeypatch.setattr(claude_setup, "logout", lambda: {"ok": True})     # 1.5.1: Disconnect closes Hokma's own session; never the machine's real CLI in a test
     previous = keyring.get_keyring()
     migrate()
     with get_database().write() as u:
@@ -98,10 +99,13 @@ def test_connect_revives_the_same_row_and_the_flag_falls(ready, monkeypatch):
     service.remove(first["id"])
     assert effective.claude_disabled_by_user() is True
     again = service.ensure_claude_connection()
-    assert again["id"] == first["id"] and again["status"] == "connected"
+    assert again["id"] == first["id"] and again["status"] == "no_session"    # 1.5.1: it waits for a sign-in (SPEC-034 R18)
     with get_database().read() as u:
         assert len(u.engine_connections.list(include_removed=True)) == 1               # no second row
-    assert effective.claude_disabled_by_user() is False and effective.claude_connected() is True
+    assert effective.claude_disabled_by_user() is False and effective.claude_connected() is False   # waits for the sign-in
+    with get_database().write() as u:                                     # the sign-in ended and the session was verified
+        u.profile.set_claude_status("connected", None)
+    assert effective.claude_connected() is True
     assert service.active_engine()["engine"] == "claude_code"
     restart()
     assert effective.claude_disabled_by_user() is False

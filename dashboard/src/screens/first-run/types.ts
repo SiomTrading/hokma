@@ -35,6 +35,8 @@ export interface LoginInfo {
   running: boolean;
   url: string | null;
   error?: string;
+  /** Only from "Sign in again": false when the old session could not be closed (the sign-in went on anyway). */
+  closed?: boolean;
 }
 
 export interface ClaudeDto {

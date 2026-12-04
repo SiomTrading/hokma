@@ -24,7 +24,7 @@ export type Item =
   | { kind: "assistant"; key: string; text: string; streaming: boolean; status: "complete" | "stopped" | "error"; messageId?: string; afterTool?: boolean; origin?: TurnOrigin }
   | { kind: "permission"; key: string; body: PermissionBody; sending?: boolean; resolution?: { decision: "allow" | "deny"; by: string } }
   | { kind: "block"; key: string; block: GuardBlock }
-  | { kind: "notice"; key: string; tone: "info" | "warn" | "bad"; text: string; action?: "open_engines" };
+  | { kind: "notice"; key: string; tone: "info" | "warn" | "bad"; text: string; action?: "open_engines" | "sign_in_again" };
 
 export interface ChatState {
   id: string | null;
@@ -238,6 +238,11 @@ function applyEvent(state: ChatState, event: ServerEvent, errorText?: (code: str
     case "error": {
       if (event.code === "unknown_conversation" && state.loading) {
         return { ...state, loading: false, loadError: errorText ? errorText(event.code) : event.code };
+      }
+      // Bug 1281: the Claude session is gone. Say which button to tap; the card in Settings > Engines has it.
+      if (event.code === "auth" && event.engine === "claude_code") {
+        const notice: Item = { kind: "notice", key: nextKey("n"), tone: "bad", text: errorText ? errorText("claudeSignedOut") : event.code, action: "sign_in_again" };
+        return { ...state, items: [...closeStreaming(state.items, "error"), notice], running: false, stopping: false, origin: undefined };
       }
       const base = errorText ? errorText(event.code) : event.code;
       // The engine's own words after the short text (task 3171): "something failed" alone told nobody what to fix.

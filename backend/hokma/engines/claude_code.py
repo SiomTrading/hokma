@@ -42,8 +42,11 @@ def _with_key_helper(args: list[str], helper: str) -> list[str]:
 
 
 class ClaudeCodeSession:
-    def __init__(self, proc: ClaudeProcess, ref: str, partial: bool = True) -> None:
+    def __init__(self, proc: ClaudeProcess, ref: str, partial: bool = True, *, subscription: bool = True,
+                 source: str = "chat") -> None:
         self._proc = proc
+        self._subscription = subscription    # signed in with the Claude subscription (not a key or variables of its own)
+        self._source = source                # where a sign-out is seen, for engine.log: chat | scheduler | test
         self._partial = partial          # false for scheduled runs: whole assistant messages, no deltas
         self.session_ref: str | None = ref
         self._interrupted = False
@@ -137,7 +140,14 @@ class ClaudeCodeSession:
                 detail = str(msg.get("result") or msg.get("subtype") or "")
                 tail = proc.stderr_tail()
                 text = (detail + ("\n" + tail if tail else "")).strip()[:2000]
-                out.append({"type": "error", "code": diagnose.classify_text(None, text), "message": text})
+                code = diagnose.classify_text(None, text)
+                signed_out = code == "auth" and self._subscription
+                if signed_out:
+                    # The session is gone: say it now, so the card and the next turn know (bug 1281, not only the Test button).
+                    from hokma.setup import claude as claude_setup
+
+                    await asyncio.to_thread(claude_setup.mark_signed_out, self._source)
+                out.append({"type": "error", "code": code, "message": text, **({"claude_session": True} if signed_out else {})})
             else:
                 out.append({"type": "done", "status": "complete", "usage": stream.usage_of(msg),
                             "result": "" if seen["text"] else str(msg.get("result") or "")})
@@ -333,4 +343,7 @@ class ClaudeCodeAdapter:
             proc = await ClaudeProcess.spawn(argv, env, ctx.cwd)
         except OSError as exc:
             raise EngineError("claude_not_found", str(exc)) from exc
-        return ClaudeCodeSession(proc, ref, partial="--include-partial-messages" in flags)
+        subscription = not conn or conn.get("auth_kind") in (None, "subscription")
+        source = str(ctx.extra.get("source") or ("test" if ctx.task_id == "ping" else "scheduler" if ctx.task_id else "chat"))
+        return ClaudeCodeSession(proc, ref, partial="--include-partial-messages" in flags, subscription=subscription,
+                                 source=source)

@@ -1,6 +1,8 @@
 """Claude Code detection and sign-in, always against Hokma's own config folder (never the owner's personal one).
 
-State comes from `claude auth status`. The plan is reported only when the CLI says it (`subscriptionType`).
+State comes from `claude auth status`, which reads the local credentials only: "connected" there does not prove the service
+accepts the session. `verify_session()` proves it with one minimal turn (bug 1281). The plan is reported only when the CLI says it
+(`subscriptionType`).
 Sign-in runs `claude auth login` as one managed child: the CLI opens the browser by itself; when it cannot, it
 prints a link and waits for a code, so the panel can show the link and pass the code to the child's input. The
 whole pasted text (`code#state`) goes to that same child: the code is bound to its PKCE verifier and state.
@@ -21,6 +23,7 @@ import subprocess
 import threading
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from hokma.core.proc import spawn_kwargs
 from hokma.core.config import claude_config_dir, hokma_data_dir
@@ -28,6 +31,9 @@ from hokma.i18n import language
 from hokma.setup.messages import Msg, SetupError, t
 
 STATUS_TIMEOUT = 15
+VERIFY_TIMEOUT = 30
+VERIFY_CACHE_SECONDS = 120
+LOGOUT_TIMEOUT = 15
 LOGIN_LIFETIME = 600
 OUTPUT_LIMIT = 8000
 _URL = re.compile(r"https://[^\s\"'<>]+")
@@ -130,7 +136,8 @@ def _version(path: str) -> str | None:
     return out.split()[0] if out else None
 
 
-def detect() -> ClaudeState:
+def _detect_local() -> ClaudeState:
+    """What `claude auth status` says: the local credentials, never the service."""
     path = claude_path()
     if path is None:
         return ClaudeState("no_cli", False)
@@ -145,6 +152,163 @@ def detect() -> ClaudeState:
     if not isinstance(data, dict) or data.get("loggedIn") is not True:
         return ClaudeState("no_session", True, version=_version(path))
     return ClaudeState("connected", True, plan=_plan_name(data.get("subscriptionType")), version=_version(path))
+
+
+def _stored_status() -> str | None:
+    """The state Hokma saved in the profile (what the last turn or check found), or None when it cannot be read."""
+    try:
+        from hokma.db import get_database
+
+        with get_database().read() as u:
+            profile = u.profile.get()
+            return profile.claude_status if profile is not None else None
+    except Exception:          # noqa: BLE001  (no database yet: nothing was saved)
+        return None
+
+
+def detect(verify: bool = False) -> ClaudeState:
+    """The Claude state. Without `verify` it is the local read, with two guards that keep a known sign-out from being erased
+    by it: a login that just ended well is verified once (R6), and a saved `no_session` stays `no_session` until a check that
+    reaches the service (Check again, Test, the end of a login) says otherwise (bug 1281). With `verify` a local
+    "connected" is proved with one minimal turn."""
+    local = _detect_local()
+    if local.state != "connected":
+        return local
+    if _take_login_done():
+        verify = True
+    if verify:
+        return verify_session(force=True, local=local)
+    if _stored_status() == "no_session":
+        return ClaudeState("no_session", True, version=local.version)
+    return local
+
+
+# ---------------------------------------------------------------- verification against the service (bug 1281)
+
+_verified: tuple[float, ClaudeState] | None = None
+_login_done = False                # a login child ended with code 0 and nobody verified the session yet
+
+
+def invalidate_verification() -> None:
+    global _verified
+    with _lock:
+        _verified = None
+
+
+def _take_login_done() -> bool:
+    global _login_done
+    with _lock:
+        done, _login_done = _login_done, False
+    return done
+
+
+def _query_failure_text(proc: subprocess.CompletedProcess) -> tuple[bool, str]:
+    """(answered_ok, text of the failure) from the one-turn query."""
+    out = (proc.stdout or "").strip()
+    try:
+        data = json.loads(out)
+    except ValueError:
+        data = None
+    if isinstance(data, dict) and data.get("type") == "result":
+        if data.get("is_error"):
+            return False, str(data.get("result") or data.get("subtype") or "")
+        return proc.returncode == 0, ""
+    return False, (out + "\n" + (proc.stderr or "")).strip()
+
+
+def verify_session(force: bool = False, local: ClaudeState | None = None) -> ClaudeState:
+    """Does Claude really answer with this session? `claude auth status` (the only auth command Claude Code has) reads the
+    local credentials and never calls the service, so a revoked or expired token still reads "loggedIn". One minimal turn
+    (the fast model, no tools, no MCP, no saved session) proves it: an answer is "connected", an authentication error is
+    "no_session"; any other failure (network, time, quota, region) is not a sign-out and returns the local state (bug 1128).
+    The result is kept for VERIFY_CACHE_SECONDS; only a conclusive result is kept."""
+    global _verified
+    with _lock:
+        cached = _verified
+    if not force and cached is not None and time.monotonic() - cached[0] < VERIFY_CACHE_SECONDS:
+        return cached[1]
+    local = local or _detect_local()
+    path = claude_path()
+    if path is None or local.state != "connected":
+        return local
+    from hokma.engines import diagnose
+
+    argv = [path, "-p", "reply OK", "--output-format", "json", "--model", "haiku", "--tools", "", "--strict-mcp-config",
+            "--disable-slash-commands", "--no-session-persistence"]
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=VERIFY_TIMEOUT, stdin=subprocess.DEVNULL,
+                              env=_env(), cwd=str(hokma_data_dir()), encoding="utf-8", errors="replace", **spawn_kwargs())
+    except (OSError, subprocess.SubprocessError) as exc:
+        _log(f"verify: the check turn did not run ({type(exc).__name__}); keeping the local state")
+        return local
+    ok, text = _query_failure_text(proc)
+    if ok:
+        state = local
+    elif diagnose.classify_text(None, text) == "auth":
+        _log("verify: the service refused the session: " + (_scrub(text)[:300] or "-"))
+        state = ClaudeState("no_session", True, version=local.version)
+    else:
+        _log("verify: the check turn failed for another reason, not a sign-out: " + (_scrub(text)[:300] or "-"))
+        return local
+    with _lock:
+        _verified = (time.monotonic(), state)
+    return state
+
+
+def mark_signed_out(source: str) -> None:
+    """A real turn failed because the session is gone: save it now (profile and the Claude connection row) so the chat, the
+    card and the next turns know, without waiting for a check. `source` says where it was seen (chat, scheduler, test, task).
+    Never raises."""
+    invalidate_verification()
+    try:
+        from hokma.db import get_database
+
+        with get_database().write() as u:
+            if u.profile.get() is not None:
+                u.profile.set_claude_status("no_session", None)
+            for conn in u.engine_connections.list():
+                if conn.engine == "claude_code" and conn.auth_kind == "subscription" and conn.status != "removed":
+                    u.engine_connections.set_status(conn.id, "no_session", "auth")
+    except Exception as exc:          # noqa: BLE001  (a database problem must not hide the real error from the student)
+        _log(f"could not save the signed-out state ({source}): {type(exc).__name__}")
+        return
+    _log(f"session marked as expired by a failed turn ({source})")
+
+
+def logout() -> dict:
+    """`claude auth logout` on Hokma's own configuration folder, never the student's personal one. Nothing runs unless the
+    folder in the environment is exactly `<data>/claude-config` and is not (nor inside) `~/.claude`."""
+    path = claude_path()
+    if path is None:
+        return {"ok": False, "error": "claude_missing"}
+    env = login_env()
+    target = claude_config_dir()
+    personal = (Path.home() / ".claude").resolve()
+    resolved = Path(target).resolve()
+    if env.get("CLAUDE_CONFIG_DIR") != str(target) or resolved == personal or personal in resolved.parents:
+        _log(f"logout refused: the configuration folder {target} is not Hokma's own")
+        return {"ok": False, "error": "unsafe_config_dir"}
+    invalidate_verification()
+    argv = [path, "auth", "logout"]
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=LOGOUT_TIMEOUT, stdin=subprocess.DEVNULL,
+                              env=env, cwd=str(hokma_data_dir()), encoding="utf-8", errors="replace", **spawn_kwargs())
+    except (OSError, subprocess.SubprocessError) as exc:
+        _log(f"logout: could not run ({type(exc).__name__})")
+        return {"ok": False, "error": "logout_failed"}
+    shown = _scrub((proc.stdout or "") + (proc.stderr or "")).strip() or "-"
+    _log(f"logout: {' '.join(argv)} in {target} ended with code {proc.returncode}\n{shown}")
+    if proc.returncode != 0 and "unknown command" in shown.lower():
+        # An older Claude Code without `auth logout`: remove only the credentials file of Hokma's own folder.
+        creds = resolved / ".credentials.json"
+        try:
+            creds.unlink(missing_ok=True)
+            _log("logout: this Claude Code has no logout command; its own credentials file was removed")
+            return {"ok": True}
+        except OSError as exc:
+            _log(f"logout: could not remove the credentials file ({type(exc).__name__})")
+            return {"ok": False, "error": "logout_failed"}
+    return {"ok": proc.returncode == 0}
 
 
 # ---------------------------------------------------------------- sign-in
@@ -212,6 +376,7 @@ def _debug_errors(path: str | None) -> str:
 
 
 def _read(login: _Login) -> None:
+    global _login_done, _verified
     assert login.proc.stdout is not None
     for line in login.proc.stdout:
         with _lock:
@@ -225,6 +390,10 @@ def _read(login: _Login) -> None:
         code = None
     with _lock:
         full = login.full
+    if code == 0:
+        with _lock:
+            _login_done = True                 # the next read of the state is verified against the service (R6)
+            _verified = None
     debug = _debug_errors(login.debug_file)
     _log(f"pid {login.proc.pid} ended with code {code} after {time.monotonic() - login.started:.0f}s\n"
          f"output:\n{_scrub(full).strip() or '-'}" + (f"\nClaude Code debug errors:\n{debug}" if debug else ""))

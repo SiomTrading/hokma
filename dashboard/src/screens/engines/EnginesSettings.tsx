@@ -45,9 +45,9 @@ export function EnginesSettings() {
 
   // The saved connection can say "connected" while the Claude session expired, and it can be gone after a disconnect
   // (bugs 1112, 1123): the status shown is the CLI's own.
-  const readClaude = useCallback(async () => {
+  const readClaude = useCallback(async (verify = false) => {
     try {
-      setClaude(await setupApi.claude());
+      setClaude(await setupApi.claude(verify));
     } catch {
       setClaude(UNKNOWN_CLAUDE);                  // a failed read is "could not check", not an endless "checking"
     }
@@ -115,7 +115,7 @@ export function EnginesSettings() {
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
       <p className="p">{t("eng.settings.lead")}</p>
       {(data.active ? !data.active.available : list.length === 0) ? <p className="p">{t("eng.none_banner")}</p> : null}
-      <ClaudeCard row={claudeRow} claude={claude} act={act} onState={(state) => void claudeChanged(state)} disabled={disabled} activeId={active?.id ?? null} onRecheck={() => void readClaude()} />
+      <ClaudeCard row={claudeRow} claude={claude} act={act} onState={(state) => void claudeChanged(state)} disabled={disabled} activeId={active?.id ?? null} onRecheck={() => void readClaude(true)} />
       {others.map((c) => (
         <div key={c.id} className="pane" style={{ padding: 14, display: "flex", flexDirection: "column", gap: 8 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>

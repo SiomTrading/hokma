@@ -1,16 +1,24 @@
-"""A stand-in for `claude` that only knows `--version`, `auth status` and `auth login`.
+"""A stand-in for `claude` that only knows `--version`, `auth status`, `auth login`, `auth logout` and the one-turn query (`-p`).
 
 Sign-in state is the file `logged_in` inside the config folder named by the environment; its content is the plan
 (empty = the CLI does not report one). `auth login` prints a link, waits for one line of input (the code) and signs in.
+`auth logout` removes the marker. `-p` answers the verification turn according to FAKE_QUERY: ok (default), auth (the service
+rejects the session although `auth status` still says loggedIn), network, quota, hang. FAKE_NO_LOGOUT makes `auth logout` an
+unknown command (an older Claude Code). Every call is appended to the file named by FAKE_AUTH_LOG (arguments and the
+CLAUDE_CONFIG_DIR it ran with).
 """
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 config = Path(os.environ["CLAUDE_CONFIG_DIR"])
 marker = config / "logged_in"
 args = sys.argv[1:]
+if os.environ.get("FAKE_AUTH_LOG"):
+    with open(os.environ["FAKE_AUTH_LOG"], "a") as out:
+        out.write(json.dumps({"args": args, "config": str(config)}) + "\n")
 debug_file = None
 if args[:1] == ["--debug-file"]:
     if os.environ.get("FAKE_NO_DEBUG_FILE"):
@@ -38,6 +46,23 @@ elif args[:2] == ["auth", "status"]:
         print(json.dumps(data))
     else:
         print(json.dumps({"loggedIn": False, "authMethod": "none"}))
+        sys.exit(1)
+elif args[:2] == ["auth", "logout"]:
+    if os.environ.get("FAKE_NO_LOGOUT"):
+        print("error: unknown command 'logout'")
+        sys.exit(1)
+    marker.unlink(missing_ok=True)
+    print("Logged out")
+elif args[:1] == ["-p"]:
+    mode = os.environ.get("FAKE_QUERY", "ok")
+    if mode == "hang":
+        time.sleep(120)
+    texts = {"auth": "Invalid authentication credentials \u00b7 Please run /login",
+             "network": "Network error: ECONNREFUSED", "quota": "Claude usage limit reached"}
+    if mode == "ok":
+        print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "OK"}))
+    else:
+        print(json.dumps({"type": "result", "subtype": "success", "is_error": True, "result": texts[mode]}))
         sys.exit(1)
 elif args[:2] == ["auth", "login"] and os.environ.get("FAKE_LOGIN_403"):
     print("Opening browser to sign in...")

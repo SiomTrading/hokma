@@ -161,7 +161,7 @@ export type ServerEvent =
   | { type: "permission_resolved"; conversation_id: string; request_id: string; decision: "allow" | "deny"; by: "human" | "timeout" | "stop" | "engine" }
   | ({ type: "guard_block"; conversation_id: string; turn_id?: string } & GuardBlock)
   | { type: "done"; conversation_id: string; turn_id: string; message_id: string | null; stopped: boolean; usage: Usage; engine_session: string | null }
-  | { type: "error"; conversation_id?: string; turn_id?: string; code: string; message: string; client_ref?: string }
+  | { type: "error"; conversation_id?: string; turn_id?: string; code: string; message: string; client_ref?: string; /** "claude_code" when the Claude subscription session is gone (bug 1281). */ engine?: string }
   | { type: "command_result"; conversation_id?: string; name: "model" | "agent" | "project"; ok: boolean; value: unknown; options?: string[] }
   | { type: "history"; conversation_id: string; messages: HistoryMessage[] }
   | { type: "state"; conversation_id: string; state: "idle" | "running"; pending_permissions: PermissionBody[]; partial?: PartialTurn }

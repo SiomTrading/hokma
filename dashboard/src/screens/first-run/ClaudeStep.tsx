@@ -21,18 +21,21 @@ function safeLink(url: string | null): string | null {
 /**
  * The Claude sign-in. `compact` drops the title, the lead text and the status pills (Settings > Engines already shows the
  * status in its own card). `onState` is called whenever a check finds a state other than the last one it reported
- * (`known` is the one the caller already shows), so the caller can refresh its own status.
+ * (`known` is the one the caller already shows), so the caller can refresh its own status. `relogin` is a counter: each
+ * increase (and a value above zero on mount) closes Hokma's own Claude session and starts a new sign-in (bug 1281).
  */
 export function ClaudeStep({
   pollMs = 3000,
   compact = false,
   known,
   onState,
+  relogin = 0,
 }: {
   pollMs?: number;
   compact?: boolean;
   known?: ClaudeDto["state"];
   onState?: (state: ClaudeDto["state"]) => void;
+  relogin?: number;
 }) {
   const { t } = useI18n();
   const [claude, setClaude] = useState<ClaudeDto | null>(null);
@@ -40,12 +43,13 @@ export function ClaudeStep({
   const [waiting, setWaiting] = useState(false);
   const [code, setCode] = useState("");
   const [codeSent, setCodeSent] = useState(false);
+  const [notClosed, setNotClosed] = useState(false);
   const alive = useRef(true);
   const reported = useRef<ClaudeDto["state"] | undefined>(known);
 
-  const check = useCallback(async () => {
+  const check = useCallback(async (verify = false) => {
     try {
-      const next = await setupApi.claude();
+      const next = await setupApi.claude(verify);
       if (!alive.current) return;
       setClaude(next);
       setError(null);
@@ -90,6 +94,27 @@ export function ClaudeStep({
     }
   };
 
+  // Sign in again: close Hokma's own session and open a new sign-in, whatever state the card showed (bug 1281).
+  const signInAgain = useCallback(async () => {
+    setError(null);
+    setCodeSent(false);
+    setNotClosed(false);
+    try {
+      const info = await setupApi.relogin();
+      setWaiting(true);
+      setNotClosed(info.closed === false);
+      setClaude((prev) => (prev ? { ...prev, login: info } : prev));
+      await check();
+    } catch (cause) {
+      if (alive.current) setError(cause instanceof ApiError ? cause.message : String(cause));
+    }
+  }, [check]);
+  const latestSignIn = useRef(signInAgain);
+  latestSignIn.current = signInAgain;
+  useEffect(() => {
+    if (relogin > 0) void latestSignIn.current();
+  }, [relogin]);
+
   const sendCode = async () => {
     setError(null);
     try {
@@ -117,6 +142,11 @@ export function ClaudeStep({
           {claude.plan ? t("firstrun.claude.connectedPlan", { plan: claude.plan }) : t("firstrun.claude.connected")}
         </Pill>
       ) : null}
+      {claude?.state === "connected" && !compact && !waiting ? (
+        <Button size="sm" variant="ghost" style={{ alignSelf: "flex-start" }} onClick={() => void signInAgain()}>
+          {t("eng.claude.relogin")}
+        </Button>
+      ) : null}
 
       {claude?.state === "no_session" ? (
         <>
@@ -128,27 +158,33 @@ export function ClaudeStep({
           <Button style={{ alignSelf: "flex-start" }} variant="primary" onClick={() => void login()}>
             {t("firstrun.claude.login")}
           </Button>
-          {waiting ? (
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              <p className="p">{t("firstrun.claude.loginWaiting")}</p>
-              {link ? (
-                <a href={link} target="_blank" rel="noopener noreferrer" style={{ color: "var(--acc)", fontSize: 13 }}>
-                  {t("firstrun.claude.loginLink")}
-                </a>
-              ) : null}
-              <label htmlFor="hk-claude-code" className="lbl">
-                {t("firstrun.claude.codeLabel")}
-              </label>
-              <div style={{ display: "flex", gap: 8 }}>
-                <Input id="hk-claude-code" className="mono" autoComplete="off" spellCheck={false} value={code} onChange={(e) => setCode(e.target.value)} />
-                <Button size="sm" disabled={!code.trim()} onClick={() => void sendCode()}>
-                  {t("firstrun.claude.codeSend")}
-                </Button>
-              </div>
-              {codeSent ? <Loading inline label={t("firstrun.claude.checking")} /> : null}
-            </div>
-          ) : null}
         </>
+      ) : null}
+
+      {waiting && claude !== null && claude.state !== "no_cli" ? (
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          {notClosed ? (
+            <p className="err" role="status" style={{ font: "500 12px Montserrat, sans-serif", color: "var(--warn)" }}>
+              {t("eng.claude.reloginNotClosed")}
+            </p>
+          ) : null}
+          <p className="p">{t("firstrun.claude.loginWaiting")}</p>
+          {link ? (
+            <a href={link} target="_blank" rel="noopener noreferrer" style={{ color: "var(--acc)", fontSize: 13 }}>
+              {t("firstrun.claude.loginLink")}
+            </a>
+          ) : null}
+          <label htmlFor="hk-claude-code" className="lbl">
+            {t("firstrun.claude.codeLabel")}
+          </label>
+          <div style={{ display: "flex", gap: 8 }}>
+            <Input id="hk-claude-code" className="mono" autoComplete="off" spellCheck={false} value={code} onChange={(e) => setCode(e.target.value)} />
+            <Button size="sm" disabled={!code.trim()} onClick={() => void sendCode()}>
+              {t("firstrun.claude.codeSend")}
+            </Button>
+          </div>
+          {codeSent ? <Loading inline label={t("firstrun.claude.checking")} /> : null}
+        </div>
       ) : null}
 
       {claude?.state === "no_cli" ? (
@@ -175,7 +211,7 @@ export function ClaudeStep({
               {t("firstrun.claude.skipWarn")}
             </p>
           )}
-          <Button size="sm" style={{ alignSelf: "flex-start" }} onClick={() => void check()}>
+          <Button size="sm" style={{ alignSelf: "flex-start" }} onClick={() => void check(true)}>
             {t("firstrun.claude.recheck")}
           </Button>
         </>

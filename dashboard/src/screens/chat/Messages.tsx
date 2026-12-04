@@ -26,6 +26,11 @@ function NoticeView({ item }: { item: Extract<Item, { kind: "notice" }> }) {
           {t("chat.err.openEngines")}
         </Button>
       ) : null}
+      {item.action === "sign_in_again" ? (
+        <Button size="sm" variant="primary" onClick={() => shell.openSettings("engines")}>
+          {t("eng.claude.relogin")}
+        </Button>
+      ) : null}
     </div>
   );
 }
