@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 from dbsupport import db, env  # noqa: F401  (fixtures)
+from desk_draft_support import create, draft
 from hardblock_support import box  # noqa: F401  (fixture)
 from test_engine_direct import Server, make_ctx, oa_call, oa_text, run as run_engine
 
@@ -53,33 +54,33 @@ def counts(db):
 def test_the_tools_are_declared_with_strict_schemas_and_templates_match_the_service():
     listed = {d["name"]: d for d in hokma_tools.definitions()}
     create, configure = listed["desk_create"]["inputSchema"], listed["desk_configure"]["inputSchema"]
-    assert create["required"] == ["name"] and "capital" in create["properties"] and create["additionalProperties"] is False
+    assert create["required"] == ["draft_id"] and list(create["properties"]) == ["draft_id"] and create["additionalProperties"] is False
     assert configure["required"] == ["desk_id"] and configure["additionalProperties"] is False
     assert hokma_tools.TOOLS["desk_create"][4] and hokma_tools.TOOLS["desk_configure"][4]
-    assert create["properties"]["template"]["enum"] == ["minimal", "standard", "debate"]
-    assert set(create["properties"]["template"]["enum"]) <= set(templates.TEMPLATES)
+    plan = listed["desk_dry_run"]["inputSchema"]
+    assert plan["required"] == ["name", "style"] and plan["additionalProperties"] is False and not hokma_tools.TOOLS["desk_dry_run"][4]
+    assert plan["properties"]["template"]["enum"] == ["minimal", "standard", "debate", "custom"]
+    assert set(plan["properties"]["template"]["enum"]) <= set(templates.TEMPLATES)
+    assert plan["properties"]["style"]["enum"] == hokma_tools.DESK_STYLES
 
 
 @pytest.mark.parametrize("template", ["minimal", "standard", "debate"])
-def test_desk_create_builds_the_same_desk_as_the_api(desks_db, template):
-    created, err = call("desk_create", {"name": "Con debate", "capital": 25000, "template": template,
-                                        "assets": ["NQ=F", "ES=F"], "mandate": "Trade the open.",
-                                        "token_budget": 300000})
-    assert not err
-    direct = service.create_desk("Twin", 25000, template=template, assets=["NQ=F", "ES=F"], mandate="Trade the open.",
-                                 token_budget=300000, db=desks_db)
-    assert created["template"] == template and created["capital"] == 25000 and created["mandate"] == "Trade the open."
-    assert created["assets"] == ["NQ=F", "ES=F"] and created["budget"]["token_budget"] == 300000
-    assert [a["agent_slug"] for a in created["agents"]] == [a["agent_slug"] for a in direct["agents"]]
-    assert [(a["role"], a["model"]) for a in created["agents"]] == [(a["role"], a["model"]) for a in direct["agents"]]
-    assert len(created["agents"]) == len(templates.get(template).members)
-    assert (Path(service.projects.projects_root(desks_db)) / "con-debate" / "CLAUDE.md").is_file()
+def test_desk_create_builds_the_desk_of_the_draft_with_the_template_members(desks_db, template):
+    created, err = create(call, {"name": "Con debate", "capital": 25000, "template": template, "assets": ["NQ=F", "ES=F"],
+                                 "rules": {"horizon": "intraday", "never": "hold overnight"}, "token_budget": 300000})
+    assert not err, created
+    assert created["capital"] == 25000 and created["assets"] == ["NQ=F", "ES=F"] and created["budget"]["token_budget"] == 300000
+    slugs = [a["agent_slug"] for a in created["agents"]]
+    assert {m.agent_slug for m in templates.get(template).members if m.role != "chief"} <= set(slugs)      # the chief of the plantel is Grant, not desk-chief
+    assert "desk-manager" in slugs and "desk-chief" not in slugs
+    assert "hold overnight" in created["mandate"]
+    folder = Path(service.projects.projects_root(desks_db)) / "con-debate"
+    assert (folder / "CLAUDE.md").is_file() and "hold overnight" in (folder / "DESK.md").read_text(encoding="utf-8")
 
 
-def test_desk_create_defaults_to_standard_and_has_no_budget_of_its_own(desks_db):
-    created, err = call("desk_create", {"name": "Basic", "capital": 1000})
-    assert not err and created["template"] == "standard" and created["budget"]["token_budget"] is None
-    assert created["assets"] == []
+def test_desk_create_has_no_budget_of_its_own_unless_given(desks_db):
+    created, err = create(call, {"name": "Basic", "capital": 1000})
+    assert not err and created["budget"]["token_budget"] is None and created["assets"] == []
 
 
 def test_desk_create_answer_tells_when_the_desk_only_has_the_fallback(desks_db, monkeypatch):
@@ -98,15 +99,15 @@ def test_desk_create_answer_tells_when_the_desk_only_has_the_fallback(desks_db, 
             return []
 
     monkeypatch.setattr(service, "_market_service", Nothing)
-    created, err = call("desk_create", {"name": "Solo respaldo", "capital": 1000})
+    created, err = create(call, {"name": "Solo respaldo", "capital": 1000})
     assert not err and created["connections"]["fallback_only"] is True
     assert "Yahoo" in created["connections"]["notice"] and created["connections"]["link"] == "connections"
 
 
 def test_a_repeated_name_is_refused_with_a_clear_error_and_creates_nothing(desks_db):
-    assert not call("desk_create", {"name": "Futuros NQ", "capital": 1000})[1]
+    assert not create(call, {"name": "Futuros NQ", "capital": 1000})[1]
     before = counts(desks_db)
-    text, err = call("desk_create", {"name": "  futuros   nq ", "capital": 1000})
+    text, err = create(call, {"name": "  futuros   nq ", "capital": 1000})
     assert err and "already exists" in text and "Futuros NQ" in text
     assert counts(desks_db) == before
 
@@ -117,23 +118,25 @@ def test_a_repeated_name_is_refused_with_a_clear_error_and_creates_nothing(desks
     ({"name": "A", "capital": 0}, "capital"),
     ({"name": "A", "capital": 1000, "assets": ["bad symbol!!"]}, "symbol"),
     ({"name": "A", "capital": 1000, "token_budget": -5}, "token budget"),
-    ({"name": "A", "capital": 1000, "mandate": "m" * 4001}, "mandate"),
+    ({"name": "A", "capital": 1000, "rules": {"never": "m" * 501}}, "mandate"),
 ])
 def test_invalid_values_give_a_readable_error_and_create_nothing(desks_db, args, fragment):
     before = counts(desks_db)
-    text, err = call("desk_create", args)
+    text, err = create(call, args)
     assert err and fragment.lower() in text.lower(), text
     assert counts(desks_db) == before
 
 
 def test_the_schema_refuses_an_unknown_template_and_unknown_fields(desks_db):
-    assert call("desk_create", {"name": "A", "capital": 1000, "template": "huge"})[1]
-    assert call("desk_create", {"name": "A", "capital": 1000, "real_money": True})[1]
+    assert draft(call, {"name": "A", "capital": 1000, "template": "huge"})[1]
+    assert draft(call, {"name": "A", "capital": 1000, "real_money": True})[1]
+    assert draft(call, {"name": "A", "style": "yolo"})[1]
+    assert call("desk_create", {"draft_id": 1, "name": "A"})[1]
     assert counts(desks_db)["desks"] == 0
 
 
 def test_a_desk_chief_cannot_create_a_desk(desks_db):
-    text, err = call("desk_create", {"name": "A", "capital": 1000}, agent="desk-chief")
+    text, err = call("desk_create", {"draft_id": 1}, agent="desk-chief")
     assert err and "chief" in text and counts(desks_db)["desks"] == 0
 
 
@@ -211,17 +214,19 @@ def test_hokma_changes_any_desk_from_outside_a_desk(two):
 
 # ------------------------------------------------------------------------------------------ the permission
 
-def test_the_request_shows_what_will_be_created_or_changed():
-    made = stream.summarize_tool("mcp__hokma__desk_create", {"name": "Con debate", "capital": 5000, "template": "debate",
-                                                              "assets": ["NQ=F", "ES=F"], "mandate": "Open only"})
+def test_the_request_shows_what_will_be_created_or_changed(desks_db):
+    made_draft, err = draft(call, {"name": "Con debate", "capital": 5000, "assets": ["NQ=F", "ES=F"]})
+    assert not err
+    made = stream.summarize_tool("mcp__hokma__desk_create", {"draft_id": made_draft["draft_id"]})
     assert made["kind"] == "other"
-    for part in ("name=Con debate", "template=debate", "capital=5000", "assets=NQ=F, ES=F", "mandate=Open only"):
+    for part in (f"draft={made_draft['draft_id']}", "Con debate", "Intraday", "NQ=F, ES=F", "Grant (chief,", "Analysis"):
         assert part in made["target"]
     changed = stream.summarize_tool("desk_configure", {"desk_id": 4, "agent": "iris", "model": "opus"})
     assert changed["target"] == "desk 4 | agent=iris | model=opus"
     assert stream.summarize_tool("mcp__hokma__task_list", {})["target"] == ""
-    long = stream.summarize_tool("desk_create", {"name": "n", "capital": 1, "mandate": "m" * 4000})["target"]
-    assert "m" * 4000 in long                       # the owner sees the whole mandate, never a cut one
+    for part in ("capital=5000", "token_budget=", "objective_pct=", "horizon=", "never=", "mandate={", "DESK.md=", "## Team", "## Rules"):
+        assert part in made["target"], part
+    assert "UNREADABLE" in stream.summarize_tool("desk_create_swo", {"draft_id": 987})["target"]       # no draft to read: denied, never shown by id only
 
 
 class DeskToolBox:
@@ -247,7 +252,7 @@ class DeskToolBox:
 
 def _chat(box, monkeypatch, answer):
     monkeypatch.setattr(secrets, "get", lambda cid: "sk-test")
-    args = json.dumps({"name": "Con debate", "capital": 5000, "template": "debate"})
+    args = json.dumps({"draft_id": draft(call, {"name": "Con debate", "capital": 5000, "template": "debate"})[0]["draft_id"]})
     srv = Server([oa_call("c1", "desk_create", args), oa_text("done")])
     toolbox = DeskToolBox()
     try:
@@ -261,7 +266,7 @@ def _chat(box, monkeypatch, answer):
 def test_without_permission_nothing_is_created(desks_db, box, monkeypatch):
     events, toolbox = _chat(box, monkeypatch, answer=False)
     asked = next(e for e in events if e["type"] == "permission_request")
-    assert asked["tool"] == "desk_create" and asked["input"]["name"] == "Con debate"
+    assert asked["tool"] == "desk_create" and "draft_id" in asked["input"]
     assert toolbox.calls == [] and counts(desks_db)["desks"] == 0
     assert next(e for e in events if e["type"] == "tool_result")["is_error"]
 
@@ -284,7 +289,7 @@ def _tools(slug):
 
 
 def test_who_has_which_tool():
-    assert {"mcp__hokma__desk_create", "mcp__hokma__desk_configure"} <= _tools("hokma")
+    assert {"mcp__hokma__desk_create", "mcp__hokma__desk_configure", "mcp__hokma__desk_dry_run", "mcp__hokma__desk_catalog_list"} <= _tools("hokma")
     chief = _tools("desk-chief")
     assert "mcp__hokma__desk_configure" in chief and "mcp__hokma__desk_create" not in chief
     for slug in ("signals", "risk", "bull-case", "bear-case", "judge"):

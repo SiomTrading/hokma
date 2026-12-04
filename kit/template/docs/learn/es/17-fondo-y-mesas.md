@@ -22,20 +22,11 @@ Para cambiarla pulsa **Ajustar con Hokma** y dile en el chat qué quieres: activ
 
 ## Crear una mesa
 
-1. En el Fondo pulsa **+ Crear mesa**.
-2. Elige **Créala con Hokma** o **Desde una plantilla**.
+1. En el Fondo pulsa **+ Crear mesa**. Se abre un chat con Hokma.
+2. Responde qué quieres operar, el estilo, los agentes y las reglas. Hokma salta lo que ya dijiste.
+3. Lee el resumen y responde **sí**.
 
-Con Hokma: cuéntale qué quieres operar y con cuánto capital. Él propone nombre, plantilla, activos, mandato y presupuesto, y crea la mesa cuando le das permiso.
-
-Con una plantilla, sigue los cuatro pasos:
-
-1. **Enfoque:** nombre, qué mira, capital, objetivo mensual y mandato.
-2. **Equipo de agentes:** **Mínima**, **Estándar** o **Con debate**.
-3. **Reglas:** el tope semanal de tokens.
-4. **Activos y datos:** los símbolos que sigue la mesa (hasta 20).
-5. Pulsa **Crear mesa**.
-
-Debe verse: "Mesa creada." y la mesa en el Fondo. La cuenta se asigna aparte, en la pestaña **Bróker** (mira el tema "Bróker y capital").
+Debes ver la tarjeta de permiso con el resumen de la mesa. Al aprobar, la mesa aparece en el Fondo con la pestaña Análisis. La cuenta se asigna aparte, en la pestaña **Broker** (ver el tema "Broker y capital").
 
 ## Los agentes de la mesa
 

@@ -39,7 +39,7 @@ def account(client, name="Swing", capital=25000):
 
 
 def desk(client, name="Mesa"):
-    return client.post("/api/desks", json={"name": name, "capital": 10000, "template": "minimal"}).json()
+    return desks.create_desk(name, 10000, template="minimal")
 
 
 def test_every_route_needs_the_token(client):

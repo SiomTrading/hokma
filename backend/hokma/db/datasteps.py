@@ -146,4 +146,23 @@ def assets_list_to_notice(session) -> list[Path]:
     return []
 
 
-STEPS: dict[int, Callable[[object], list[Path]]] = {8: move_documents_to_student_library, 25: desk_capital_optional, 27: assets_list_to_notice}
+def desks_with_analysis(session) -> list[Path]:
+    """Version 44 (1.5.3, SPEC-036): every desk that is not archived gets a line (a desk with none is an intraday desk, decision D2 of the owner) and the
+    Analysis panel in its layout, before the first fixed panel, with its order and its saved strategies kept. Idempotent: a desk that has both changes nothing."""
+    from hokma.db.timeutil import utcnow
+    from hokma.desks import panels
+
+    for row in session.query("SELECT id, layout FROM desks WHERE status <> 'archived'"):
+        if session.scalar("SELECT count(*) FROM desk_profile WHERE desk_id = :d", {"d": row["id"]}) == 0:
+            session.execute("INSERT INTO desk_profile (desk_id, line, variant, benchmark, updated_at) VALUES (:d, 'DT', NULL, NULL, :n)",
+                            {"d": row["id"], "n": utcnow()})
+        if row["layout"] is None:
+            continue                                                  # no layout means the default order, which carries Analysis since 1.5.3
+        current = panels.resolve(row["layout"])
+        if "analysis" not in current:
+            wanted = panels.with_added(current, "analysis")
+            session.execute("UPDATE desks SET layout = :l WHERE id = :d", {"l": panels.dump(wanted, panels.saved(row["layout"])), "d": row["id"]})
+    return []
+
+
+STEPS: dict[int, Callable[[object], list[Path]]] = {8: move_documents_to_student_library, 25: desk_capital_optional, 27: assets_list_to_notice, 44: desks_with_analysis}

@@ -205,3 +205,61 @@ def seats_for(line: Line, variant: str | None) -> tuple[Seat, ...]:
     else:
         chosen = None
     return tuple(s for s in SEATS.values() if line in s.lines and (s.code != PEAD_SEAT or chosen == "pead"))
+
+
+# ---- styles and teams (SPEC-036, SPEC-036-A1) -------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Style:
+    """What the owner says a desk trades, and the line it lands on. `bots` is a desk of automated futures bots: it analyzes only what the
+    chart says (the technical analyst), with no debate (decision D1 of the owner)."""
+
+    key: str
+    line: Line
+    variant: str | None
+    seats: tuple[str, ...] | None = None          # a fixed base plantel; None means `seats_for(line, variant)`
+    horizon: str = "weeks"
+    cadence: str = "weekly"
+
+
+STYLES: Mapping[str, Style] = MappingProxyType({s.key: s for s in (
+    Style("intraday", "DT", None, horizon="intraday", cadence="daily"),
+    Style("swing_stocks", "SWC", None, horizon="weeks"),
+    Style("options_swing", "SWO", "traditional", horizon="weeks"),
+    Style("premium_selling", "SWO", "traditional", horizon="weeks"),
+    Style("earnings_drift", "SWO", "pead", horizon="weeks", cadence="daily"),
+    Style("long_term", "LP", None, horizon="months", cadence="monthly"),
+    Style("fixed_income", "RF", None, horizon="months", cadence="monthly"),
+    Style("bots", "DT", None, seats=("A01", "A14", "A15"), horizon="intraday", cadence="daily"),
+)})
+
+
+def style_seats(style: str) -> tuple[Seat, ...]:
+    """The base plantel of a style."""
+    chosen = STYLES[style]
+    if chosen.seats is not None:
+        return tuple(SEATS[code] for code in chosen.seats)
+    return seats_for(chosen.line, chosen.variant)
+
+
+@dataclass(frozen=True)
+class Team:
+    """A group of seats that work together in one step of the analysis. Only data: every code is a seat that already exists."""
+
+    key: str
+    codes: tuple[str, ...]
+
+
+TEAMS: Mapping[str, Team] = MappingProxyType({t.key: t for t in (
+    Team("analysts", ("A01", "A02", "A04", "A06", "A07")),
+    Team("debate", ("A08", "A09", "A10")),
+    Team("risk_committee", ("A12", "A13", "A14")),
+    Team("investors", ("A16", "A17", "A18", "A19", "A20", "A21", "A22")),
+    Team("earnings_drift", (PEAD_SEAT,)),
+    Team("execution", ("A11", "A15")),
+)})
+
+
+def team_seats(key: str, line: Line) -> tuple[Seat, ...]:
+    """The seats of a team that a desk of `line` can carry (a seat whose lines do not include it is left out)."""
+    return tuple(SEATS[c] for c in TEAMS[key].codes if line in SEATS[c].lines)

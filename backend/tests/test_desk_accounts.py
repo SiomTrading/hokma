@@ -5,6 +5,7 @@ import json
 
 import pytest
 from dbsupport import db, env  # noqa: F401  (fixtures)
+from desk_draft_support import create
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -67,10 +68,11 @@ def test_c1_the_swo_desk_is_born_without_account_too(db):
 
 def test_c1_the_chat_tools_never_create_an_account_and_take_no_required_capital(db):
     listed = {d["name"]: d for d in hokma_tools.definitions()}
-    assert listed["desk_create"]["inputSchema"]["required"] == ["name"] and listed["desk_create_swo"]["inputSchema"]["required"] == ["name"]
-    made, err = call("desk_create", {"name": "Por chat", "template": "minimal"})
+    assert listed["desk_create"]["inputSchema"]["required"] == ["draft_id"] and listed["desk_create_swo"]["inputSchema"]["required"] == ["draft_id"]
+    assert listed["desk_dry_run"]["inputSchema"]["required"] == ["name", "style"]
+    made, err = create(call, {"name": "Por chat", "template": "minimal"})
     assert not err and made["capital"] is None and made["accounts"] == [] and count_accounts(db) == 0
-    swo, err = call("desk_create_swo", {"name": "Swo chat"})
+    swo, err = create(call, {"name": "Swo chat"}, style="options_swing", tool="desk_create_swo")
     assert not err and count_accounts(db) == 0
     with db.read() as u:
         assert u.session.scalar("SELECT count(*) FROM desk_account_links") == 0

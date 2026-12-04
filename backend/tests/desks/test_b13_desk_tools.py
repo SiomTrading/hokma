@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from decimal import Decimal as D
 
 import pytest
+from desk_draft_support import create
 from exec_support import db, desks_db, env, ready  # noqa: F401  (fixtures)
 
 from hokma.backoffice import book
@@ -28,7 +29,7 @@ def call(name, args, agent=OWNER):
 
 @pytest.fixture
 def desk(ready):
-    out, err = call("desk_create_swo", {"name": "Tools swing", "capital": 100_000})
+    out, err = create(call, {"name": "Tools swing", "capital": 100_000}, style="options_swing", tool="desk_create_swo")
     assert not err, out
     ready.swo_id = out["desk_id"]
     ready.grant = desk_agent_slug(SEATS["A15"], ready.swo_id)
@@ -49,23 +50,25 @@ def test_the_tools_are_declared_with_strict_schemas_and_only_the_cycle_tools_tha
         assert not props & {"path", "file", "regex", "pattern", "origin", "line", "effect", "price", "risk", "owner_order", "level"}, name
 
 
-def test_the_desk_is_created_with_the_sizes_checked_and_a_bad_request_writes_nothing(ready):
+def test_the_desk_is_planned_with_the_sizes_checked_and_a_bad_request_writes_nothing(ready):
     bad = [{"name": "", "capital": 1000}, {"name": "x" * 81, "capital": 1000}, {"name": "A", "capital": True}, {"name": "A", "capital": 5},
            {"name": "A", "capital": 1000, "assets": ["AAPL"] * 51}, {"name": "A", "capital": 1000, "assets": "AAPL"},
-           {"name": "A", "capital": 1000, "mandate": {"pad": "x" * 13_000}}, {"name": "A", "capital": 1000, "variant": "dt"},
-           {"name": "A", "capital": 1000, "mandate": {"name": "m", "line": "DT", "strategies": []}}]
+           {"name": "A", "capital": 1000, "rules": {"never": "x" * 501}}, {"name": "A", "teams": ["nope"]}, {"name": "A", "seats_remove": ["A15"]},
+           {"name": "A", "seats_remove": ["A01", "A02", "A04", "A06", "A07"]}, {"name": "A", "seats_add": ["A99"]}]
     for args in bad:
-        out, err = call("desk_create_swo", args)
+        out, err = create(call, args, style="options_swing", tool="desk_create_swo")
         assert err, args
+    out, err = call("desk_create_swo", {"draft_id": 1})                      # no draft: the order of the chat is not skipped
+    assert err and "desk_dry_run" in out["message"]
     with ready.db.read() as u:
         assert u.session.query("SELECT id FROM desks WHERE name = 'A'", {}) == []
 
 
-def test_a_pead_desk_carries_all_the_seats_and_the_owner_flag_is_false_by_default(ready):
-    out, err = call("desk_create_swo", {"name": "Drift swing", "capital": 50_000, "variant": "pead", "assets": ["AAPL", "MSFT"]})
-    assert not err and out["variant"] == "pead" and len(out["seats"]) == 21 and out["mandate_approved_by_owner"] is False
+def test_a_pead_desk_carries_all_the_seats_and_the_mandate_is_the_owners_after_the_yes(ready):
+    out, err = create(call, {"name": "Drift swing", "capital": 50_000, "assets": ["AAPL", "MSFT"]}, style="earnings_drift", tool="desk_create_swo")
+    assert not err and out["variant"] == "pead" and len(out["seats"]) == 21 and out["mandate_approved_by_owner"] is True
     with ready.db.read() as u:
-        assert u.session.one("SELECT approved_by FROM desk_mandates WHERE desk_id = :d", {"d": out["desk_id"]})["approved_by"] is None
+        assert u.session.one("SELECT approved_by FROM desk_mandates WHERE desk_id = :d", {"d": out["desk_id"]})["approved_by"] == "owner"
 
 
 def test_the_mandate_edit_goes_through_save_mandate_as_the_agent_and_never_changes_the_line(desk):

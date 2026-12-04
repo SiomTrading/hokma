@@ -1081,6 +1081,7 @@ LIMIT_PROPS = {
 
 
 DESK_TEMPLATES = ["minimal", "standard", "debate"]
+DESK_STYLES = ["intraday", "swing_stocks", "options_swing", "premium_selling", "earnings_drift", "long_term", "fixed_income", "bots"]
 DESK_CHIEF = "desk-chief"
 
 
@@ -1096,21 +1097,46 @@ def _name_taken(name: str, except_id: int | None = None) -> None:
 
 
 def desk_create(u, c: Caller, a: dict) -> str:
-    """Create a desk with the same service as POST /api/desks. The owner has already approved the request in the
-    chat (the permission prompt shows these arguments); nothing runs before that answer."""
-    from hokma.desks import service
+    """Create a desk from the draft the owner saw (`desk_dry_run`). The owner is asked in the chat first, in every mode, and sees the summary of the
+    draft; the desk has exactly what the draft has, never loose arguments."""
+    from hokma.desks import planning
 
-    if c.agent == DESK_CHIEF:
-        raise LookupError("a desk chief cannot create desks")
-    name = a["name"]
-    if not isinstance(name, str) or not name.strip():
-        raise ValueError("name must be a non-empty text")
-    _desk_call(service.check_symbols, a.get("assets"))
-    _name_taken(name)
-    desk = _desk_call(lambda: service.create_desk(
-        name, a.get("capital"), template=a.get("template", "standard"), mandate=a.get("mandate"),
-        assets=a.get("assets"), token_budget=a.get("token_budget")))
+    from hokma.kit import desk_tools
+
+    if desk_tools._is_desk_agent(c):
+        raise LookupError("a desk chief or any agent of a desk cannot create desks")
+    plan = _desk_call(planning.take, a["draft_id"], c.conversation_id)
+    _name_taken(plan["name"])
+    desk = _desk_call(lambda: planning.create_from_draft(a["draft_id"], c.conversation_id, caller=c))
     return _dump(_desk_out(desk))
+
+
+def desk_dry_run(u, c: Caller, a: dict) -> str:
+    """The plan of a desk before it exists: what it trades, its line, its plantel, its panels and its document. Writes only the draft."""
+    from hokma.desks import planning
+    from hokma.kit import desk_tools
+
+    if desk_tools._is_desk_agent(c):
+        raise LookupError("an agent of a desk cannot plan or create desks")
+    plan = _desk_call(lambda: planning.build(
+        name=a["name"], assets=a.get("assets"), style=a["style"], template=a.get("template"), teams=a.get("teams"), seats_add=a.get("seats_add"),
+        seats_remove=a.get("seats_remove"), agents=a.get("agents"), rules=a.get("rules"), capital=a.get("capital"), token_budget=a.get("token_budget"),
+        objective_pct=a.get("objective_pct")))
+    _name_taken(plan["name"])
+    draft_id = planning.save(plan, c.conversation_id)
+    return _dump({"draft_id": draft_id, "summary": planning.summary(plan), "line": plan["line"], "variant": plan["variant"],
+                  "team": [{k: m[k] for k in ("code", "name", "role", "model", "origin")} for m in plan["members"]], "panels": plan["panels"],
+                  "desk_md": plan["desk_md"], "next": "show this summary to the owner; if they change something call desk_dry_run again; after a clear yes call desk_create with this draft_id"})
+
+
+def desk_catalog_list(u, c: Caller, a: dict) -> str:
+    """What a desk can be built from: templates, base plantel of a style, teams and loose agents (SPEC-036-A1)."""
+    from hokma.desks import catalog
+
+    desk_id = a.get("desk_id")
+    if desk_id is not None:
+        _own_desk_or_refuse(c, desk_id)
+    return _dump(_desk_call(lambda: catalog.listing(a.get("line"), a.get("variant"), desk_id, a.get("query"), style=a.get("style"))))
 
 
 def _own_desk_or_refuse(c: Caller, desk_id: Any) -> None:
@@ -1354,7 +1380,7 @@ def bug_list(u, c: Caller, a: dict) -> str:
 Handler = Callable[[Any, Caller, dict], str]
 # these open their own database units
 NO_UNIT = {"ips_compute", "ips_save", "project_create", "agent_save", "skill_save", "skill_install", "desk_list", "desk_show",
-         "desk_create", "desk_configure", "desk_money_set", "desk_rule_propose", "desk_panel_add", "desk_panel_remove", "desk_calendar_show", "desk_strategies_suggest", "desk_option_detail", "desk_strategy_propose", "market_quote", "market_candles", "options_chain", "company_profile", "company_news",
+         "desk_create", "desk_dry_run", "desk_catalog_list", "desk_configure", "desk_money_set", "desk_rule_propose", "desk_panel_add", "desk_panel_remove", "desk_calendar_show", "desk_strategies_suggest", "desk_option_detail", "desk_strategy_propose", "market_quote", "market_candles", "options_chain", "company_profile", "company_news",
          "earnings_calendar", "earnings_surprises", "basic_financials", "economic_calendar", "market_news",
          "watchlist_all", "today_show", "today_configure", "broker_list", "account_create", "account_reset",
          "desk_add_demo_account", "desk_add_account", "desk_remove_account", "desk_bind_strategy", "gmail_search", "gmail_read", "gmail_send", "decision_list"} | {
@@ -1758,18 +1784,31 @@ TOOLS: dict[str, tuple[str, dict[str, Any], list[str], Handler, bool]] = {
         "legs": {"type": "array", "items": {"type": "object"}, "description": "Legs instead of structure."},
         "quantity": _n("Contracts; default 1.")},
         [], desk_strategy_propose, True),
-    "desk_create": ("Create a money desk with the same logic as the app's Create desk. The owner is "
-                    "asked for permission first and sees these values: propose them in the chat before you call. "
-                    "template: minimal, standard (default) or debate. capital is optional: leave it out unless "
-                    "the owner gave a figure. The desk is born with its agents and NO account: it never creates one. "
-                    "assets is a list of market symbols (NQ, ES...). token_budget is the optional weekly token cap; without it "
-                    "the desk has no cap of its own. Returns the desk with its team.", {
+    "desk_catalog_list": ("What a desk can be built from, with names and what each one is for: the styles, the templates with their members, the base plantel of a "
+                          "style, the teams (flows of agents) the line can carry and the agents installed. Show it to the owner when you ask for the agents of a new desk. "
+                          "style fixes the line; query filters the loose agents. Reads only.", {
+        "desk_id": _i("A desk, to mark what is already in it."), "style": _s("Style of the desk.", enum=DESK_STYLES),
+        "line": _s("RF, DT, SWC, SWO or LP, when no style is given."), "variant": _s("traditional or pead (SWO only)."),
+        "query": _s("Text to find a loose agent by name or description.")}, [], desk_catalog_list, False),
+    "desk_dry_run": ("Plan a money desk in the chat WITHOUT creating it. Ask the owner first: what to trade (assets), the style, the agents and the rules. Skip what they "
+                     "already said. It checks everything, resolves the line from the style and returns the draft_id, the summary, the team (each agent with where it came "
+                     "from), the panels and the DESK.md text. Show the summary and wait for a clear yes. If the owner changes anything, call it again: only the last draft "
+                     "can be used. Nothing is created.", {
         "name": _s("Desk name, 1 to 80 characters, not used by another desk."),
-        "capital": _i("Desk capital, a whole number; optional, only if the owner gave one."),
-        "template": _s("minimal, standard (default) or debate.", enum=DESK_TEMPLATES),
+        "style": _s("What the desk trades. bots = automated futures bots, technical analysis only.", enum=DESK_STYLES),
         "assets": {"type": "array", "items": {"type": "string"}, "description": "Market symbols of the desk."},
-        "mandate": _s("What the desk is for and its rules, up to 4000 characters."),
-        "token_budget": _i("Weekly token budget, optional.")}, ["name"], desk_create, True),
+        "template": _s("Add the members of a template (the chief of the template is not added).", enum=["minimal", "standard", "debate", "custom"]),
+        "teams": {"type": "array", "items": {"type": "string"}, "description": "Keys of teams from desk_catalog_list to add."},
+        "seats_add": {"type": "array", "items": {"type": "string"}, "description": "Seat codes (A01...) to add."},
+        "seats_remove": {"type": "array", "items": {"type": "string"}, "description": "Seat codes or slugs to take out. The chief stays."},
+        "agents": {"type": "array", "items": {"type": "string"}, "description": "Slugs of loose agents to add."},
+        "rules": {"type": "object", "description": "{horizon, never}: the time horizon and what the desk never does.",
+                  "properties": {"horizon": {"type": "string"}, "never": {"type": "string"}}, "additionalProperties": False},
+        "capital": _i("Desk capital, a whole number; only if the owner gave one."), "objective_pct": _n("Monthly objective in percent; optional."),
+        "token_budget": _i("Weekly token budget, optional.")}, ["name", "style"], desk_dry_run, False),
+    "desk_create": ("Create the money desk of a draft the owner already saw (desk_dry_run). The owner is asked for permission in every mode and sees the summary of the "
+                    "draft. Only the draft_id is given: the desk is exactly the draft. The desk is born with its team and NO account. Returns the desk with its team.", {
+        "draft_id": _i("The draft_id that desk_dry_run returned, the last one of this conversation.")}, ["draft_id"], desk_create, True),
     "desk_money_set": ("Raise the capital of a money desk, loosen or turn off its order limits, or add assets while the "
                        "assets_only limit is on. These are the owner's to decide: the owner is asked for permission every "
                        "time, in any mode, and sees these values; propose them in the chat first. desk_configure refuses "

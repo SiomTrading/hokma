@@ -35,7 +35,7 @@ def test_the_server_lists_every_promised_tool_and_nothing_to_approve(db):
                 "journal_write", "journal_search", "ips_read", "ips_compute", "ips_save", "decision_propose", "decision_list", "schedule_create",
                 "schedule_list", "extension_request", "agents_list", "agent_save", "skill_save", "skill_install", "bug_report",
                 "bug_update", "bug_list", "docs_search", "docs_list", "notify_owner",
-                "desk_list", "desk_show", "desk_create", "desk_configure", "desk_money_set", "trash_move", "market_quote",
+                "desk_list", "desk_show", "desk_create", "desk_dry_run", "desk_catalog_list", "desk_configure", "desk_money_set", "trash_move", "market_quote",
                 "market_candles", "options_chain", "company_profile", "company_news", "earnings_calendar", "earnings_surprises",
                 "basic_financials", "economic_calendar", "market_news", "watchlist_all", "today_show", "today_configure",
                 "broker_list", "account_create", "account_reset", "desk_add_demo_account", "desk_add_account", "desk_remove_account", "desk_bind_strategy", "desk_rule_propose", "desk_panel_add", "desk_panel_remove", "desk_calendar_show", "desk_strategies_suggest", "desk_option_detail", "desk_strategy_propose",

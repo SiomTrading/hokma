@@ -22,20 +22,11 @@ To change it, press **Adjust with Hokma** and tell it in the chat what you want:
 
 ## Create a desk
 
-1. In the Fund press **+ Create desk**.
-2. Choose **Create it with Hokma** or **From a template**.
+1. In the Fund press **+ Create desk**. A chat with Hokma opens.
+2. Answer what you want to trade, the style, the agents and the rules. Hokma skips what you already said.
+3. Read the summary and answer **yes**.
 
-With Hokma: tell it what you want to trade and with how much capital. It proposes the name, template, assets, mandate and budget, and creates the desk when you give permission.
-
-With a template, follow the steps:
-
-1. **Focus:** name, what it watches, capital, monthly goal and mandate.
-2. **Team of agents:** **Minimal**, **Standard** or **With debate**.
-3. **Rules:** the weekly token cap.
-4. **Assets and data:** the symbols the desk follows (up to 20).
-5. Press **Create desk**.
-
-You should see: "Desk created." and the desk in the Fund. The account is assigned separately, in the **Broker** tab (see the "Broker and capital" topic).
+You should see the permission card with the summary of the desk. After you approve, the desk appears in the Fund with the Analysis tab. The account is assigned separately, in the **Broker** tab (see the "Broker and capital" topic).
 
 ## The desk's agents
 

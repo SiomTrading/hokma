@@ -3,7 +3,7 @@
  * Detail, Calendar, Candidates) adds one line here and one in `backend/hokma/desks/panels.py`.
  *
  * `rules`, `agents` and `config` are fixed: they can move but never leave. The rest can be added and taken off by hand or by the chief.
- * A desk with no saved layout shows DEFAULT_PANELS, the five panels every desk had before.
+ * A desk with no saved layout shows DEFAULT_PANELS, the six panels of a desk (Analysis since 1.5.3).
  */
 export const DESK_PANELS = ["terminal", "agents", "operations", "rules", "config", "company", "calendar", "analysis", "strategies", "option_detail"] as const;
 export type DeskTab = (typeof DESK_PANELS)[number];
@@ -11,7 +11,7 @@ export type DeskTab = (typeof DESK_PANELS)[number];
 /** Cannot be taken off the screen. */
 export const FIXED_PANELS: readonly DeskTab[] = ["rules", "agents", "config"];
 /** What a desk without layout shows, in this order. */
-export const DEFAULT_PANELS: readonly DeskTab[] = ["terminal", "agents", "operations", "rules", "config"];
+export const DEFAULT_PANELS: readonly DeskTab[] = ["terminal", "agents", "operations", "analysis", "rules", "config"];
 
 export const isDeskPanel = (value: unknown): value is DeskTab => typeof value === "string" && (DESK_PANELS as readonly string[]).includes(value);
 export const isFixedPanel = (id: DeskTab): boolean => FIXED_PANELS.includes(id);

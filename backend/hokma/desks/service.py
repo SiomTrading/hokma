@@ -728,7 +728,28 @@ def reorder_assets(desk_id: int, symbols: Any, db: Database | None = None) -> li
 
 # ---- team ------------------------------------------------------------------------------------
 
+def seat_of(agent_slug: str):
+    """The seat of the plantel that this agent fills, or None."""
+    from hokma.desks import plantel
+
+    return next((s for s in plantel.SEATS.values() if s.slug == agent_slug), None)
+
+
+def write_seat(u, desk_id: int, seat, line: str, variant: str | None, now: Any = None) -> None:
+    """The one place a seat of a desk is written (creation and every later add): the row of `desk_seats` that the analysis reads. A seat that is
+    already there is left as it is. Removing the agent of a seat removes the row with it (the key of `desk_seats` follows `desk_agents`)."""
+    from hokma.db.timeutil import utcnow
+
+    if u.session.one("SELECT 1 AS x FROM desk_seats WHERE desk_id = :d AND seat_code = :c", {"d": desk_id, "c": seat.code}) is not None:
+        return
+    u.session.insert_row("desk_seats", {"desk_id": desk_id, "seat_code": seat.code, "agent_slug": seat.slug, "line": line, "variant": variant,
+                                        "active": 1, "added_at": now or utcnow()})
+
+
 def _default_role(agent_slug: str) -> str:
+    seat = seat_of(agent_slug)
+    if seat is not None:
+        return seat.desk_role
     for member in template_data.TEMPLATES["debate"].members:
         if member.agent_slug == agent_slug:
             return member.role
@@ -752,6 +773,10 @@ def add_agent(desk_id: int, agent_slug: str, model: Any, role: str | None = None
         if u.desks.find_agent(desk_id, agent_slug) is not None:
             raise DeskError("agent_in_desk", 409)
         row = u.desks.add_agent(desk_id, agent_slug, chosen_role, chosen_model)
+        seat = seat_of(agent_slug)
+        profile = u.session.one("SELECT line, variant FROM desk_profile WHERE desk_id = :d", {"d": desk_id}) if seat is not None else None
+        if seat is not None and profile is not None:
+            write_seat(u, desk_id, seat, profile["line"], profile["variant"])        # the desk of a plantel keeps both tables aligned (SPEC-036-A1, FR-A7)
         return _agent_view(row, {agent.slug: agent.display_name})
 
 

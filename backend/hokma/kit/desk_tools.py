@@ -122,43 +122,28 @@ def _plain_error(exc: Exception) -> ToolError:
     return ToolError("bad_input", str(exc)[:300])
 
 
-@TOOLSET.tool("desk_create_swo", "Create a stock options swing (SWO) desk with its whole team and its mandate. It is the owner's call: an agent of a desk is refused and the owner creates the desk in the app or asks in the chat. The desk starts at autonomy level 1 (it only analyzes). Premium selling is built but stays closed until a calibrated threshold exists. variant is traditional or pead. Without a mandate the example of the variant is used. Set owner_approved only when the owner asked for this exact mandate.", {
-    "name": _s("Desk name, 1 to 80 characters, unique."), "capital": _i("Optional capital of the desk in USD, a whole number. Leave it out unless the owner gave a figure. The desk never gets an account from this tool."),
-    "variant": _s("traditional (default) or pead.", enum=["traditional", "pead"]),
-    "mandate": _o("Typed mandate: {name, line: SWO, variant?, strategies, analysts, ...}. Leave it out to use the example of the variant."),
-    "assets": {"type": "array", "items": {"type": "string"}, "description": "Symbols of the shares, at most 50."},
-    "objective_pct": {"type": "number", "description": "Objective in percent, 0 to 100."}, "token_budget": _i("Weekly token budget."),
-    "owner_approved": {"type": "boolean", "description": "True only when the owner asked for this mandate in the chat."}},
-    ["name"], writes=True)
+@TOOLSET.tool("desk_create_swo", "Create the stock options swing (SWO) desk of a draft the owner already saw (desk_dry_run with an options style). It is the owner's call: an agent of a desk is refused, and the owner is asked in every mode. Only the draft_id is given; the desk is exactly the draft, with its whole team and its mandate, and starts at autonomy level 1 (it only analyzes). Kept for the old name of the tool: desk_create makes the same desk.", {
+    "draft_id": _i("The draft_id that desk_dry_run returned, the last one of this conversation.")},
+    ["draft_id"], writes=True)
 def desk_create_swo(u, c, a: dict) -> str:
+    from hokma.desks import planning
     from hokma.desks.errors import DeskError
-    from hokma.desks.swo.create import create_swo_desk
     from hokma.kit import hokma_tools
 
     if _is_desk_agent(c):
         raise ToolError("blocked", "creating a desk is the owner's: it is refused here and the owner creates it in the app or asks for it in the chat")
-    name = a["name"]
-    if not isinstance(name, str) or not 1 <= len(name.strip()) <= MAX_NAME:
-        raise ToolError("bad_input", f"name must be text of 1 to {MAX_NAME} characters")
-    assets = a.get("assets")
-    if assets is not None and (not isinstance(assets, list) or len(assets) > MAX_ASSETS or not all(isinstance(x, str) for x in assets)):
-        raise ToolError("bad_input", f"assets is a list of at most {MAX_ASSETS} symbols")
-    mandate = a.get("mandate")
-    if mandate is not None and len(json.dumps(mandate, default=str)) > MAX_MANDATE_BYTES:
-        raise ToolError("bad_input", "the mandate is too large")
-    approved = a.get("owner_approved", False)
     try:
-        hokma_tools._name_taken(name)
+        plan = planning.take(a["draft_id"], getattr(c, "conversation_id", None))
+        if plan["line"] != "SWO":
+            raise ToolError("bad_input", "this draft is not a stock options desk: create it with desk_create", ["desk_create"])
+        hokma_tools._name_taken(plan["name"])
+        desk = planning.create_from_draft(a["draft_id"], getattr(c, "conversation_id", None), caller=c)
     except (LookupError, ValueError) as exc:
         raise ToolError("bad_input", str(exc)) from None
-    try:
-        desk = create_swo_desk(name, a.get("capital"), variant=a.get("variant", "traditional"), mandate=mandate, assets=assets,
-                               objective_pct=a.get("objective_pct"), token_budget=a.get("token_budget"), owner_approved=approved is True)
-    except (DeskError, ValueError) as exc:
+    except DeskError as exc:
         raise _plain_error(exc) from None
     return _dump({"desk_id": desk["id"], "name": desk["name"], "line": desk["line"], "variant": desk["variant"], "level": 1,
-                  "seats": desk["seats"], "analysts": desk["analysts"], "mandate_approved_by_owner": approved is True,
-                  "connections": desk.get("connections")})
+                  "seats": desk["seats"], "analysts": desk["analysts"], "mandate_approved_by_owner": True, "connections": desk.get("connections")})
 
 
 @TOOLSET.tool("desk_mandate_save", "Replace the typed mandate of your SWO desk (the same door as the desk API). The line and the variant never change. The mandate counts as the owner's only when the owner is the one who edits it: here it is saved as the agent's and the owner approves it in the app.", {

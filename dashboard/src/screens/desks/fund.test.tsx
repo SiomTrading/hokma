@@ -6,7 +6,7 @@ import { setChatStart, takeChatStart } from "@/screens/chat/start";
 import { renderShell } from "@/test/utils";
 import { resetDesksStore } from "./store";
 import { TODAY_EMPTY } from "./todayFixture";
-import type { DeskSummary, DeskTemplateDef } from "./types";
+import type { DeskSummary } from "./types";
 
 function desk(patch: Partial<DeskSummary>): DeskSummary {
   return {
@@ -16,19 +16,13 @@ function desk(patch: Partial<DeskSummary>): DeskSummary {
   };
 }
 
-const TEMPLATES: DeskTemplateDef[] = [
-  { id: "minimal", token_budget: 150000, agents: [{ slug: "desk-chief", role: "chief", model: "sonnet" }, { slug: "hugo", role: "data", model: "haiku" }, { slug: "risk", role: "risk", model: "haiku" }] },
-  { id: "standard", token_budget: 300000, agents: [{ slug: "desk-chief", role: "chief", model: "sonnet" }, { slug: "hugo", role: "data", model: "haiku" }, { slug: "risk", role: "risk", model: "haiku" }, { slug: "iris", role: "research", model: "sonnet" }] },
-  { id: "debate", token_budget: 600000, agents: [{ slug: "desk-chief", role: "chief", model: "sonnet" }, { slug: "judge", role: "judge", model: "sonnet" }] },
-];
-
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
 /** The long dash, built by code so this file stays free of it. */
 const DASH = String.fromCharCode(0x2014);
 
 interface Call { url: string; method: string; body: unknown }
 
-function stubApi(desks: DeskSummary[], created: { id: number } | Response = { id: 99 }) {
+function stubApi(desks: DeskSummary[]) {
   const calls: Call[] = [];
   vi.stubGlobal(
     "fetch",
@@ -36,12 +30,6 @@ function stubApi(desks: DeskSummary[], created: { id: number } | Response = { id
       const method = init?.method ?? "GET";
       const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
       calls.push({ url: String(url), method, body });
-      if (url === "/api/desks/templates") return json({ templates: TEMPLATES });
-      if (url === "/api/desks" && method === "POST") {
-        if (created instanceof Response) return created;
-        desks.push(desk({ id: created.id, name: String((body as { name?: string }).name) }));
-        return json(created, 201);
-      }
       if (url === "/api/desks") return json({ desks });
       if (url === "/api/today") return json(TODAY_EMPTY);
       return json({});
@@ -135,138 +123,43 @@ describe("the Fund", () => {
 });
 
 describe("creating a desk", () => {
-  it("asks for the two paths in Spanish", async () => {
-    stubApi([]);
-    renderShell();
-    await openFund();
-    await userEvent.click(await screen.findByRole("button", { name: "+ Crear mesa" }));
-    const dialog = await screen.findByRole("dialog", { name: t("desks.start.title") });
-    expect(within(dialog).getByText(t("desks.start.hokma.name"))).toBeInTheDocument();
-    expect(within(dialog).getByText("Recomendado")).toBeInTheDocument();
-    expect(within(dialog).getByText("Desde una plantilla")).toBeInTheDocument();
-  });
-
-  it("creates a Standard desk with POST /api/desks and the expected payload, in 4 clicks, and opens it", async () => {
-    const calls = stubApi([]);
-    renderShell();
-    await openFund();
-    let clicks = 0;
-    const click = async (el: HTMLElement) => {
-      clicks += 1;
-      await userEvent.click(el);
-    };
-    await click(await screen.findByRole("button", { name: "+ Crear mesa" }));
-    await click(await screen.findByRole("button", { name: new RegExp(`^${t("desks.start.template.name")}`) }));
-    await userEvent.type(await screen.findByLabelText("Nombre de la mesa"), "Futuros NQ");
-    await userEvent.type(screen.getByLabelText("Enfoque"), "Intraday futures");
-    expect(screen.queryByLabelText(/Capital/)).not.toBeInTheDocument();
-    expect(screen.queryByText("Cuenta de la mesa")).not.toBeInTheDocument();
-    await click(screen.getByRole("button", { name: "Siguiente: equipo" }));
-    expect(await screen.findByText("Jefe de mesa · Sonnet")).toBeInTheDocument();
-    expect(screen.getByRole("radio", { name: new RegExp(t("desks.tpl.standard.name")) })).toHaveAttribute("aria-checked", "true");
-    await click(screen.getByRole("button", { name: "Crear mesa" }));
-    await waitFor(() => expect(calls.some((c) => c.method === "POST")).toBe(true));
-    const post = calls.find((c) => c.method === "POST")!;
-    expect(post.url).toBe("/api/desks");
-    expect(post.body).toEqual({ name: "Futuros NQ", focus: "Intraday futures", template: "standard", assets: [], token_budget: 300000 });
-    expect(post.body).not.toHaveProperty("account");
-    expect(post.body).not.toHaveProperty("capital");
-    expect(clicks).toBeLessThan(6);
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(calls.filter((c) => c.url === "/api/desks" && c.method === "GET").length).toBeGreaterThan(1);
-    expect(await screen.findByRole("tablist", { name: "Secciones de la mesa" })).toBeInTheDocument();
-  });
-
-  it("sends the picked template, the assets, the goal and no budget when the cap is off", async () => {
+  it("'+ Crear mesa' opens the chat with the first message, shows no form and creates nothing", async () => {
     const calls = stubApi([]);
     renderShell();
     await openFund();
     await userEvent.click(await screen.findByRole("button", { name: "+ Crear mesa" }));
-    await userEvent.click(await screen.findByRole("button", { name: new RegExp(`^${t("desks.start.template.name")}`) }));
-    await userEvent.type(await screen.findByLabelText("Nombre de la mesa"), "Swing");
-    await userEvent.type(screen.getByLabelText("Objetivo mensual (%)"), "2,5");
-    await userEvent.type(screen.getByLabelText("Mandato"), "Sin operar en resultados");
-    await userEvent.click(screen.getByRole("button", { name: "Siguiente: equipo" }));
-    await userEvent.click(await screen.findByRole("radio", { name: /Con debate/ }));
-    expect(screen.getByText(t("desks.tpl.debate.horizon"))).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Siguiente: reglas" }));
-    await userEvent.click(screen.getByRole("switch", { name: "Poner un tope semanal de tokens" }));
-    expect(screen.getByText(t("desks.rules.title"))).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Siguiente: activos y datos" }));
-    await userEvent.type(screen.getByLabelText(t("desks.field.asset")), "nvda{Enter}");
-    await userEvent.type(screen.getByLabelText(t("desks.field.asset")), "MSFT{Enter}");
-    await userEvent.click(screen.getByRole("button", { name: "Quitar MSFT" }));
-    await userEvent.click(screen.getByRole("button", { name: "Crear mesa" }));
-    await waitFor(() => expect(calls.some((c) => c.method === "POST")).toBe(true));
-    expect(calls.find((c) => c.method === "POST")!.body).toEqual({
-      name: "Swing", focus: null, objective_pct: 2.5, mandate: "Sin operar en resultados", template: "debate", assets: ["NVDA"],
-    });
-  });
-
-  it("the assistant has no account step: a desk is born without money and the first step moves on with only a name", async () => {
-    const calls = stubApi([]);
-    renderShell();
-    await openFund();
-    await userEvent.click(await screen.findByRole("button", { name: "+ Crear mesa" }));
-    await userEvent.click(await screen.findByRole("button", { name: new RegExp(`^${t("desks.start.template.name")}`) }));
-    await userEvent.type(await screen.findByLabelText("Nombre de la mesa"), "Sin cuenta");
-    expect(screen.queryByRole("radiogroup", { name: "Cuenta de la mesa" })).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("Capital inicial (USD)")).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Siguiente: equipo" }));
-    await screen.findByText("Jefe de mesa · Sonnet");
-    await userEvent.click(screen.getByRole("button", { name: "Crear mesa" }));
-    await waitFor(() => expect(calls.some((c) => c.method === "POST")).toBe(true));
-    const body = calls.find((c) => c.method === "POST")!.body as Record<string, unknown>;
-    expect(body.account).toBeUndefined();
-    expect(body.capital).toBeUndefined();
-  });
-
-  it("does not move on without a name and does not create anything", async () => {
-    const calls = stubApi([]);
-    renderShell();
-    await openFund();
-    await userEvent.click(await screen.findByRole("button", { name: "+ Crear mesa" }));
-    await userEvent.click(await screen.findByRole("button", { name: new RegExp(`^${t("desks.start.template.name")}`) }));
-    await userEvent.click(await screen.findByRole("button", { name: "Siguiente: equipo" }));
-    expect(await screen.findByText("Este dato es obligatorio.")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Crear mesa" })).not.toBeInTheDocument();
-    expect(calls.some((c) => c.method === "POST")).toBe(false);
-  });
-
-  it("shows the server message when the creation fails and keeps the assistant open", async () => {
-    stubApi([], json({ detail: { code: "desk.name_taken", message: "Ya existe una mesa con ese nombre." } }, 409));
-    renderShell();
-    await openFund();
-    await userEvent.click(await screen.findByRole("button", { name: "+ Crear mesa" }));
-    await userEvent.click(await screen.findByRole("button", { name: new RegExp(`^${t("desks.start.template.name")}`) }));
-    await userEvent.type(await screen.findByLabelText("Nombre de la mesa"), "Repetida");
-    await userEvent.click(screen.getByRole("button", { name: "Siguiente: equipo" }));
-    await screen.findByText("Jefe de mesa · Sonnet");
-    await userEvent.click(screen.getByRole("button", { name: "Crear mesa" }));
-    const dialog = await screen.findByRole("dialog", { name: "Nueva mesa" });
-    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Ya existe una mesa con ese nombre.");
-  });
-
-  it("'Create it with Hokma' opens the chat with the first message, creates nothing and says the template creates it", async () => {
-    const calls = stubApi([]);
-    renderShell();
-    await openFund();
-    await userEvent.click(await screen.findByRole("button", { name: "+ Crear mesa" }));
-    await userEvent.click(await screen.findByRole("button", { name: new RegExp(`^${t("desks.start.hokma.name")}`) }));
     await waitFor(() => {
       const boxes = screen.getAllByPlaceholderText(t("chat.composer.placeholder")) as HTMLTextAreaElement[];
-      expect(boxes.some((box) => box.value.includes("mesa de dinero"))).toBe(true);
+      expect(boxes.some((box) => box.value === t("desks.hokma.start"))).toBe(true);
     });
+    expect(t("desks.hokma.start")).toContain("Pregúntame qué quiero operar");
     expect(await screen.findByText(t("desks.hokma.toast"))).toBeInTheDocument();
     expect(calls.some((c) => c.method === "POST")).toBe(false);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
-  it("opens the flow right away when the menu asks for a new desk", async () => {
+  it("has one button to create, and the empty fund goes to the chat too", async () => {
+    stubApi([]);
+    renderShell();
+    await openFund();
+    expect(await screen.findAllByRole("button", { name: "+ Crear mesa" })).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Pedirle a Hokma que cree una" })).not.toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("button", { name: t("desks.fund.empty.button") }));
+    await waitFor(() => {
+      const boxes = screen.getAllByPlaceholderText(t("chat.composer.placeholder")) as HTMLTextAreaElement[];
+      expect(boxes.some((box) => box.value === t("desks.hokma.start"))).toBe(true);
+    });
+  });
+
+  it("opens the chat right away when the menu asks for a new desk", async () => {
     stubApi([desk({ id: 1 })]);
     renderShell();
     await userEvent.click(await within(menu()).findByRole("button", { name: "Nueva mesa" }));
-    expect(await screen.findByRole("dialog", { name: t("desks.start.title") })).toBeInTheDocument();
+    await waitFor(() => {
+      const boxes = screen.getAllByPlaceholderText(t("chat.composer.placeholder")) as HTMLTextAreaElement[];
+      expect(boxes.some((box) => box.value === t("desks.hokma.start"))).toBe(true);
+    });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("reads in English too", async () => {
@@ -275,11 +168,10 @@ describe("creating a desk", () => {
     renderShell();
     await userEvent.click(within(menu()).getByRole("button", { name: /Money desks/ }));
     await userEvent.click(await screen.findByRole("button", { name: "+ Create desk" }));
-    const dialog = await screen.findByRole("dialog", { name: "How do you want to create the desk?" });
-    expect(within(dialog).getByText("Create it with Hokma")).toBeInTheDocument();
-    await userEvent.click(within(dialog).getByRole("button", { name: new RegExp(`^${t("desks.start.template.name")}`) }));
-    expect(await screen.findByLabelText("Desk name")).toBeInTheDocument();
-    expect(screen.getByText("If you add an account of a broker with orders turned on to it, the desk trades with real money following its rules.")).toBeInTheDocument();
+    await waitFor(() => {
+      const boxes = screen.getAllByPlaceholderText(t("chat.composer.placeholder")) as HTMLTextAreaElement[];
+      expect(boxes.some((box) => box.value === "I want to create a money desk. Ask me what I want to trade, the style, the agents and the rules, and show me the summary before you create it.")).toBe(true);
+    });
   });
 });
 

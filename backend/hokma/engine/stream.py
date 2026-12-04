@@ -3,7 +3,7 @@ import json
 from typing import Any
 
 MAX_TARGET = 500
-MAX_DESK_TARGET = 6000          # a desk request is shown whole: what the owner approves is what runs (mandate up to 4000)
+MAX_DESK_TARGET = 40000         # a desk request is shown whole: what the owner approves is what runs (mandate and DESK.md included)
 MAX_RESULT_TEXT = 4000
 MAX_AGENT_DESCRIPTION = 200
 SUBAGENT_TOOLS = {"Agent", "Task"}      # the tool that starts a subagent (recorded: "Agent" in CLI 2.1.331, `Task` in its tool list)
@@ -22,14 +22,64 @@ def parse_line(line: bytes | str) -> dict[str, Any] | None:
     return msg if isinstance(msg, dict) and isinstance(msg.get("type"), str) else None
 
 
+class DraftUnreadable(Exception):
+    """The draft a desk creation names cannot be read: the permission is denied, never shown with only an id."""
+
+
+def _draft_plan(tool_input: dict) -> dict:
+    from hokma.db import get_database
+
+    draft_id = tool_input.get("draft_id")
+    if isinstance(draft_id, bool) or not isinstance(draft_id, int):
+        raise DraftUnreadable("draft_id")
+    try:
+        with get_database().read() as u:
+            row = u.session.one("SELECT payload_json FROM desk_drafts WHERE id = :i", {"i": draft_id})
+        plan = json.loads(row["payload_json"])
+        for key in ("name", "line", "members", "mandate", "desk_md", "rules", "assets"):
+            plan[key]
+    except Exception as exc:                                           # noqa: BLE001  (fail closed: no readable draft, no permission)
+        raise DraftUnreadable(str(draft_id)) from exc
+    return plan
+
+
+def _draft_target(tool_input: dict) -> str:
+    """Everything a desk creation will save, so the owner approves what runs: name, style and line, plantel, assets, capital, budget, objective,
+    rules, the mandate and the whole DESK.md. Raises `DraftUnreadable` when the draft cannot be read."""
+    plan = _draft_plan(tool_input)
+    rules = plan["rules"]
+    team = ", ".join(f"{m['name']} ({m['role']}, {m['model']}, {m['origin']})" for m in plan["members"])
+    return " | ".join([
+        f"draft={tool_input.get('draft_id')}", f"name={plan['name']}", f"style={plan.get('style')} ({plan.get('style_name')})", f"line={plan['line']}",
+        f"variant={plan.get('variant')}", f"assets={', '.join(plan['assets']) or 'none'}", f"team={team}", f"capital={plan.get('capital')}",
+        f"token_budget={plan.get('token_budget')}", f"objective_pct={plan.get('objective_pct')}", f"horizon={rules.get('horizon')}", f"never={rules.get('never')}",
+        "mandate=" + json.dumps(plan["mandate"], ensure_ascii=False, sort_keys=True), "DESK.md=\n" + str(plan["desk_md"])])
+
+
+def draft_unreadable(name: str, tool_input: Any) -> bool:
+    """True when this is a desk creation whose draft cannot be shown whole: the permission must be denied."""
+    if name.rsplit("__", 1)[-1] not in ("desk_create", "desk_create_swo"):
+        return False
+    try:
+        _draft_plan(tool_input if isinstance(tool_input, dict) else {})
+    except DraftUnreadable:
+        return True
+    return False
+
+
 def _desk_target(name: str, tool_input: Any) -> str:
     """What a desk tool is about to create or change, in neutral `key=value` terms, so the owner sees it in the
     permission request (the panel shows it as the target). Empty for any other tool."""
     short = name.rsplit("__", 1)[-1]
+    if short in ("desk_create", "desk_create_swo") and isinstance(tool_input, dict):
+        try:
+            return _draft_target(tool_input)
+        except DraftUnreadable:
+            return "draft=" + str(tool_input.get("draft_id")) + " | UNREADABLE: this request is denied"
     if short in ("today_configure", "account_create", "account_reset", "desk_add_demo_account", "desk_add_account", "desk_remove_account", "desk_bind_strategy", "desk_money_set", "gmail_send",
-                 "order_place", "order_replace", "order_cancel", "desk_create_swo") and isinstance(tool_input, dict):
+                 "order_place", "order_replace", "order_cancel") and isinstance(tool_input, dict):
         return " | ".join(f"{k}={json.dumps(v, ensure_ascii=False)}" for k, v in tool_input.items())
-    if short not in ("desk_create", "desk_configure") or not isinstance(tool_input, dict):
+    if short != "desk_configure" or not isinstance(tool_input, dict):
         return ""
     parts = []
     if short == "desk_configure":

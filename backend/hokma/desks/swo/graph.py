@@ -39,14 +39,15 @@ from hokma.desks.agents.debate import DebateResult, run_debate
 from hokma.desks.agents.investors import CompanyData, FilterResult
 from hokma.desks.agents.judge import APPROVALS, JudgeCase, JudgeResult, RubricReviewer, double_review, judge as run_judge
 from hokma.desks.agents.manager import (
-    DecisionLog, Learning, ManagerResult, Mandate, analyst_plan, final_facts, final_rating, learn_from_order, load_desk_mandate, select_analysts,
+    ANALYSTS, DecisionLog, Learning, ManagerResult, Mandate, analyst_plan, final_facts, final_rating, learn_from_order, load_desk_mandate, parse_mandate,
+    select_analysts,
 )
 from hokma.desks.agents.trader import Delivery, TradeContext, TradeResult, deliver, mcp_handlers, run_trader, trader_toolbox
 from hokma.desks.core.graph import END, START, ChatModel, CompiledGraph, ModelReply, StateGraph, complete_path_map
 from hokma.desks.core.safety import scrub_text
 from hokma.desks.core.signal import Signal
 from hokma.desks.core.state import DeskState, Message, initial_state, make_report
-from hokma.desks.plantel import SEATS
+from hokma.desks.plantel import SEATS, seats_for
 from hokma.desks.swo import premium_switch, regime
 from hokma.desks.swo import report as seat_report
 from hokma.desks.swo.premium_switch import PremiumSwitchClosed
@@ -70,7 +71,7 @@ NODES = ("plan", "analysts", "company_filter", "debate", "judge", "trader", "com
 
 
 class CycleError(RuntimeError):
-    """The cycle cannot start or cannot go on. `code` is stable: not_swo, no_runtime, no_mandate, no_data, no_run.
+    """The cycle cannot start or cannot go on. `code` is stable: no_profile, no_runtime, no_mandate, no_data, no_run.
 
     The message is written for the owner, in Spanish when it comes from a missing source, and says what failed and what to set up.
     `source` names the data source or the analyst it is about; `hint` is the step the owner takes (where to configure what)."""
@@ -229,6 +230,7 @@ class _Run:
     listener: Callable[[dict[str, Any]], None] | None = None     # the live feed of the panel (SPEC-028, delivery 4): one call per event
     seats: list[dict[str, Any]] = field(default_factory=list)    # the report of each seat that took part, kept in the record of the run
     calls: dict[str, tuple[str, ...]] = field(default_factory=dict)   # tools each analyst called
+    line: str = LINE                                             # the line of the desk: a desk that is not a stock options desk runs the lite cycle (SPEC-036)
 
 
 def _chat(run: _Run, key: str) -> ChatModel:
@@ -284,7 +286,7 @@ def _run_analyst(run: _Run, key: str) -> tuple[str, str, str, str]:
         return key, "", "no_data", problem
     given = (run.data.analysts.get(key) if run.data else None) or AnalystInput()
     try:
-        result = agent.run(_chat(run, agent.code), desk_id=run.desk_id, symbol=run.symbol, as_of=run.as_of, line=LINE, snapshot=given.snapshot,
+        result = agent.run(_chat(run, agent.code), desk_id=run.desk_id, symbol=run.symbol, as_of=run.as_of, line=run.line, snapshot=given.snapshot,
                            facts=given.facts, kit_root=run.rt.kit_root, handlers=given.handlers, sources=given.sources, language=run.rt.language)
     except Exception as exc:                                                   # noqa: BLE001  (an analyst that fails is an absent report)
         log.warning("analyst %s of desk %s failed: %s", key, run.desk_id, explain(exc))
@@ -367,10 +369,11 @@ def _company_filter(run: _Run, state: DeskState) -> dict[str, Any]:
 
 
 def _tribunal_snapshot(run: _Run) -> dict[str, Any]:
-    assert run.data is not None and run.filter is not None and run.log is not None
+    assert run.data is not None and run.log is not None
     snap = dict(run.data.snapshot)
-    snap["filter"] = {"blended": run.filter.blended, "confidence": run.filter.confidence, "n_used": run.filter.n_used, "reason_code": run.filter.reason_code,
-                      "passes": run.filter.passes}
+    if run.filter is not None:                                                   # the lite cycle has no company filter
+        snap["filter"] = {"blended": run.filter.blended, "confidence": run.filter.confidence, "n_used": run.filter.n_used, "reason_code": run.filter.reason_code,
+                          "passes": run.filter.passes}
     snap["prior_approved_decisions"] = [{"decision_id": d["decision_id"], "topic": d["topic"], "decided_at": d["decided_at"]}
                                         for d in run.log.approved(run.symbol, limit=5)]
     return _plain(snap)
@@ -379,7 +382,7 @@ def _tribunal_snapshot(run: _Run) -> dict[str, Any]:
 def _debate(run: _Run, state: DeskState) -> dict[str, Any]:
     """Step 4: the bull against the bear with a moderator, cut by the counter of the line. Layer 1 of the decision log keeps the raw debate."""
     run.snapshot = _tribunal_snapshot(run)
-    result = run_debate(_chat(run, "A08"), _chat(run, "A09"), _chat(run, "A10"), line=LINE, desk_id=run.desk_id, as_of=run.as_of, snapshot=run.snapshot,
+    result = run_debate(_chat(run, "A08"), _chat(run, "A09"), _chat(run, "A10"), line=run.line, desk_id=run.desk_id, as_of=run.as_of, snapshot=run.snapshot,
                         reports=dict(run.reports), kit_root=run.rt.kit_root, language=run.rt.language)
     run.debate = result
     assert run.log is not None
@@ -408,9 +411,9 @@ def _judge(run: _Run, state: DeskState) -> dict[str, Any]:
     first, second = _chat(run, "A10:review1"), _chat(run, "A10:review2")
     if first is second:
         return _stop("reviewers_not_separate")
-    kwargs = dict(line=LINE, desk_id=run.desk_id, as_of=run.as_of, kit_root=run.rt.kit_root, language=run.rt.language)
+    kwargs = dict(line=run.line, desk_id=run.desk_id, as_of=run.as_of, kit_root=run.rt.kit_root, language=run.rt.language)
     gate = double_review(_case_text(run), RubricReviewer(first, **kwargs), RubricReviewer(second, **kwargs))
-    case = JudgeCase(line=LINE, desk_id=run.desk_id, symbol=run.symbol, as_of=run.as_of, bull=run.debate.bull, bear=run.debate.bear,
+    case = JudgeCase(line=run.line, desk_id=run.desk_id, symbol=run.symbol, as_of=run.as_of, bull=run.debate.bull, bear=run.debate.bear,
                      snapshot=run.snapshot, reports=dict(run.reports), summary=run.debate.summary, ledger=run.debate.ledger)
     result = run_judge(_chat(run, "A10"), case, gate=gate, kit_root=run.rt.kit_root, language=run.rt.language)
     run.judge = result
@@ -650,13 +653,26 @@ def build_graph(run: _Run) -> CompiledGraph:
             return {**update, "trail": trail}
         return node
 
-    for name in NODES:
+    lite = run.line != LINE
+    names = NODES
+    if lite:
+        names = ("plan", "analysts", *(("debate", "judge") if has_tribunal(run.db, run.desk_id, run.line) else ()), "close")
+    for name in names:
         g.add_node(name, guarded(name))
     g.add_edge(START, "plan")
 
     def after(next_node: str) -> Callable[[DeskState], str]:
         return lambda state: "close" if state.get("stop") else next_node
 
+    if lite:
+        chain = [("plan", "analysts"), ("analysts", "debate" if "debate" in names else "close")]
+        for source, target in chain:
+            g.add_conditional_edges(source, after(target), complete_path_map(target, "close"))
+        if "debate" in names:
+            g.add_edge("debate", "judge")
+            g.add_edge("judge", "close")             # the lite cycle ends with the rating of the judge: no trader, no committee, no order
+        g.add_edge("close", END)
+        return g.compile()
     chain = (("plan", "analysts"), ("analysts", "company_filter"), ("company_filter", "debate"), ("judge", "trader"), ("trader", "committee"),
              ("committee", "manager"), ("manager", "learn"))
     for source, target in chain:
@@ -678,9 +694,40 @@ def _checkpoint_state(state: DeskState) -> dict[str, Any]:
 def _profile(db: Database, desk_id: int) -> tuple[str, str | None]:
     with db.read() as u:
         row = u.session.one("SELECT line, variant FROM desk_profile WHERE desk_id = :d", {"d": desk_id})
-    if row is None or row["line"] != LINE:
-        raise CycleError("not_swo", f"desk {desk_id} is not a {LINE} desk")
+    if row is None:
+        raise CycleError("no_profile", f"desk {desk_id} has no line")
     return row["line"], row["variant"]
+
+
+_STYLE_OF_LINE = {"DT": "intraday", "SWC": "swing_stocks", "LP": "long_term", "RF": "fixed_income"}
+
+
+def has_tribunal(db: Database, desk_id: int, line: str) -> bool:
+    """Whether the desk carries the debate and the judge (A08, A09, A10). A desk with no seat rows (made before the plantel of every line) is read as the
+    whole plantel of its line; a desk of bots, with no debate, only has its analysts."""
+    with db.read() as u:
+        codes = {r["seat_code"] for r in u.session.query("SELECT seat_code FROM desk_seats WHERE desk_id = :d AND active = 1", {"d": desk_id})}
+        count = u.session.scalar("SELECT count(*) FROM desk_seats WHERE desk_id = :d", {"d": desk_id})
+    if not count:
+        return line in ("DT", "SWC", "LP", "RF")
+    return {"A08", "A09", "A10"} <= codes
+
+
+def mandate_of(db: Database, desk_id: int, line: str) -> Mandate:
+    """The mandate of the desk. A desk of another line that never had one (made before 1.5.3) runs with the default of its style."""
+    try:
+        return load_desk_mandate(desk_id, db=db)
+    except Exception:                                                              # noqa: BLE001
+        if line == LINE or line not in _STYLE_OF_LINE:
+            raise
+        from hokma.desks import planning
+
+        with db.read() as u:
+            rows = [r["seat_code"] for r in u.session.query("SELECT seat_code FROM desk_seats WHERE desk_id = :d", {"d": desk_id})]
+        codes = rows or [s.code for s in seats_for(line, None)]
+        if not any(c in ANALYSTS.values() for c in codes):
+            raise
+        return parse_mandate(planning.default_mandate(_STYLE_OF_LINE[line], f"{line} desk", codes, None))
 
 
 def cycle_signature(desk_id: int, symbol: str, as_of: datetime) -> str:
@@ -688,13 +735,13 @@ def cycle_signature(desk_id: int, symbol: str, as_of: datetime) -> str:
 
 
 def preflight(desk_id: int, db: Database | None = None) -> CycleRuntime:
-    """What a cycle needs before it opens: the desk is a SWO desk, the runtime of the app exists and the mandate can be read. Raises
+    """What a cycle needs before it opens: the desk has a line, the runtime of the app exists and the mandate can be read. Raises
     `CycleError` with the stable code; the run is not opened. Returns the runtime to hand to `run_cycle`."""
     database = db or get_database()
-    _profile(database, desk_id)
+    line, _variant = _profile(database, desk_id)
     rt = current_runtime(desk_id)
     try:
-        load_desk_mandate(desk_id, db=database)
+        mandate_of(database, desk_id, line)
     except Exception as exc:                                                       # noqa: BLE001
         raise CycleError("no_mandate", f"desk {desk_id} has no mandate it can run with") from exc
     return rt
@@ -708,10 +755,10 @@ def run_cycle(desk_id: int, *, symbol: str, as_of: datetime, runtime: CycleRunti
     for this operation again after rejecting it. `listener` (SPEC-028, delivery 4) receives one event when the run opens (`started`), one when each step
     enters and leaves (`step`) and one at the end (`finished`, or `failed` when the graph itself broke); the record of the run stays the truth."""
     database = db or get_database()
-    _profile(database, desk_id)
+    line, _variant = _profile(database, desk_id)
     rt = runtime or current_runtime(desk_id)
     try:
-        mandate = load_desk_mandate(desk_id, db=database)
+        mandate = mandate_of(database, desk_id, line)
     except Exception as exc:                                                       # noqa: BLE001
         raise CycleError("no_mandate", f"desk {desk_id} has no mandate it can run with") from exc
     sym = symbol.strip().upper()
@@ -719,9 +766,9 @@ def run_cycle(desk_id: int, *, symbol: str, as_of: datetime, runtime: CycleRunti
     if run_id is None:
         run_id = runs.begin(desk_id, KIND, signature=signature, started_at=as_of, db=database)
     # else: the caller opened the row already (the analysis door, which counts it against its limits from that moment)
-    run = _Run(rt, database, desk_id, sym, as_of, mandate, strategy, owner_order, run_id, signature, log=DecisionLog(desk_id, db=database), listener=listener)
+    run = _Run(rt, database, desk_id, sym, as_of, mandate, strategy, owner_order, run_id, signature, log=DecisionLog(desk_id, db=database), listener=listener, line=line)
     _emit(run, {"event": "started", "as_of": as_of.isoformat(), "strategy": strategy, "steps": list(seat_report.STEPS)})
-    state = initial_state(desk_id=desk_id, symbol=sym, line=LINE, as_of=as_of, horizon=mandate.strategies[0].horizon)
+    state = initial_state(desk_id=desk_id, symbol=sym, line=line, as_of=as_of, horizon=mandate.strategies[0].horizon)
     try:
         final_state = build_graph(run).invoke(state).state
     except BaseException as exc:

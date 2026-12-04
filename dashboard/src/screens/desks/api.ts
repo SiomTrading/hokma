@@ -1,22 +1,5 @@
 import { api } from "@/api";
-import type { CreateDeskPayload, DeskList, DeskSummary, DeskTemplateDef } from "./types";
-
-/** The server names a template `key`, its agents `agent_slug` and its cap `suggested_budget`; older shapes are read too. */
-interface RawTemplate {
-  id?: string;
-  key?: string;
-  token_budget?: number | null;
-  suggested_budget?: number | null;
-  agents?: Array<{ slug?: string; agent_slug?: string; role: string; model: string }>;
-}
-
-function readTemplate(raw: RawTemplate) {
-  return {
-    id: raw.id ?? raw.key ?? "",
-    token_budget: raw.token_budget ?? raw.suggested_budget ?? null,
-    agents: (raw.agents ?? []).map((agent) => ({ slug: agent.slug ?? agent.agent_slug ?? "", role: agent.role, model: agent.model })),
-  };
-}
+import type { DeskCatalog, DeskList, DeskSummary } from "./types";
 
 export const desksApi = {
   /** The contract does not fix the envelope of the list, so a bare array and `{ desks: [...] }` are both read. */
@@ -24,14 +7,16 @@ export const desksApi = {
     const body = await api.get<DeskList | DeskSummary[]>("/api/desks");
     return Array.isArray(body) ? body : (body.desks ?? []);
   },
-  /** Templates of the wizard: roles, agent and default model of each, and the suggested budget. */
-  templates: async (): Promise<DeskTemplateDef[]> => {
-    const body = await api.get<RawTemplate[] | { templates: RawTemplate[] }>("/api/desks/templates");
-    const raw = Array.isArray(body) ? body : (body.templates ?? []);
-    return raw.map(readTemplate).filter((item) => item.id !== "custom") as DeskTemplateDef[];
+  /** What a desk can be built from (one catalog for the chat and the app): templates with members, the base plantel of a line, teams and loose agents. */
+  catalog: (params: { line?: string; variant?: string; desk?: number; query?: string } = {}) => {
+    const q = new URLSearchParams();
+    if (params.line) q.set("line", params.line);
+    if (params.variant) q.set("variant", params.variant);
+    if (params.desk !== undefined) q.set("desk_id", String(params.desk));
+    if (params.query) q.set("query", params.query);
+    const text = q.toString();
+    return api.get<DeskCatalog>(`/api/desks/catalog${text ? `?${text}` : ""}`);
   },
-  /** Creates the desk. The answer carries at least the new `id`. */
-  create: (payload: CreateDeskPayload) => api.post<{ id: number; connections?: { fallback_only?: boolean } }>("/api/desks", payload),
   /** Deletes the desk: its folder goes to the Trash and can be restored. Agents and conversations stay. */
   remove: (id: number) => api.delete<{ id: number; trash_id: number | null }>(`/api/desks/${id}`),
 };

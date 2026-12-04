@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 
 import pytest
 from b12_support import AS_OF, Engines, runtime
+from desk_draft_support import create
 from exec_support import db, desks_db, env, ready  # noqa: F401  (fixtures)
 from trader_support import C200, C210, P190, answer_json, sheet
 
@@ -37,7 +38,7 @@ def rows(world, sql, **p):
 def swo(ready, monkeypatch):
     """A SWO desk made by the tool of the owner (it is born without an account), then its own account of the simulated broker, `Sim B`, made and
     added on purpose (SPEC-027), with the chain quotes and a runtime on fake engines."""
-    out, err = call("desk_create_swo", {"name": "Options swing", "capital": 1_000_000, "owner_approved": True})
+    out, err = create(call, {"name": "Options swing", "capital": 1_000_000}, style="options_swing", tool="desk_create_swo")
     assert not err, out
     assert rows(ready, "SELECT * FROM desk_account_links WHERE desk_id = :d", d=out["desk_id"]) == []           # the tool never creates an account
     ready.swo_id = out["desk_id"]
@@ -100,11 +101,11 @@ def test_criterion_2_the_owner_creates_the_desk_with_the_tool_and_an_agent_canno
     assert rows(swo, "SELECT level FROM desk_autonomy WHERE desk_id = :d", d=swo.swo_id)[0]["level"] == 1
     assert rows(swo, "SELECT approved_by FROM desk_mandates WHERE desk_id = :d", d=swo.swo_id)[0]["approved_by"] == "owner"
     for agent in (swo.agent, "desk-chief"):
-        refused, err = call("desk_create_swo", {"name": "Another desk", "capital": 5000}, agent=agent)
+        refused, err = create(call, {"name": "Another desk", "capital": 5000}, style="options_swing", tool="desk_create_swo", agent=agent)
         assert err and refused["error_code"] == "blocked"
     assert [d["name"] for d in rows(swo, "SELECT name FROM desks WHERE name = 'Another desk'")] == []
-    again, err = call("desk_create_swo", {"name": "Options swing", "capital": 5000})
-    assert err and "already exists" in again["message"]                                    # a repeated request does not leave two desks
+    again, err = create(call, {"name": "Options swing", "capital": 5000}, style="options_swing", tool="desk_create_swo")
+    assert err and "already exists" in str(again)                                    # a repeated request does not leave two desks
 
 
 def test_criterion_2_N1_the_mesa_only_informs_and_no_order_row_is_written(swo):

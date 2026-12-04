@@ -23,20 +23,17 @@ que trabajan ahora.
 
 ## Crear una mesa
 
-Pulsa **+ Crear mesa**. Hokma pregunta "¿Cómo quieres crear la mesa?" y ofrece dos caminos.
+Pulsa **+ Crear mesa**. Se abre un chat nuevo con Hokma con el primer mensaje ya enviado. No hay formulario.
 
-### Desde una plantilla
+1. Responde qué quieres operar: el mercado y los activos.
+2. Elige el estilo: intradía, swing de acciones, swing de opciones, venta de primas, largo plazo, renta fija o bots.
+3. Elige los agentes. Hokma muestra el plantel del estilo, las plantillas (Mínima, Estándar, Con debate, A medida) y los equipos (Analistas, Debate, Comité de riesgo, Filtro de inversores, Deriva de resultados, Ejecución). Combínalos como quieras: "Estándar más el equipo de debate, sin Sam".
+4. Da las reglas: horizonte, lo que la mesa nunca hace, capital (opcional), meta mensual (opcional), presupuesto semanal de tokens y nombre.
+5. Lee el resumen que muestra Hokma y responde **sí**. El chat pide tu permiso con ese resumen, en todos los modos.
 
-Este camino crea la mesa. Tiene cuatro pasos:
+Si das todo en un solo mensaje, Hokma salta las preguntas y va al resumen. La mesa nace con las pestañas Terminal, Agentes, Operaciones, Análisis, Empresa, Calendario, Estrategias, Detalle de opciones, Reglas y Configuración, y sin cuenta.
 
-1. **Enfoque.** Nombre, qué mira la mesa, capital, objetivo mensual y mandato. El mandato es el texto que
-   todos los agentes de la mesa leen antes de cada decisión.
-2. **Equipo de agentes.** Elige una plantilla. Puedes cambiar el equipo después.
-3. **Reglas.** Muestra el presupuesto de tokens de la mesa. Las reglas de riesgo llegan en una versión posterior y la
-   pantalla lo dice.
-4. **Activos y datos.** Los símbolos que sigue la mesa (hasta 20) y las conexiones que usa.
-
-Las tres plantillas:
+Las plantillas que muestra Hokma (una plantilla suma sus miembros al plantel del estilo):
 
 | Plantilla | Agentes | Presupuesto semanal sugerido |
 |---|---|---|
@@ -49,16 +46,10 @@ Los presupuestos son un punto de partida. Puedes cambiarlos o dejar la mesa sin 
 El debate trabaja sobre barras diarias. Úsalo para preparar y revisar antes de que abra el mercado, no para decidir
 dentro de la sesión.
 
-### Créala con Hokma
-
-Este camino abre el chat de Hokma con un primer mensaje que pide la mesa. Hokma lo conversa contigo y propone los
-valores. Cuando acuerden, Hokma te pide permiso en el chat, mostrando lo que va a crear, y crea la mesa solo si lo
-apruebas. Después también puedes pedirle que cambie una mesa y te pedirá permiso otra vez. Si trabajas en el modo "Hacer todo sin preguntar", Hokma crea o cambia mesas desde el chat sin pedir permiso.
-
 ## Dentro de una mesa
 
 La barra superior muestra el selector de mesa, el capital, el resultado de hoy y el drawdown.
-Las pestañas son Terminal, Agentes, Operaciones, Reglas y Configuración.
+Las pestañas son Terminal, Agentes, Operaciones, Análisis, Reglas y Configuración (y Empresa, Calendario, Estrategias y Detalle de opciones cuando las agregas).
 
 - **Terminal.** Los activos de la mesa a la izquierda, el gráfico del activo en foco al centro, el chat con el jefe de
   mesa a la derecha y un panel Posiciones vacío abajo.

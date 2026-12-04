@@ -266,23 +266,22 @@ def test_a_run_of_another_desk_does_not_open_from_this_one(client, swo, feed):
 
 # ---- desks with no analysis ----------------------------------------------------------------------------------------------------------
 
-def test_a_desk_that_is_not_for_options_has_no_analysis_and_says_why(client, swo):
+def test_a_desk_with_no_line_has_no_analysis_and_says_why(client, swo):
     plain = service.create_desk("Futures NQ", 5000)
     found = analysis.availability(plain["id"])
-    assert found["available"] is False and found["reason"] == "not_options_desk" and found["message"] == msg("desks.err.analysis_not_options_desk")
+    assert found["available"] is False and found["reason"] == "no_profile" and found["message"] == msg("desks.err.analysis_no_profile")
     listing = client.get(f"/api/desks/{plain['id']}/analysis").json()
     assert listing["available"] is False and listing["analyses"] == [] and listing["message"]
     refused = client.post(f"/api/desks/{plain['id']}/analysis", json={"symbol": "AAPL"})
-    assert refused.status_code == 422 and refused.json()["detail"]["code"] == "analysis_unavailable" and refused.json()["detail"]["reason"] == "not_options_desk"
-    assert refused.json()["detail"]["message"] == msg("desks.err.analysis_not_options_desk")
+    assert refused.status_code == 422 and refused.json()["detail"]["code"] == "analysis_unavailable" and refused.json()["detail"]["reason"] == "no_profile"
+    assert refused.json()["detail"]["message"] == msg("desks.err.analysis_no_profile")
     added = client.post(f"/api/desks/{plain['id']}/panels", json={"id": "analysis"})
     assert added.status_code == 422 and added.json()["detail"]["code"] == "analysis_unavailable"
-    assert "analysis" not in client.get(f"/api/desks/{plain['id']}").json()["panels"]
     ok = client.post(f"/api/desks/{swo.swo_id}/panels", json={"id": "analysis"})
     assert ok.status_code == 201 and "analysis" in ok.json()["panels"] and ok.json()["panels"].index("analysis") < ok.json()["panels"].index("rules")
     assert client.delete(f"/api/desks/{swo.swo_id}/panels/analysis").status_code == 200
     tool, err = call("desk_analysis_start", {"desk_id": plain["id"], "symbol": "AAPL"})
-    assert err and tool["error_code"] == "blocked" and msg("desks.err.analysis_not_options_desk") in tool["message"]
+    assert err and tool["error_code"] == "blocked" and msg("desks.err.analysis_no_profile") in tool["message"]
 
 
 # ---- the chat socket ---------------------------------------------------------------------------------------------------------------

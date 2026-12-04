@@ -252,10 +252,12 @@ def test_SKL_009_a_proposal_the_owner_rejected_is_not_opened_again_without_his_o
     assert ordered.proposal_id is not None and ordered.exec_status == "awaiting_owner"
 
 
-def test_AH_22_a_desk_that_is_not_swo_and_a_missing_runtime_are_refused(swo):
+def test_AH_22_a_desk_with_no_line_and_a_missing_runtime_are_refused(swo):
+    with swo.db.write() as u:
+        u.session.execute("DELETE FROM desk_profile WHERE desk_id = :d", {"d": swo.desk_id})            # the desk of the fixture has a line: take it away
     with pytest.raises(CycleError) as exc:
         run_cycle(swo.desk_id, symbol="AAPL", as_of=AS_OF, runtime=runtime(swo, Engines()), db=swo.db)
-    assert exc.value.code == "not_swo"
+    assert exc.value.code == "no_profile"
     with pytest.raises(CycleError) as missing:
         run_cycle(swo.swo_id, symbol="AAPL", as_of=AS_OF, db=swo.db)
     assert missing.value.code == "no_runtime"

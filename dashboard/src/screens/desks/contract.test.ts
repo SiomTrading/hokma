@@ -14,14 +14,15 @@ afterEach(() => vi.unstubAllGlobals());
 
 /** What the real server sends (backend/hokma/desks), read as the screens need it. */
 describe("the shapes the desks server really sends", () => {
-  it("templates: key, suggested_budget and agent_slug become id, token_budget and slug, and custom is left out", async () => {
-    answer({
-      templates: [
-        { key: "minimal", name: "n", description: "d", suggested_budget: 150000, agents: [{ agent_slug: "desk-chief", role: "chief", model: "sonnet" }] },
-        { key: "custom", name: "n", description: "d", suggested_budget: null, agents: [{ agent_slug: "desk-chief", role: "chief", model: "sonnet" }] },
-      ],
-    });
-    expect(await desksApi.templates()).toEqual([{ id: "minimal", token_budget: 150000, agents: [{ slug: "desk-chief", role: "chief", model: "sonnet" }] }]);
+  it("catalog: GET /api/desks/catalog with the line, the variant, the desk and the query", async () => {
+    const body = { line: "SWO", variant: "pead", styles: [], templates: [], base_plantel: [{ code: "A23", slug: "earnings-drift", name: "Drew", role: "signals", model: "sonnet", in_desk: false }], teams: [], agents: [], agents_total: 0 };
+    const seen: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      seen.push(String(url));
+      return json(body);
+    }));
+    expect(await desksApi.catalog({ line: "SWO", variant: "pead", desk: 7, query: "drift" })).toEqual(body);
+    expect(seen).toEqual(["/api/desks/catalog?line=SWO&variant=pead&desk_id=7&query=drift"]);
   });
 
   it("agents: agent_slug and status are read, and the server's own role keys are not shown as text", async () => {

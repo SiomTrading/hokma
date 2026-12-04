@@ -139,6 +139,6 @@ describe("desks texts", () => {
     stubApi(() => json({ desks: [desk({ id: 7, name: "NQ futures" })] }));
     renderShell();
     await userEvent.click(await within(menu()).findByRole("button", { name: /NQ futures/ }));
-    expect(within(await screen.findByRole("tablist")).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Terminal", "Agents", "Operations", "Rules", "Settings"]);
+    expect(within(await screen.findByRole("tablist")).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Terminal", "Agents", "Operations", "Analysis", "Rules", "Settings"]);
   });
 });

@@ -75,33 +75,26 @@ export type DeskRole =
   | "chief" | "data" | "risk" | "research" | "signals" | "execution" | "reviewer"
   | "bull" | "bear" | "judge" | "strategy_dev" | "custom";
 
-/** One member of a template: which agent, in which role, with which default model. */
-export interface TemplateAgent {
+/** One seat or member in the catalog of a desk. */
+export interface CatalogMember {
   slug: string;
-  role: DeskRole;
-  model: DeskModel;
-}
-
-/** Templates the wizard offers. `custom` only exists for desks that were changed after creation. */
-export type WizardTemplate = Exclude<DeskTemplate, "custom">;
-
-/** Contract of `GET /api/desks/templates`. */
-export interface DeskTemplateDef {
-  id: WizardTemplate;
-  agents: TemplateAgent[];
-  /** Suggested weekly token budget. Null means no cap. */
-  token_budget: number | null;
-}
-
-/** Body of `POST /api/desks`. */
-export interface CreateDeskPayload {
   name: string;
-  focus: string | null;
-  objective_pct?: number;
-  mandate?: string;
-  template: WizardTemplate;
-  assets: string[];
-  token_budget?: number;
+  role: string;
+  model: string;
+  in_desk?: boolean;
+  code?: string;
+}
+
+/** Contract of `GET /api/desks/catalog`: the same catalog the chat tool `desk_catalog_list` returns. */
+export interface DeskCatalog {
+  line: string | null;
+  variant: string | null;
+  styles: Array<{ key: string; name: string; line: string; variant: string | null }>;
+  templates: Array<{ key: string; name: string; description: string; suggested_budget: number | null; members: CatalogMember[] }>;
+  base_plantel: CatalogMember[];
+  teams: Array<{ key: string; name: string; description: string; seats: CatalogMember[] }>;
+  agents: Array<{ slug: string; name: string; description: string; status: string; in_desk: boolean }>;
+  agents_total: number;
 }
 
 /** Limits of the desk fields, the same ones the database enforces. */

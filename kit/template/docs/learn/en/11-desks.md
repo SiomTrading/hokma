@@ -22,19 +22,17 @@ working now.
 
 ## Create a desk
 
-Press **+ Create desk**. Hokma asks "How do you want to create the desk?" and offers two ways.
+Press **+ Create desk**. A new chat with Hokma opens with the first message already sent. There is no form.
 
-### From a template
+1. Answer what you want to trade: the market and the assets.
+2. Choose the style: intraday, swing of stocks, options swing, premium selling, long term, fixed income or bots.
+3. Choose the agents. Hokma shows the plantel of the style, the templates (Minimal, Standard, With debate, Custom) and the teams (Analysts, Debate, Risk committee, Investor filter, Earnings drift, Execution). Combine them as you like: "Standard plus the debate team, without Sam".
+4. Give the rules: horizon, what the desk never does, capital (optional), monthly goal (optional), weekly token budget and name.
+5. Read the summary Hokma shows and answer **yes**. The chat asks for your permission with that summary, in every mode.
 
-This way creates the desk. It has four steps:
+If you give everything in one message, Hokma skips the questions and goes to the summary. The desk is born with the tabs Terminal, Agents, Operations, Analysis, Company, Calendar, Strategies, Option detail, Rules and Settings, and with no account.
 
-1. **Focus.** Name, what the desk looks at, capital, monthly objective and mandate. The mandate is the text
-   every agent of the desk reads before each decision.
-2. **Team of agents.** Choose a template. You can change the team later.
-3. **Rules.** Shows the token budget of the desk. The risk rules arrive in a later version and the screen says so.
-4. **Assets and data.** The symbols the desk follows (up to 20) and the connections it uses.
-
-The three templates:
+The templates that Hokma shows (a template adds its members to the plantel of the style):
 
 | Template | Agents | Suggested weekly budget |
 |---|---|---|
@@ -47,16 +45,10 @@ The budgets are a starting point. You can change them or leave the desk without 
 The debate works on daily bars. Use it to prepare and review before the market opens, not to decide inside the
 session.
 
-### Create it with Hokma
-
-This way opens the Hokma chat with a first message that asks for the desk. Hokma talks it over with you and proposes the
-values. When you agree, Hokma asks for your permission in the chat, showing what it will create, and creates the desk
-only after you approve. You can also ask it later to change a desk, and it asks for permission again. If you work in the "Do everything without asking" mode, Hokma creates or changes desks from the chat without asking for permission.
-
 ## Inside a desk
 
 The top bar shows the desk selector, the capital, the result of today and the drawdown. The tabs
-are Terminal, Agents, Operations, Rules and Settings.
+are Terminal, Agents, Operations, Analysis, Rules and Settings (and Company, Calendar, Strategies and Option detail when you add them).
 
 - **Terminal.** The assets of the desk on the left, the chart of the asset in focus in the center, the chat with the
   desk chief on the right and an empty Positions panel below.

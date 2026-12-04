@@ -1,9 +1,9 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button, cx, EmptyState, ErrorState, Loading } from "@/design";
 import { useI18n } from "@/i18n";
 import { useShell } from "@/shell/useShell";
 import { BrokerView } from "./BrokerView";
-import { askHokmaForDesk, CreateDeskModal } from "./CreateDeskModal";
+import { askHokmaForDesk } from "./askHokma";
 import { DeskCard } from "./DeskCard";
 import { formatBalance, formatCapital, formatResult, resultTone } from "./format";
 import { refreshDesks, useDesks } from "./store";
@@ -12,7 +12,7 @@ import { accountsOf } from "./types";
 import type { DeskAccount, DeskSummary } from "./types";
 
 interface Props {
-  /** Opens the creation flow right away (the "New desk" row of the menu). */
+  /** Opens the chat that creates a desk right away (the "New desk" row of the menu). */
   openCreate?: boolean;
 }
 
@@ -35,7 +35,13 @@ export function FundView({ openCreate = false }: Props) {
   const { t, locale } = useI18n();
   const shell = useShell();
   const { desks, loaded, loading, error } = useDesks();
-  const [creating, setCreating] = useState(openCreate);
+  const asked = useRef(false);
+  useEffect(() => {
+    if (openCreate && !asked.current) {
+      asked.current = true;
+      askHokmaForDesk(shell, t);
+    }
+  }, [openCreate, shell, t]);
   const [section, setSection] = useState<"fund" | "broker">("fund");
   const totals = fundTotals(desks);
   const pct = totals.capital > 0 ? (totals.today / totals.capital) * 100 : 0;
@@ -47,7 +53,7 @@ export function FundView({ openCreate = false }: Props) {
   else if (desks.length === 0) {
     desksBody = (
       <EmptyState icon="desks" title={t("desks.fund.empty.title")} description={t("desks.fund.empty.text")}
-        action={<Button variant="primary" onClick={() => setCreating(true)}>{t("desks.fund.empty.button")}</Button>} />
+        action={<Button variant="primary" onClick={() => askHokmaForDesk(shell, t)}>{t("desks.fund.empty.button")}</Button>} />
     );
   } else {
     desksBody = (
@@ -79,8 +85,7 @@ export function FundView({ openCreate = false }: Props) {
             </button>
           </div>
           <span className="desk-hdr-actions">
-            <Button onClick={() => askHokmaForDesk(shell, t)}>{t("desks.create.askHokma")}</Button>
-            <Button variant="primary" onClick={() => setCreating(true)}>{t("desks.create.button")}</Button>
+            <Button variant="primary" onClick={() => askHokmaForDesk(shell, t)}>{t("desks.create.button")}</Button>
           </span>
         </div>
         {section === "fund" && loaded ? (
@@ -116,7 +121,6 @@ export function FundView({ openCreate = false }: Props) {
           </>
         )}
       </div>
-      {creating ? <CreateDeskModal onClose={() => setCreating(false)} /> : null}
     </section>
   );
 }

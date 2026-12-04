@@ -742,6 +742,8 @@ class ChatSession:
                           stream.summarize_tool(tool, ev.get("input")),
                           time.time() + self.engine.permission_timeout)
         self.pending[request_id] = pending
+        if stream.draft_unreadable(tool, ev.get("input")):
+            pending.future.set_result(("deny", "unreadable"))             # a desk is never approved without its whole draft on screen
         who = next((w for w in (t.agent_of_step(pending.tool_use_id) for t in trackers or []) if w), None)
         await self.emit({"turn_id": turn_id, **pending.event(), **({"agent": who} if who else {})})
         waiter = asyncio.create_task(self._await_decision(eng, pending))
@@ -758,7 +760,7 @@ class ChatSession:
         self.pending.pop(pending.request_id, None)
         allow = decision == "allow"
         reason = {"human": "The owner rejected this action.", "timeout": "No answer from the owner in time.",
-                  "stop": "The owner stopped the turn."}.get(by, "The action was cancelled.")
+                  "stop": "The owner stopped the turn.", "unreadable": "The draft of this desk cannot be shown, so it is not created."}.get(by, "The action was cancelled.")
         try:
             await eng.answer_permission(pending.request_id, allow, reason, pending.input)  # type: ignore[call-arg]
         except OSError:

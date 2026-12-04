@@ -3,7 +3,7 @@
 The catalog is one list here and one list in `dashboard/src/screens/desks/panels.ts`; every delivery that adds a panel adds it to both.
 `rules`, `agents` and `config` are fixed: they can move but never leave. The rest can be added and removed, by hand or by the chief
 (the chief may do it without asking: a panel moves no money and no rule). `desks.layout` holds a JSON text `{"panels": [...]}`;
-NULL means DEFAULT, the five panels of every desk before this delivery.
+NULL means DEFAULT, the six panels of a desk (Analysis since 1.5.3).
 """
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from hokma.desks.errors import DeskError
 
 CATALOG = ("terminal", "agents", "operations", "rules", "config", "company", "calendar", "analysis", "strategies", "option_detail")
 FIXED = ("rules", "agents", "config")
-DEFAULT = ("terminal", "agents", "operations", "rules", "config")
+DEFAULT = ("terminal", "agents", "operations", "analysis", "rules", "config")
 
 
 def resolve(raw: str | None) -> list[str]:

@@ -14,7 +14,7 @@ An analysis is one cycle of `graph.run_cycle`. This module is the door the Analy
   when the run has not started in this process yet.
 - `get` and `list_runs` read the record of the runs (`run_records`) and the door of execution; nothing is saved twice.
 
-A desk that is not a stock options desk has no cycle: the analysis is unavailable there, with its reason, and goes on in the chat of the chief.
+A desk that is not a stock options desk runs the lite cycle (SPEC-036): the analysts, and the debate and the judge when the desk carries them. It sends no order.
 Nothing here sends an order: the cycle hands its proposal to the door of execution, and the owner decides there.
 """
 from __future__ import annotations
@@ -84,8 +84,8 @@ def watch_key(desk_id: int) -> str:
 # ---- what can be analyzed -----------------------------------------------------------------------------------------------------------
 
 def availability(desk_id: int, *, db: Database | None = None) -> dict[str, Any]:
-    """Whether the desk has an analysis: only a stock options desk runs the cycle of agents. Otherwise the reason, for the panel to show it
-    disabled with its motive (the analysis then goes on in the chat of the chief)."""
+    """Whether the desk has an analysis: every desk with a line runs a cycle of agents (a desk that is not a stock options desk runs the lite one: the
+    analysts and, when it carries them, the debate and the judge). Otherwise the reason, for the panel to show it disabled with its motive."""
     database = db or get_database()
     with database.read() as u:
         try:
@@ -95,8 +95,8 @@ def availability(desk_id: int, *, db: Database | None = None) -> dict[str, Any]:
         row = u.session.one("SELECT line FROM desk_profile WHERE desk_id = :d", {"d": desk_id})
     if getattr(desk, "status", "") == "archived":
         return _unavailable("desk_archived")
-    if row is None or row["line"] != graph.LINE:
-        return _unavailable("not_options_desk")
+    if row is None:
+        return _unavailable("no_profile")
     return {"available": True, "reason": None, "message": None}
 
 

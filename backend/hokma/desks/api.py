@@ -46,18 +46,6 @@ class TokenRoute(APIRoute):
 router = APIRouter(route_class=TokenRoute)
 
 
-class NewDesk(BaseModel):
-    name: Any
-    capital: Any = None                       # the old way, a desk without account; the app sends `account`
-    account: Any = None                       # {"mode": "new", "initial_capital": n} or {"mode": "existing", "account_id": n}
-    focus: Any = None
-    template: Any = "standard"
-    objective_pct: Any = None
-    mandate: Any = None
-    assets: Any = None
-    token_budget: Any = None
-
-
 class DeskChanges(BaseModel):
     name: Any = None
     focus: Any = None
@@ -154,14 +142,6 @@ def list_desks(include_archived: bool = Query(default=False)) -> dict:
     return {"desks": service.list_desks(include_archived=include_archived)}
 
 
-@router.post("/api/desks", status_code=201)
-def create_desk(body: NewDesk) -> dict:
-    service.check_symbols(body.assets)
-    return service.create_desk(body.name, body.capital, account=body.account, focus=body.focus, template=body.template,
-                               objective_pct=body.objective_pct, mandate=body.mandate, assets=body.assets,
-                               token_budget=body.token_budget)
-
-
 @router.get("/api/runs/active")
 def active_runs() -> dict:
     return service.active_runs()
@@ -170,6 +150,17 @@ def active_runs() -> dict:
 @router.get("/api/desks/templates")          # before the `{desk_id}` routes
 def list_templates() -> dict:
     return {"templates": service.list_templates()}
+
+
+@router.get("/api/desks/catalog")            # before the `{desk_id}` routes
+def catalog_of(line: str | None = None, variant: str | None = None, desk_id: int | None = None, query: str | None = None, style: str | None = None) -> dict:
+    """The catalog the chat shows (`desk_catalog_list`): templates, base plantel, teams and agents. One function for both doors."""
+    from hokma.desks import catalog
+
+    try:
+        return catalog.listing(line, variant, desk_id, query, style=style)
+    except ValueError as exc:
+        raise DeskError("bad_template", 400) from exc
 
 
 # ---- one desk -------------------------------------------------------------------------------

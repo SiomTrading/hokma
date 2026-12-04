@@ -53,11 +53,20 @@ _MESSAGES: dict[str, Callable[[], str]] = {
     "saved_strategies_full": lambda: t("desks.err.saved_strategies_full"),
     "strategy_version_unavailable": lambda: t("desks.err.strategy_version_unavailable"),
     "saved_strategy_not_found": lambda: t("desks.err.saved_strategy_not_found"),
+    "bad_style": lambda: t("desks.err.bad_style"),
+    "bad_team": lambda: t("desks.err.bad_team"),
+    "bad_seat": lambda: t("desks.err.bad_seat"),
+    "analyst_required": lambda: t("desks.err.analyst_required"),
+    "draft_required": lambda: t("desks.err.draft_required"),
+    "draft_not_found": lambda: t("desks.err.draft_not_found"),
+    "draft_used": lambda: t("desks.err.draft_used"),
+    "draft_outdated": lambda: t("desks.err.draft_outdated"),
+    "desk_agent_blocked": lambda: t("desks.err.desk_agent_blocked"),
 }
 
 # Why a desk has no analysis (SPEC-028, delivery 4): the reason shown to the owner instead of the generic message.
 _ANALYSIS_REASONS: dict[str, Callable[[], str]] = {
-    "not_options_desk": lambda: t("desks.err.analysis_not_options_desk"),
+    "no_profile": lambda: t("desks.err.analysis_no_profile"),
     "desk_archived": lambda: t("desks.err.analysis_desk_archived"),
     "no_runtime": lambda: t("desks.err.analysis_no_runtime"),
 }

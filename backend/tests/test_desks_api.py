@@ -6,7 +6,9 @@ from fastapi.testclient import TestClient
 
 from hokma.agents.api import create_router as agents_router
 from hokma.db import Actor
+from hokma.desks import service
 from hokma.desks.api import router as desks_router
+from hokma.desks.errors import DeskError
 from hokma.rpc.ws import SESSION_TOKEN
 
 SLUGS = ("desk-chief", "hugo", "risk", "iris", "signals", "axel", "vera", "bull-case", "bear-case", "judge")
@@ -35,26 +37,15 @@ def client(desks_db):
         yield c
 
 
-def test_post_with_a_new_demo_account_creates_it_and_the_capital_comes_from_it(client, desks_db):
-    res = client.post("/api/desks", json={"name": "Con cuenta", "template": "minimal", "account": {"mode": "new", "initial_capital": 25000}})
-    assert res.status_code == 201
-    body = res.json()
-    assert body["capital"] == 25000 and body["accounts"][0]["name"] == "Con cuenta demo" and body["accounts"][0]["initial_capital"] == 25000
-
-
-def test_post_without_money_and_with_a_bad_account_are_refused(client):
-    free = client.post("/api/desks", json={"name": "Sin plata", "template": "minimal"})                          # SPEC-027: no money is asked to create
-    assert free.status_code == 201 and free.json()["capital"] is None and free.json()["accounts"] == []
-    bad = client.post("/api/desks", json={"name": "Mala", "template": "minimal", "account": {"mode": "existing", "account_id": 999}})
-    assert bad.status_code == 404 and bad.json()["detail"]["code"] == "account_not_found"
-    assert [d["name"] for d in client.get("/api/desks").json()["desks"]] == ["Sin plata"]               # the bad one left nothing
+def test_no_route_creates_a_desk_only_the_draft_of_the_chat_does(client, desks_db):
+    """Task 3569: a desk is made from a draft the owner saw and approved; the old POST is gone."""
+    res = client.post("/api/desks", json={"name": "Sin borrador", "template": "minimal"})
+    assert res.status_code == 405
+    assert client.get("/api/desks").json()["desks"] == []
 
 
 def new_desk(client, name="Futuros NQ", **kw):
-    body = {"name": name, "capital": 10000, "template": "minimal", **kw}
-    res = client.post("/api/desks", json=body)
-    assert res.status_code == 201, res.text
-    return res.json()
+    return service.create_desk(name, kw.pop("capital", 10000), template=kw.pop("template", "minimal"), **kw)
 
 
 def code(res):
@@ -63,7 +54,7 @@ def code(res):
 
 # ------------------------------------------------------------------------------------------ token
 
-ROUTES = [("get", "/api/desks"), ("post", "/api/desks"), ("get", "/api/desks/templates"), ("get", "/api/desks/1"),
+ROUTES = [("get", "/api/desks"), ("get", "/api/desks/templates"), ("get", "/api/desks/1"),
           ("patch", "/api/desks/1"), ("put", "/api/desks/1/assets"), ("get", "/api/desks/1/connections"),
           ("put", "/api/desks/1/connections/coinbase"), ("get", "/api/desks/1/agents"),
           ("post", "/api/desks/1/agents"), ("put", "/api/desks/1/agents/hugo"),
@@ -125,18 +116,20 @@ def test_create_errors_have_stable_codes(client):
              ({"name": "x", "capital": 1000, "assets": ["A", "A"]}, 400, "bad_assets"),
              ({"name": "x", "capital": 1000, "assets": "NQ"}, 400, "bad_assets")]
     for body, status, expected in cases:
-        res = client.post("/api/desks", json=body)
-        assert (res.status_code, code(res)) == (status, expected), body
-        assert res.json()["detail"]["message"]
-    assert client.post("/api/desks", json={"capital": 1000}).status_code == 422       # name missing
+        with pytest.raises(DeskError) as err:
+            service.check_symbols(body.get("assets"))
+            service.create_desk(body["name"], body.get("capital"), template=body.get("template", "standard"), token_budget=body.get("token_budget"),
+                                objective_pct=body.get("objective_pct"), assets=body.get("assets"))
+        assert (err.value.status, err.value.code) == (status, expected), body
     assert client.get("/api/desks").json()["desks"] == []                              # nothing was left behind
 
 
 def test_missing_agents_give_409(client, desks_db):
     with desks_db.write() as u:
         u.session.execute("DELETE FROM agents WHERE slug = 'judge'")
-    res = client.post("/api/desks", json={"name": "Debate", "capital": 1000, "template": "debate"})
-    assert res.status_code == 409 and code(res) == "agent_missing"
+    with pytest.raises(DeskError) as err:
+        service.create_desk("Debate", 1000, template="debate")
+    assert (err.value.status, err.value.code) == (409, "agent_missing")
 
 
 def test_unknown_desk_is_404_everywhere(client):
@@ -385,10 +378,7 @@ def test_messages_follow_the_language(client, desks_db):
 
 
 def test_assets_order_route_saves_the_order(client):
-    made = client.post("/api/desks", json={"name": "Orden", "capital": 10000, "template": "minimal",
-                                           "assets": ["NQ", "ES"]})
-    assert made.status_code == 201, made.text
-    did = made.json()["id"]
+    did = service.create_desk("Orden", 10000, template="minimal", assets=["NQ", "ES"])["id"]
     res = client.put(f"/api/desks/{did}/assets/order", json={"assets": ["ES", "NQ"]})
     assert res.status_code == 200, res.text
     assert [a["symbol"] for a in res.json()["assets"]] == ["ES", "NQ"]

@@ -18,7 +18,7 @@ from hokma.desks.api import router as desks_router
 from hokma.kit import hokma_tools
 from hokma.rpc.ws import SESSION_TOKEN
 
-DEFAULT = ["terminal", "agents", "operations", "rules", "config"]
+DEFAULT = ["terminal", "agents", "operations", "analysis", "rules", "config"]
 
 
 @pytest.fixture
@@ -57,7 +57,7 @@ def test_the_migration_adds_a_null_layout_and_the_way_back_takes_it_off(env):
 
 # ---- the logic ---------------------------------------------------------------------------------------------------------------------
 
-def test_without_a_layout_a_desk_has_the_five_panels_of_before():                      # P4
+def test_without_a_layout_a_desk_has_the_six_panels_with_analysis():                      # P4
     assert panels.resolve(None) == DEFAULT and panels.resolve("") == DEFAULT and panels.resolve("not json") == DEFAULT
 
 
@@ -66,7 +66,7 @@ def test_a_damaged_layout_never_loses_a_fixed_panel_and_drops_what_it_does_not_k
 
 
 def test_a_new_panel_enters_before_the_fixed_ones():
-    assert panels.with_added(DEFAULT, "company") == ["terminal", "company", "agents", "operations", "rules", "config"]
+    assert panels.with_added(DEFAULT, "company") == ["terminal", "company", "agents", "operations", "analysis", "rules", "config"]
     assert panels.with_added(["rules", "agents", "config", "terminal"], "company") == ["company", "rules", "agents", "config", "terminal"]
     assert panels.with_added(DEFAULT, "terminal") == DEFAULT                              # already there: nothing moves
 
@@ -78,9 +78,9 @@ def test_add_company_and_remove_operations_survive_a_reload_and_stay_in_that_des
     assert panels_of(client, one["id"]) == DEFAULT == panels_of(client, two["id"])
     assert client.post(f"/api/desks/{one['id']}/panels", json={"id": "company"}).status_code == 201
     assert client.delete(f"/api/desks/{one['id']}/panels/operations").status_code == 200
-    assert panels_of(client, one["id"]) == ["terminal", "company", "agents", "rules", "config"]
+    assert panels_of(client, one["id"]) == ["terminal", "company", "agents", "analysis", "rules", "config"]
     assert panels_of(client, two["id"]) == DEFAULT
-    assert client.get("/api/desks").json()["desks"][0]["layout"] == {"panels": ["terminal", "company", "agents", "rules", "config"]}
+    assert client.get("/api/desks").json()["desks"][0]["layout"] == {"panels": ["terminal", "company", "agents", "analysis", "rules", "config"]}
 
 
 def test_the_fixed_panels_cannot_be_removed_and_a_bad_name_is_refused(client, desks_db):                         # P3
@@ -129,7 +129,7 @@ def test_the_chief_adds_and_removes_a_panel_at_once_without_asking(client, desks
 
     assert not any("panel" in x for x in modes.ALWAYS_ASK)                            # no permission question in auto mode
     out, err = run("desk_panel_add", {"desk_id": desk["id"], "panel": "company"})
-    assert not err and out["panels"] == ["terminal", "company", "agents", "operations", "rules", "config"]
+    assert not err and out["panels"] == ["terminal", "company", "agents", "operations", "analysis", "rules", "config"]
     assert panels_of(client, desk["id"]) == out["panels"]                             # the screen reads the same thing
     out, err = run("desk_panel_remove", {"desk_id": desk["id"], "panel": "operations"})
     assert not err and "operations" not in out["panels"]

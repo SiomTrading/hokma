@@ -64,7 +64,7 @@ function Harness({ initial }: { initial: DeskSummary }) {
 }
 
 describe("order of the panels", () => {
-  it("a desk without layout has the five of before, in their order", () => {
+  it("a desk without layout has the six panels, Analysis included, in their order", () => {
     expect(panelsOf({})).toEqual([...DEFAULT_PANELS]);
     expect(panelsOf({ panels: null })).toEqual([...DEFAULT_PANELS]);
   });
@@ -75,22 +75,23 @@ describe("order of the panels", () => {
   });
 
   it("moves one place and stops at the ends; a drop lands before or after its target", () => {
-    expect(moveBy([...DEFAULT_PANELS], "config", -1)).toEqual(["terminal", "agents", "operations", "config", "rules"]);
+    expect(moveBy([...DEFAULT_PANELS], "config", -1)).toEqual(["terminal", "agents", "operations", "analysis", "config", "rules"]);
     expect(moveBy([...DEFAULT_PANELS], "terminal", -1)).toEqual([...DEFAULT_PANELS]);
     expect(moveBy([...DEFAULT_PANELS], "config", 1)).toEqual([...DEFAULT_PANELS]);
-    expect(dropAt([...DEFAULT_PANELS], "rules", "terminal", true)).toEqual(["rules", "terminal", "agents", "operations", "config"]);
-    expect(dropAt([...DEFAULT_PANELS], "terminal", "config", false)).toEqual(["agents", "operations", "rules", "config", "terminal"]);
+    expect(dropAt([...DEFAULT_PANELS], "rules", "terminal", true)).toEqual(["rules", "terminal", "agents", "operations", "analysis", "config"]);
+    expect(dropAt([...DEFAULT_PANELS], "terminal", "config", false)).toEqual(["agents", "operations", "analysis", "rules", "config", "terminal"]);
   });
 });
 
 describe("the tabs of a desk", () => {
-  it("P4: shows the five tabs of before when the desk has no layout, and only the removable ones have an x", () => {
+  it("P4: shows the six tabs when the desk has no layout, and only the removable ones have an x", () => {
     stubApi();
     renderWithApp(<DeskScreen desk={desk()} desks={[desk()]} tabKey="k" />);
     expect(labels()).toEqual(names(DEFAULT_PANELS));
     expect(screen.getAllByRole("button", { name: /^Quitar / }).map((b) => b.getAttribute("aria-label"))).toEqual([
       t("desks.panels.remove", { name: t("desks.tab.terminal") }),
       t("desks.panels.remove", { name: t("desks.tab.operations") }),
+      t("desks.panels.remove", { name: t("desks.tab.analysis") }),
     ]);
   });
 
@@ -114,7 +115,7 @@ describe("the tabs of a desk", () => {
     const calls = stubApi();
     renderWithApp(<DeskScreen desk={desk()} desks={[desk()]} tabKey="k" />);
     await userEvent.click(screen.getByRole("button", { name: t("desks.panels.remove", { name: t("desks.tab.operations") }) }));
-    expect(labels()).toEqual(names(["terminal", "agents", "rules", "config"]));
+    expect(labels()).toEqual(names(["terminal", "agents", "analysis", "rules", "config"]));
     await waitFor(() => expect(calls.find((c) => c.method === "DELETE")).toMatchObject({ url: "/api/desks/1/panels/operations" }));
   });
 
@@ -125,9 +126,9 @@ describe("the tabs of a desk", () => {
     expect(config).toHaveAttribute("aria-keyshortcuts", expect.stringContaining("Control+Shift+ArrowLeft"));
     config.focus();
     await userEvent.keyboard("{Control>}{Shift>}{ArrowLeft}{/Shift}{/Control}");
-    expect(labels()).toEqual(names(["terminal", "agents", "operations", "config", "rules"]));
-    await waitFor(() => expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ panels: ["terminal", "agents", "operations", "config", "rules"] }));
-    expect(screen.getAllByRole("status").filter((el) => el.textContent === t("desks.panels.moved", { name: t("desks.tab.config"), pos: "4", total: "5" }))).toHaveLength(1);
+    expect(labels()).toEqual(names(["terminal", "agents", "operations", "analysis", "config", "rules"]));
+    await waitFor(() => expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ panels: ["terminal", "agents", "operations", "analysis", "config", "rules"] }));
+    expect(screen.getAllByRole("status").filter((el) => el.textContent === t("desks.panels.moved", { name: t("desks.tab.config"), pos: "5", total: "6" }))).toHaveLength(1);
     expect(screen.getByRole("tab", { name: t("desks.tab.config") })).toHaveFocus();                    // the focus stays on the tab that moved
   });
 
@@ -145,8 +146,8 @@ describe("the tabs of a desk", () => {
     fireEvent.dragStart(rules);
     at("dragOver", 10);
     at("drop", 10);
-    expect(labels()).toEqual(names(["rules", "terminal", "agents", "operations", "config"]));
-    await waitFor(() => expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ panels: ["rules", "terminal", "agents", "operations", "config"] }));
+    expect(labels()).toEqual(names(["rules", "terminal", "agents", "operations", "analysis", "config"]));
+    await waitFor(() => expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ panels: ["rules", "terminal", "agents", "operations", "analysis", "config"] }));
   });
 
   it("a move that the server refuses goes back to the order it had and says so", async () => {

@@ -52,12 +52,13 @@ def test_english_guide_is_english():
     assert not NON_ENGLISH.search(_read("docs", "learn", "en", "11-desks.md"))
 
 
-def test_claude_section_creates_with_permission_and_names_only_real_slugs():
+def test_claude_section_creates_by_conversation_and_does_not_write_the_list_of_templates():
     section = _read("CLAUDE.md").split("## Money desks", 1)[1]
     assert "do not create anything" not in section and "never answer that you cannot" in section
     for slug in ("desk-chief", "hugo", "risk", "iris", "signals", "axel", "vera", "bull-case", "bear-case", "judge"):
-        assert f"`{slug}`" in section
-    assert "`desk_create`" in section and "`desk_configure`" in section
+        assert f"`{slug}`" not in section                 # the catalog (desk_catalog_list) is the one list of agents, never a fixed one in the prompt (SPEC-036-A1, FR-010)
+    for tool in ("`desk_catalog_list`", "`desk_dry_run`", "`desk_create`", "`desk_configure`"):
+        assert tool in section
 
 
 def test_hokma_table_lists_the_six_desk_agents_once_each():

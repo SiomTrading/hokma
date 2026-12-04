@@ -22,12 +22,12 @@ from hokma.agents import files as agent_files
 from hokma.db import Database, DbError, get_database
 from hokma.db.repos.projects import slugify
 from hokma.db.timeutil import utcnow
-from hokma.desks import service
+from hokma.desks import panels, service
 from hokma.desks.agents.manager import Mandate, analyst_plan, load_mandate, parse_mandate
 from hokma.desks.core.skills import SkillError, parse_skill, split_frontmatter
 from hokma.desks.core.spec_loader import SpecError
 from hokma.desks.errors import DeskError
-from hokma.desks.plantel import SWO_VARIANTS, Seat, seat_file, seats_for
+from hokma.desks.plantel import SEATS, SWO_VARIANTS, Seat, seat_file, seats_for
 from hokma.docs import diskfolders
 from hokma.i18n import t
 from hokma.kit import safefs
@@ -37,6 +37,7 @@ from hokma.projects import service as projects
 from hokma.projects.errors import ProjectError
 
 LINE = "SWO"
+DESK_FILE = "DESK.md"
 TEAM_DIR = "team"
 MAX_SKILLS_PER_SEAT = 12
 MAX_FILE_BYTES = 200_000
@@ -65,15 +66,15 @@ def _read_kit_file(path: Path) -> str:
         raise DeskError("agent_missing", 409) from exc
 
 
-def _load_member(seat: Seat, kit_root: Path) -> _Member:
+def _load_member(seat: Seat, kit_root: Path, line: str = LINE) -> _Member:
     text = _read_kit_file(seat_file(kit_root, seat.slug))
     try:
         meta, _ = split_frontmatter(text, seat.kit_file)
     except SkillError as exc:
         raise DeskError("agent_missing", 409) from exc
     lines = meta.get("lines")
-    if lines is not None and (not isinstance(lines, list) or LINE not in lines):
-        raise DeskError("agent_missing", 409)      # the file of this seat is not written for a SWO desk
+    if line == LINE and lines is not None and (not isinstance(lines, list) or LINE not in lines):
+        raise DeskError("agent_missing", 409)      # the file of this seat is not written for a SWO desk (other lines carry the seat by the plantel, not by the file)
     names = meta.get("skills") or []
     if not isinstance(names, list) or len(names) > MAX_SKILLS_PER_SEAT or len(set(map(str, names))) != len(names):
         raise DeskError("agent_missing", 409)
@@ -138,25 +139,48 @@ def create_swo_desk(name: str, capital: Any = None, *, account: Any = None, vari
     variant is used. `owner_approved` marks the mandate as the owner's (set only by the owner's own request).
 
     Everything is checked before anything is written; a seat whose kit file is missing refuses the whole call."""
-    database = service._db(db)
     if variant not in SWO_VARIANTS:
         raise DeskError("bad_template", 400)
+    root_kit = kit_root if kit_root is not None else default_kit_root()
+    chosen = _mandate(variant, mandate, root_kit)
+    members = [{"code": s.code, "slug": s.slug, "name": s.name, "role": s.desk_role, "model": s.default_model, "origin": "base"} for s in seats_for(LINE, variant)]
+    return _create(name, line=LINE, variant=variant, members=members, mandate=chosen, mandate_text=chosen.summary(), desk_md=None, panels_order=None,
+                   capital=capital, account=account, assets=assets, objective_pct=objective_pct, token_budget=token_budget, owner_approved=owner_approved,
+                   kit_root=root_kit, db=db)
+
+
+def create_planned_desk(plan: Mapping[str, Any], *, owner_approved: bool = False, kit_root: Path | None = None, db: Database | None = None) -> dict[str, Any]:
+    """Create a desk of any line from the plan of a draft (`desks.planning`): the same door as the SWO desk, with the plantel the owner confirmed."""
+    root_kit = kit_root if kit_root is not None else default_kit_root()
+    try:
+        chosen = parse_mandate(plan["mandate"])
+    except SpecError as exc:
+        raise DeskError("bad_mandate", 400) from exc
+    return _create(plan["name"], line=plan["line"], variant=plan["variant"], members=list(plan["members"]), mandate=chosen,
+                   mandate_text=str(plan["desk_md"])[:4000], desk_md=str(plan["desk_md"]), panels_order=list(plan["panels"]), capital=plan["capital"],
+                   account=None, assets=plan["assets"], objective_pct=plan["objective_pct"], token_budget=plan["token_budget"], owner_approved=owner_approved,
+                   kit_root=root_kit, db=db)
+
+
+def _create(name: str, *, line: str, variant: str | None, members: list[dict[str, Any]], mandate: Mandate, mandate_text: str, desk_md: str | None,
+            panels_order: list[str] | None, capital: Any, account: Any, assets: Any, objective_pct: Any, token_budget: Any, owner_approved: bool,
+            kit_root: Path, db: Database | None) -> dict[str, Any]:
+    database = service._db(db)
     clean_name = service._name(name)
     money = service.account_request(account, capital)
     clean_objective = service._objective(objective_pct)
     clean_budget = service._budget(token_budget)
     service.check_symbols(assets if assets is not None else [])
     clean_assets = service._assets(assets if assets is not None else [])
-    root_kit = kit_root if kit_root is not None else default_kit_root()
-    chosen = _mandate(variant, mandate, root_kit)
-    plan = analyst_plan(chosen)                       # a plan that does not hold fails here, before any write
-    seats = seats_for(LINE, variant)
-    members = [_load_member(seat, root_kit) for seat in seats]
-    if sum(1 for m in members if m.seat.desk_role == "chief") != 1 or not plan:
+    plan = analyst_plan(mandate)                       # a plan that does not hold fails here, before any write
+    loaded = [_load_member(SEATS[m["code"]], kit_root, line) for m in members if m.get("code")]
+    extras = [m for m in members if not m.get("code")]
+    if sum(1 for m in members if m["role"] == "chief") != 1 or not plan:
         raise DeskError("bad_template", 400)
     with database.read() as u:
         owner = u.profile.get_or_default().owner_name
-    mandate_text = chosen.summary()
+        if any(u.agents.find(m["slug"]) is None for m in extras):
+            raise DeskError("agent_missing", 409)
 
     files = agent_files.AgentFiles()
     with projects._LOCK:
@@ -176,21 +200,25 @@ def create_swo_desk(name: str, capital: Any = None, *, account: Any = None, vari
                 service.link_new_desk_account(u, desk.id, desk_account)
                 now = utcnow()
                 u.broker.set_limits(desk.id, service.assets_limits(bool(clean_assets)))        # no rules: only the fixed guards, and the list of assets as a NOTICE if it has one
-                u.session.insert_row("desk_profile", {"desk_id": desk.id, "line": LINE, "variant": variant,
+                u.session.insert_row("desk_profile", {"desk_id": desk.id, "line": line, "variant": variant,
                                                       "benchmark": None, "updated_at": now})
                 u.session.insert_row("desk_autonomy", {"desk_id": desk.id, "level": 1, "rules_json": None,
                                                        "approved_by": None, "approved_at": None, "updated_at": now})
-                u.session.insert_row("desk_mandates", {"desk_id": desk.id, "spec_json": chosen.to_json(), "version": 1,
+                u.session.insert_row("desk_mandates", {"desk_id": desk.id, "spec_json": mandate.to_json(), "version": 1,
                                                        "approved_by": "owner" if owner_approved else None, "updated_at": now})
-                for member in members:
+                if panels_order is not None:
+                    u.desks.set_layout(desk.id, panels.dump(panels_order))
+                for member in loaded:
                     seat = member.seat
+                    model = next((m["model"] for m in members if m.get("code") == seat.code), seat.default_model)
                     _ensure_agent(u, files, member)
-                    u.desks.add_agent(desk.id, seat.slug, seat.desk_role, seat.default_model)
-                    u.session.insert_row("desk_seats", {"desk_id": desk.id, "seat_code": seat.code, "agent_slug": seat.slug,
-                                                        "line": LINE, "variant": variant, "active": 1, "added_at": now})
+                    u.desks.add_agent(desk.id, seat.slug, seat.desk_role, model)
+                    service.write_seat(u, desk.id, seat, line, variant, now)
                     for skill_name, body in member.skills:
                         safefs.write_atomic(folder, f"{TEAM_DIR}/skills/{skill_name}/SKILL.md", body.encode("utf-8"))
                         written += [TEAM_DIR, f"{TEAM_DIR}/skills", f"{TEAM_DIR}/skills/{skill_name}", f"{TEAM_DIR}/skills/{skill_name}/SKILL.md"]
+                for extra in extras:
+                    u.desks.add_agent(desk.id, extra["slug"], extra["role"], extra["model"])
                 u.desks.replace_assets(desk.id, clean_assets)
                 given = service.connections_for_new_desk(u, desk.id)
                 for sub in projects.SUBFOLDERS:
@@ -199,20 +227,23 @@ def create_swo_desk(name: str, capital: Any = None, *, account: Any = None, vari
                 claude = service._claude_text(owner, clean_name, mandate_text, clean_capital, desk.currency)
                 safefs.write_atomic(folder, service.CLAUDE_FILE, claude.encode("utf-8"))
                 written.append(service.CLAUDE_FILE)
+                if desk_md is not None:
+                    safefs.write_atomic(folder, DESK_FILE, desk_md.encode("utf-8"))
+                    written.append(DESK_FILE)
         except (DbError, OSError, agent_files.AgentFileError, safefs.UnsafePath) as exc:
             _undo(folder, written)
             raise DeskError("db_failed" if isinstance(exc, DbError) else "folder_failed", 500) from exc
         except BaseException:
             _undo(folder, written)
             raise
-    service._switch_on([m.seat.slug for m in members], database)
+    service._switch_on([m["slug"] for m in members], database)
     git = gitops.init_repo(folder, t("projects.git.created"))
     diskfolders.ensure_own_folder(project.id, database)
     out = service.get_desk(desk.id, database)
     out["git"] = {"ok": git.ok, "reason": git.reason}
     out["connections"] = service.connections_report(given)
-    out["line"], out["variant"] = LINE, variant
-    out["seats"] = [{"seat_code": m.seat.code, "name": m.seat.name, "agent_slug": m.seat.slug} for m in members]
+    out["line"], out["variant"] = line, variant
+    out["seats"] = [{"seat_code": m.seat.code, "name": m.seat.name, "agent_slug": m.seat.slug} for m in loaded]
     out["analysts"] = [step.key for step in plan if step.enabled]
     return out
 
