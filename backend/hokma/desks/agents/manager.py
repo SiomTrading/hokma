@@ -593,12 +593,61 @@ def grant_toolbox(desk_id: int, *, handlers: Mapping[str, Callable[..., Any]] | 
         lesson = batch.written[0]
         return {"lesson_id": lesson.id, "status": lesson.status, "order_id": lesson.order_id}
 
-    def schedule_body(expr: str, instruction: str) -> Any:
+    def _who() -> Any:
         from hokma.broker.service import Who
         from hokma.desks.swo.create import desk_agent_slug
+
+        return Who(agent=desk_agent_slug(seat, desk_id, db))            # a run of the cycle has no conversation and no owner: what Grant turns on stays off
+
+    def schedule_body(expr: str, instruction: str, agent: str | None = None) -> Any:
         from hokma.scheduler import service as scheduler
 
-        return scheduler.schedule_desk_run(desk_id, expr=str(expr), instruction=str(instruction), who=Who(agent=desk_agent_slug(seat, desk_id, db)), db=db)
+        return scheduler.schedule_desk_run(desk_id, expr=str(expr), instruction=str(instruction), who=_who(), db=db, agent=agent)
+
+    def runs_body() -> Any:
+        from hokma.scheduler import service as scheduler
+
+        return {"desk_id": desk_id, "runs": scheduler.list_desk_runs(desk_id, db=db)}
+
+    def update_body(job_id: int, instruction: str | None = None, expr: str | None = None, timezone: str | None = None, agent: str | None = None) -> Any:
+        from hokma.scheduler import service as scheduler
+
+        return scheduler.desk_run_update(desk_id, int(job_id), who=_who(), instruction=instruction, expr=expr, timezone=timezone, agent=agent, db=db)
+
+    def pause_body(job_id: int) -> Any:
+        from hokma.scheduler import service as scheduler
+
+        return scheduler.desk_run_pause(desk_id, int(job_id), who=_who(), db=db)
+
+    def resume_body(job_id: int) -> Any:
+        from hokma.scheduler import service as scheduler
+
+        return scheduler.desk_run_resume(desk_id, int(job_id), who=_who(), db=db)           # awaiting_owner: only the owner in the chat turns a routine on
+
+    def run_now_body(job_id: int) -> Any:
+        from hokma.scheduler import service as scheduler
+
+        return scheduler.desk_run_now(desk_id, int(job_id), who=_who(), channel="desk-chief", db=db)
+
+    def delete_body(job_id: int) -> Any:
+        from hokma.scheduler import service as scheduler
+
+        return scheduler.desk_run_delete(desk_id, int(job_id), who=_who(), db=db)
+
+    def agent_run_body(agent: str, instruction: str) -> Any:
+        from hokma.scheduler import service as scheduler
+
+        return scheduler.start_desk_now(desk_id, agent=str(agent), instruction=str(instruction), who=_who(), channel="desk-chief", db=db)
+
+    def agent_result_body(run_id: int | None = None) -> Any:
+        from hokma.scheduler import service as scheduler
+
+        return scheduler.desk_now_result(desk_id, run_id, who=_who(), db=db)
+
+    def executor_body() -> Any:
+        from hokma.scheduler import executor
+
+        return executor.status()
 
     bodies: dict[str, tuple[Callable[..., Any], str, dict[str, Any], list[str], bool]] = {
         "book_pnl": (pnl_body, "Realized profit and loss of your desk between two dates, with commissions taken out, by symbol.",
@@ -606,8 +655,20 @@ def grant_toolbox(desk_id: int, *, handlers: Mapping[str, Callable[..., Any]] | 
         "lessons_propose": (lesson_body, "Propose a lesson of your desk. It is accepted only for an order that really executed.",
                             {"decision_id": {"type": "integer"}, "order_id": {"type": "integer"}, "text": {"type": "string"}},
                             ["decision_id", "order_id", "text"], True),
-        "schedule_run": (schedule_body, "Schedule a run of your own desk. It saves the job off: the owner turns it on.",
-                         {"expr": {"type": "string"}, "instruction": {"type": "string"}}, ["expr", "instruction"], True),
+        "schedule_run": (schedule_body, "Schedule a run of your own desk, for you or for another active agent of the desk. It saves the job off: the owner turns it on.",
+                         {"expr": {"type": "string"}, "instruction": {"type": "string"}, "agent": {"type": "string"}}, ["expr", "instruction"], True),
+        "desk_runs_list": (runs_body, "The routines of your desk with their state and their last result.", {}, [], False),
+        "desk_run_update": (update_body, "Change the instruction, schedule, zone or agent of a routine of your desk. It stays off.",
+                            {"job_id": {"type": "integer"}, "instruction": {"type": "string"}, "expr": {"type": "string"}, "timezone": {"type": "string"},
+                             "agent": {"type": "string"}}, ["job_id"], True),
+        "desk_run_pause": (pause_body, "Turn a routine of your desk off.", {"job_id": {"type": "integer"}}, ["job_id"], True),
+        "desk_run_resume": (resume_body, "Turn a routine on. Only the owner in the chat does it: here it answers awaiting_owner.", {"job_id": {"type": "integer"}}, ["job_id"], True),
+        "desk_run_now": (run_now_body, "Run a routine of your desk now.", {"job_id": {"type": "integer"}}, ["job_id"], True),
+        "desk_run_delete": (delete_body, "Delete a routine of your desk.", {"job_id": {"type": "integer"}}, ["job_id"], True),
+        "desk_agent_run": (agent_run_body, "Launch an active agent of your desk right now with an instruction. Its tokens count against the weekly budget of the desk.",
+                           {"agent": {"type": "string"}, "instruction": {"type": "string"}}, ["agent", "instruction"], True),
+        "desk_agent_result": (agent_result_body, "The state and summary of an agent run you launched, or the last ten.", {"run_id": {"type": "integer"}}, [], False),
+        "desk_executor_status": (executor_body, "Whether the executor of scheduled runs is on.", {}, [], False),
     }
     catalog = ToolCatalog()
     for name in seat.tools:

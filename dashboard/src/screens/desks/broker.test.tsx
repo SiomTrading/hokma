@@ -71,9 +71,9 @@ function stubApi(state: { desks: DeskSummary[]; accounts: Account[]; brokers?: u
       const added = /^\/api\/desks\/(\d+)\/accounts$/.exec(url);
       if (added && method === "POST") {
         const id = Number(added[1]);
-        const sent = body as { account_id?: number; demo?: { name: string; initial_capital: number } };
-        const a = sent.demo ? account({ id: 60 + state.accounts.length, name: sent.demo.name, initial_capital: sent.demo.initial_capital }) : state.accounts.find((x) => x.id === sent.account_id)!;
-        if (sent.demo) state.accounts.push(a);
+        const sent = body as { account_id?: number; test?: { name: string; initial_capital: number } };
+        const a = sent.test ? account({ id: 60 + state.accounts.length, name: sent.test.name, initial_capital: sent.test.initial_capital }) : state.accounts.find((x) => x.id === sent.account_id)!;
+        if (sent.test) state.accounts.push(a);
         a.desk_ids = [...a.desk_ids, id];
         const mine = state.desks.find((d) => d.id === id)!;
         mine.accounts = [...(mine.accounts ?? []), { id: a.id, name: a.name, broker: a.broker, initial_capital: a.initial_capital, balance: { cash: a.cash, equity: a.equity, currency: "USD" }, as_of: a.as_of, shared_with: a.desk_ids.filter((d) => d !== id), strategies: [] }];
@@ -409,18 +409,18 @@ describe("accounts in the desk card (SPEC-027)", () => {
     expect(card).not.toHaveTextContent(t("desks.accounts.balance"));
   });
 
-  it("adds a NEW demo account with the typed name and capital, and the first one says the main strategy will use it", async () => {
+  it("adds a NEW test account with the typed name and capital, and the first one says the main strategy will use it", async () => {
     const calls = stubApi({ desks: [desk({ id: 3, capital: null })], accounts: [] });
     renderShell();
     await openFundCards();
     await userEvent.click(screen.getByRole("button", { name: t("desks.card.add") }));
     const dialog = await screen.findByRole("dialog");
     expect(await within(dialog).findByText(t("desks.accounts.add.firstNote"))).toBeInTheDocument();
-    await userEvent.type(within(dialog).getByLabelText(t("desks.accounts.name")), "Demo NQ");
+    await userEvent.type(within(dialog).getByLabelText(t("desks.accounts.name")), "Test NQ");
     await userEvent.type(within(dialog).getByLabelText(t("desks.accounts.capital")), "5000");
     await userEvent.click(within(dialog).getByRole("button", { name: t("desks.accounts.add.save") }));
-    await waitFor(() => expect(calls.find((c) => c.method === "POST" && c.url === "/api/desks/3/accounts")?.body).toEqual({ demo: { name: "Demo NQ", initial_capital: 5000 } }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Abrir la mesa Swing" })).toHaveTextContent(/Demo NQ\s*Hokma Simulated/));
+    await waitFor(() => expect(calls.find((c) => c.method === "POST" && c.url === "/api/desks/3/accounts")?.body).toEqual({ test: { name: "Test NQ", initial_capital: 5000 } }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Abrir la mesa Swing" })).toHaveTextContent(/Test NQ\s*Hokma Simulated/));
   });
 
   it("refuses an empty name or a capital out of limits without calling the server", async () => {

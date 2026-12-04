@@ -18,7 +18,7 @@ export default defineMessages({
     "permissions.firstrun.body2": "Hokma trabajará sin preguntarte en cada paso. Nunca podrá borrar archivos, tocar sus archivos internos, forzar Git, salir de tu carpeta de trabajo ni leer tus llaves. Con dinero real solo opera por sus herramientas de órdenes, en las cuentas donde las encendiste y con las reglas de cada mesa. Puedes cambiarlo cuando quieras en el chat o en Ajustes.",
 
     "permissions.modal.title": "Hacer todo sin preguntar",
-    "permissions.modal.body2": "Hokma hará todo sin preguntarte. Nunca podrá borrar archivos, tocar sus propios archivos internos, forzar Git, salir de tu carpeta de trabajo ni leer tus llaves. Las órdenes con dinero real salen solas solo dentro de las reglas de la mesa; si no las cumplen, Hokma te pregunta. Lo que quiera borrar va a la Papelera de Hokma.",
+    "permissions.modal.body2": "Hokma hará todo sin preguntarte. Nunca podrá borrar archivos, tocar sus propios archivos internos, forzar Git, salir de tu carpeta de trabajo ni leer tus llaves. Las entradas con dinero real salen solo de tus bots o con tu aprobación; los agentes gestionan las posiciones abiertas dentro de las reglas de la mesa y, si no las cumplen, Hokma te pregunta. Lo que quiera borrar va a la Papelera de Hokma.",
     "permissions.modal.cancel": "Cancelar",
     "permissions.modal.confirm": "Activar",
 
@@ -132,7 +132,7 @@ export default defineMessages({
     "permissions.firstrun.body2": "Hokma will work without asking you at each step. It can never delete files, touch its internal files, force Git, leave your working folder or read your keys. With real money it only trades through its order tools, in the accounts where you turned them on and with the rules of each desk. You can change this any time in the chat or in Settings.",
 
     "permissions.modal.title": "Do everything without asking",
-    "permissions.modal.body2": "Hokma will do everything without asking you. It can never delete files, touch its own internal files, force Git, leave your working folder or read your keys. Real-money orders go out on their own only within the desk rules; when they do not meet them, Hokma asks you. Anything it wants to delete goes to the Hokma Trash.",
+    "permissions.modal.body2": "Hokma will do everything without asking you. It can never delete files, touch its own internal files, force Git, leave your working folder or read your keys. Real-money entries go out only from your bots or with your approval; agents manage open positions within the desk rules, and when they do not meet them, Hokma asks you. Anything it wants to delete goes to the Hokma Trash.",
     "permissions.modal.cancel": "Cancel",
     "permissions.modal.confirm": "Turn on",
 

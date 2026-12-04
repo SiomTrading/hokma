@@ -495,7 +495,7 @@ def test_run_now_waits_for_a_free_slot(db, work):
     assert states == ["done"] * 5 and peak <= loop.MAX_PARALLEL
 
 
-def test_run_now_refuses_what_it_should(client, db):
+def test_run_now_refuses_what_it_should(client, db, monkeypatch):
     from hokma.agents import api as agents_api
     assert client.post("/api/scheduled-jobs/999/run").status_code == 404
     job = make(client)
@@ -503,7 +503,29 @@ def test_run_now_refuses_what_it_should(client, db):
     assert res.status_code == 409 and res.json()["detail"]["code"] == "job_not_approved" and res.json()["detail"]["message"]
     client.post(f"/api/scheduled-jobs/{job['id']}/activate", json={"confirm": True})
     agents_api._running["scheduler"], app_scheduler = None, agents_api._running["scheduler"]
+    started_here = []
+
+    class Fresh:                                           # the loop that Run now starts when it was down (SPEC-035, 3.4)
+        alive = True
+
+        def start_now(self):
+            started_here.append("started")
+
+        def running_ids(self):
+            return []
+
+        def run_now(self, job):
+            started_here.append(job.id)
+            return True
+
+    real_ensure = agents_api.ensure_scheduler
+    monkeypatch.setattr(agents_api, "Scheduler", Fresh)
+    res = client.post(f"/api/scheduled-jobs/{job['id']}/run")                     # it no longer asks to restart Hokma: it starts the loop and runs
+    assert res.status_code == 202 and started_here == ["started", job["id"]]
+    agents_api._running["scheduler"] = None
+    monkeypatch.setattr(agents_api, "ensure_scheduler", lambda: None)             # only when the loop cannot be started is it scheduler_off
     assert client.post(f"/api/scheduled-jobs/{job['id']}/run").json()["detail"]["code"] == "scheduler_off"
+    monkeypatch.setattr(agents_api, "ensure_scheduler", real_ensure)
 
     class Fake:
         started = []

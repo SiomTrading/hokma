@@ -50,9 +50,6 @@ FUNDING_KEYS = ("daily_loss_usd", "trailing_drawdown_usd", "max_contracts", "con
 MAX_EVENT_WINDOWS = 20
 MAX_ORDER_PCT = 1000.0
 MAX_ORDERS_PER_DAY = 10000
-CLOSE_INSTRUCTIONS = ("BUY_TO_COVER", "BUY_TO_CLOSE", "SELL_TO_CLOSE")
-OPEN_INSTRUCTIONS = ("BUY_TO_OPEN", "SELL_TO_OPEN", "SELL_SHORT", "SELL_SHORT_EXEMPT")
-SHORT_INSTRUCTIONS = ("SELL_SHORT", "SELL_SHORT_EXEMPT", "SELL_TO_OPEN")      # a sold option to open is a short leg
 MESSAGE_LIMIT = 300                                                           # text that comes from Schwab, cut
 
 
@@ -345,8 +342,10 @@ def _legs(node: Mapping) -> list[dict[str, Any]]:
     return out
 
 
-def _position_map(positions: Iterable[Any]) -> dict[str, tuple[float, float]]:
-    """symbol -> (long quantity, short quantity)."""
+def _position_map(positions: Iterable[Any] | None) -> dict[str, tuple[float, float]] | None:
+    """symbol -> (long quantity, short quantity). None when the positions could not be read: nothing then counts as a reduction."""
+    if positions is None:
+        return None
     out: dict[str, tuple[float, float]] = {}
     for p in positions:
         long_q, short_q = _num(_get(p, "long_qty")), _num(_get(p, "short_qty"))
@@ -359,48 +358,121 @@ def _position_map(positions: Iterable[Any]) -> dict[str, tuple[float, float]]:
     return out
 
 
-def _closes(leg: Mapping, held: Mapping[str, tuple[float, float]]) -> bool:
-    """Whether one leg reduces what the account holds (True) or opens or increases exposure (False)."""
-    instruction, effect = leg["instruction"], leg["effect"]
-    if instruction in CLOSE_INSTRUCTIONS or effect == "CLOSING":
-        return True
-    if instruction in OPEN_INSTRUCTIONS or effect == "OPENING":
+# What a leg may reduce. The name of an instruction (a TO_CLOSE, a CLOSING effect) is never believed: a leg reduces only a position the broker
+# reports, on the same symbol (the same contract for an option), on the opposite side, and for no more than what is held.
+REDUCE_LONG = ("SELL", "SELL_TO_CLOSE")
+REDUCE_SHORT = ("BUY", "BUY_TO_COVER", "BUY_TO_CLOSE")
+CREDIT_LONG = ("BUY", "BUY_TO_OPEN")                 # what a root leg gives its exits (a TRIGGER) once it fills
+CREDIT_SHORT = ("SELL_SHORT", "SELL_SHORT_EXEMPT", "SELL_TO_OPEN")
+SELL_SIDE = ("SELL", "SELL_TO_CLOSE", "SELL_SHORT", "SELL_SHORT_EXEMPT", "SELL_TO_OPEN")
+_EPS = 1e-9
+
+
+def _reduces(leg: Mapping, left: dict[str, tuple[float, float]] | None) -> bool:
+    """Whether the leg reduces a position that is really held, and takes what it reduces out of `left` (so two legs cannot reduce the same
+    shares twice). False when the positions are unknown, the symbol is not held, the side is the same, or the quantity is above what is left."""
+    if left is None:
         return False
-    long_q, short_q = held.get(_sym(leg["symbol"]), (0.0, 0.0))
-    if instruction == "SELL":                                  # a sale closes a long; what is left over opens a short
-        return long_q > 0 and (leg["all_shares"] or (leg["qty"] is not None and leg["qty"] <= long_q))
-    if instruction == "BUY":                                   # a purchase covers a short
-        return short_q > 0 and (leg["all_shares"] or (leg["qty"] is not None and leg["qty"] <= short_q))
-    return False
+    instruction = leg["instruction"]
+    if instruction in REDUCE_LONG:
+        side = 0
+    elif instruction in REDUCE_SHORT:
+        side = 1
+    else:
+        return False
+    key = _sym(leg["symbol"])
+    pair = left.get(key, (0.0, 0.0))
+    have = pair[side]
+    if have <= 0:
+        return False
+    if leg["all_shares"]:
+        if leg["asset"] != "EQUITY":
+            return False
+        qty = have
+    else:
+        qty = leg["qty"]
+    if qty is None or qty <= 0 or qty > have + _EPS:
+        return False
+    left[key] = (have - qty, pair[1]) if side == 0 else (pair[0], have - qty)
+    return True
 
 
-def _opens_short(leg: Mapping, held: Mapping[str, tuple[float, float]]) -> bool:
-    if leg["instruction"] in SHORT_INSTRUCTIONS:
-        return True
-    if leg["instruction"] == "SELL" and leg["effect"] != "CLOSING" and not _closes(leg, held):
-        long_q = held.get(_sym(leg["symbol"]), (0.0, 0.0))[0]
-        return leg["qty"] is None or leg["qty"] > long_q       # sells more than it holds
-    return False
+def _merge_min(into: dict[str, tuple[float, float]], branches: list[dict[str, tuple[float, float]]]) -> None:
+    """The branches of an OCO are alternatives: the account keeps the least that is left after any of them."""
+    for key in {k for b in branches for k in b}:
+        into[key] = (min(b.get(key, into.get(key, (0.0, 0.0)))[0] for b in branches),
+                     min(b.get(key, into.get(key, (0.0, 0.0)))[1] for b in branches))
 
 
-def order_facts(order: Any, positions: Iterable[Any] = ()) -> dict[str, Any]:
+def _classify(order: Any, held: Mapping[str, tuple[float, float]] | None) -> list[tuple[Mapping, list[dict[str, Any]], list[bool]]]:
+    """Every node of the order, parents first, with its legs and, for each leg, whether it reduces a real position. A leg of an exit under
+    an entry (TRIGGER) reduces what that entry opens. `held` None (positions unreadable): nothing reduces."""
+    out: list[tuple[Mapping, list[dict[str, Any]], list[bool]]] = []
+
+    def walk(node: Mapping, left: dict[str, tuple[float, float]] | None) -> None:
+        legs = _legs(node)
+        flags = [_reduces(leg, left) for leg in legs]
+        out.append((node, legs, flags))
+        children = [c for c in node.get("childOrderStrategies") or [] if isinstance(c, Mapping)]
+        if not children:
+            return
+        scope = None if left is None else dict(left)
+        credited = False
+        if scope is not None:
+            for leg, closes in zip(legs, flags):
+                if closes or leg["qty"] is None:
+                    continue
+                key = _sym(leg["symbol"])
+                pair = scope.get(key, (0.0, 0.0))
+                if leg["instruction"] in CREDIT_LONG:
+                    scope[key], credited = (pair[0] + leg["qty"], pair[1]), True
+                elif leg["instruction"] in CREDIT_SHORT:
+                    scope[key], credited = (pair[0], pair[1] + leg["qty"]), True
+        if str(node.get("orderStrategyType") or "").upper() == "OCO" and scope is not None:
+            branches = []
+            for child in children:
+                copy = dict(scope)
+                walk(child, copy)
+                branches.append(copy)
+            _merge_min(scope, branches)
+        else:
+            for child in children:
+                walk(child, scope)
+        if left is not None and scope is not None and not credited:
+            left.clear()
+            left.update(scope)
+
+    if isinstance(order, Mapping):
+        walk(order, None if held is None else dict(held))
+    return out
+
+
+def _opens_short(leg: Mapping, closes: bool) -> bool:
+    """A sale that reduces nothing the account holds is a short leg (an instruction that says to close changes nothing)."""
+    return leg["instruction"] in SELL_SIDE and not closes
+
+
+def order_facts(order: Any, positions: Iterable[Any] | None = ()) -> dict[str, Any]:
     """What a request does: every leg of every node, split in closing and opening, and its symbols, underlyings, sessions,
-    options and short legs. `closing` is true only when it has legs and every one reduces the account."""
+    options and short legs. `closing` is true only when it has legs and EVERY one reduces a position the broker reports (same symbol,
+    opposite side, quantity within what is held). `positions` None means they could not be read: nothing is closing."""
     held = _position_map(positions)
     opening: list[dict] = []
     closing: list[dict] = []
+    shorts = False
     sessions: set[str] = set()
-    for node in _nodes(order):
+    for node, legs, flags in _classify(order, held):
         if node.get("session"):
             sessions.add(str(node["session"]))
-        for leg in _legs(node):
-            (closing if _closes(leg, held) else opening).append(leg)
+        for leg, closes in zip(legs, flags):
+            (closing if closes else opening).append(leg)
+            shorts = shorts or _opens_short(leg, closes)
     legs = opening + closing
     return {"opening": opening, "closing_legs": closing, "closing": bool(legs) and not opening,
             "symbols": sorted({leg["symbol"] for leg in legs if leg["symbol"]}),
             "underlyings": sorted({leg["underlying"].upper() for leg in legs if leg["underlying"]}),
             "has_option": any(leg["asset"] == "OPTION" for leg in legs),
-            "has_short": any(_opens_short(leg, held) for leg in legs),
+            "has_short": shorts,
             "sessions": sorted(sessions)}
 
 
@@ -421,13 +493,12 @@ def derive_marks(positions: Iterable[Any], preview: Any = None) -> dict[str, flo
     return marks
 
 
-def _nodes_value(order: Any, held: Mapping[str, tuple[float, float]], marks: Mapping[str, float]) -> tuple[float, list[str]]:
+def _nodes_value(order: Any, held: Mapping[str, tuple[float, float]] | None, marks: Mapping[str, float]) -> tuple[float, list[str]]:
     """The value of what an order OPENS (limit price, else stop, else mark, times quantity and multiplier), and the symbols
     that had no price. A net price of a multi leg order (vertical, condor...) is per spread, so it counts once."""
     total, unpriced = 0.0, []
-    for node in _nodes(order):
-        every = _legs(node)
-        legs = [leg for leg in every if not _closes(leg, held)]
+    for node, every, flags in _classify(order, held):
+        legs = [leg for leg, closes in zip(every, flags) if not closes]
         if not legs:
             continue
         price = _num(node.get("price"))
@@ -484,7 +555,7 @@ def gate(orders_enabled: bool, desk_status: str, account_ok: bool, account_state
 
 
 def evaluate(*, action: str, orders_enabled: bool, desk_status: str, account_ok: bool, order: Any = None,
-             preview: Mapping[str, Any] | None = None, capital: float | None = 0.0, equity: float | None = None, positions: Sequence[Any] = (),
+             preview: Mapping[str, Any] | None = None, capital: float | None = 0.0, equity: float | None = None, positions: Sequence[Any] | None = (),
              open_orders: Sequence[Any] = (), limits: Mapping[str, Any] | None = None, assets: Iterable[str] = (),
              orders_today: int = 0, marks: Mapping[str, float] | None = None,
              replaces_order_id: Any = None) -> dict[str, Any]:
@@ -520,8 +591,10 @@ def evaluate(*, action: str, orders_enabled: bool, desk_status: str, account_ok:
     held = _position_map(positions)
     facts = order_facts(order, positions)
     limits = limits or {}
-    marks = {**derive_marks(positions, preview), **{_sym(k): v for k, v in (marks or {}).items()}}
+    marks = {**derive_marks(positions or (), preview), **{_sym(k): v for k, v in (marks or {}).items()}}
     flags: list[tuple[str, str]] = []
+    if positions is None:                                      # what the account holds could not be read: nothing can be called a reduction
+        flags.append(("positions_unreadable", t("broker.why.positions_unreadable")))
 
     if any(_get(validation, key) for key in ("reviews", "warns", "alerts")):
         review = "; ".join(m for m in (_messages(_get(validation, key)) for key in ("reviews", "warns", "alerts")) if m)
@@ -533,7 +606,7 @@ def evaluate(*, action: str, orders_enabled: bool, desk_status: str, account_ok:
             order_value, unpriced = _nodes_value(order, held, marks)
             numbers["unpriced"] = unpriced
         numbers["order_value"] = order_value
-        flags += _soft_flags(facts, limits, assets, capital, equity, positions, open_orders, held, marks, order_value,
+        flags += _soft_flags(facts, limits, assets, capital, equity, positions or (), open_orders, held, marks, order_value,
                              orders_today, replaces_order_id, numbers)
         if numbers.get("unpriced"):                            # a value that cannot be worked out cannot be held to the capital
             symbols = ", ".join(sorted({_sym(s) for s in numbers["unpriced"] if s}) or ["?"])

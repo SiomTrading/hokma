@@ -344,17 +344,13 @@ def test_the_desk_migration_leaves_every_existing_row_untouched(env):
     assert migrate().applied == []                                  # second application is a no-op
 
 
-def test_a_desk_can_never_be_real_money(env):
+def test_a_desk_has_no_mode_column(env):
     migrate()
     con = raw()
     project = _desk_project(con)
-    for bad in ("real", "live", ""):
-        with pytest.raises(sqlite3.IntegrityError):
-            _desk(con, project, mode=bad)
     desk = _desk(con, project)
-    assert con.execute("SELECT mode, currency, status, template FROM desks WHERE id = ?", (desk,)).fetchone() == ("simulation", "USD", "active", "standard")
-    with pytest.raises(sqlite3.IntegrityError):
-        con.execute("UPDATE desks SET mode = 'real' WHERE id = ?", (desk,))
+    assert "mode" not in [r[1] for r in con.execute("PRAGMA table_info(desks)")]            # SPEC-037: no "simulation" label on a desk
+    assert con.execute("SELECT currency, status, template FROM desks WHERE id = ?", (desk,)).fetchone() == ("USD", "active", "standard")
 
 
 def test_a_desk_needs_an_existing_project_and_each_project_has_one_desk(env):

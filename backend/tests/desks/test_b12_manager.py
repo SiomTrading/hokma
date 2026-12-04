@@ -64,7 +64,7 @@ def test_AFS_034_the_note_starts_with_the_main_call_and_every_opinion_carries_it
     assert all(line.startswith("- [") and CUT in line for line in result.text.splitlines()[1:2])
     assert f"[{CUT}] AAPL moved" in result.text and "Idea: Keep reading the trend." in result.text
     first = model.calls[0]
-    assert first["tools"] == ["book_pnl", "lessons_propose", "schedule_run"] and "Line SWO" in first["system"]
+    assert first["tools"] == list(SEATS["A15"].tools) and "Line SWO" in first["system"]
     assert "## Skill: morning-note" in first["system"] and "signal-postmortem" not in first["system"] and "## Role" in first["system"]
 
 
@@ -111,7 +111,7 @@ def test_AFS_034_the_note_is_one_page_and_a_number_outside_the_evidence_is_unver
 
 def test_AFS_034_grant_gets_only_the_tools_of_his_seat_and_asking_for_another_fails():
     box = mg.grant_toolbox(7)
-    assert box.names() == ("book_pnl", "lessons_propose", "schedule_run") == SEATS["A15"].tools
+    assert box.names() == SEATS["A15"].tools and box.names()[:3] == ("book_pnl", "lessons_propose", "schedule_run")
     for other in ("order_place", "exec_propose", "quant_call", "desk_level_set", "data_bars", "desk_configure"):
         with pytest.raises(ToolNotAllowed):
             box.call(other, {})

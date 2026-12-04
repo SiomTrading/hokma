@@ -31,7 +31,7 @@ describe("the anonymous sample of the Alpaca account (SPEC-026 3390e1b)", () => 
     renderWithApp(<SchwabSampleDialog provider="alpaca" onClose={() => undefined} />);
     expect(screen.getByTestId("alpaca-sample")).toBeInTheDocument();
     expect(screen.getByText(t("connections.alpaca.sample.what"))).toHaveTextContent("XXXX");
-    expect(screen.getByText(t("connections.alpaca.sample.what"))).toHaveTextContent("paper");
+    expect(screen.getByText(t("connections.alpaca.sample.what"))).toHaveTextContent(/cuenta de prueba|test account/);
     await userEvent.click(screen.getByTestId("schwab-sample-run"));
     expect(await screen.findByTestId("schwab-sample-file")).toHaveTextContent(ANSWER.file);
     const result = screen.getByTestId("schwab-sample-result");

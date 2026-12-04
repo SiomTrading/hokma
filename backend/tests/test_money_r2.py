@@ -47,7 +47,7 @@ def pending(r):
 
 # ======================================================================================================= A1: the envelope
 
-MONEY_TOOLS = ("desk_money_set", "desk_add_demo_account", "desk_add_account", "desk_remove_account", "desk_bind_strategy")
+MONEY_TOOLS = ("desk_money_set", "desk_add_test_account", "desk_add_demo_account", "desk_add_account", "desk_remove_account", "desk_bind_strategy")
 
 
 @pytest.mark.parametrize("name", MONEY_TOOLS)

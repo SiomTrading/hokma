@@ -61,11 +61,42 @@ def test_every_tool_exists_and_none_can_start_agents_or_run_commands(slug):
     assert not {"Agent", "Bash", "Write", "Edit"} & set(tools)
 
 
-def test_the_desk_chief_has_no_dispatch_and_none_of_the_forbidden_tools():
+CHIEF_NEW = ("schedule_run", "desk_runs_list", "desk_run_update", "desk_run_pause", "desk_run_resume", "desk_run_now", "desk_run_delete", "desk_agent_run",
+             "desk_agent_result", "desk_executor_status", "desk_executor_start")                       # SPEC-035
+CHIEF_TEAM = ("desk_catalog_list", "desk_add_agents", "desk_add_team", "desk_remove_agent")           # SPEC-036-A1
+
+
+def test_the_desk_chief_launches_agents_and_has_none_of_the_forbidden_tools():
+    """1.5.3 (task 3568): the chief launches the agents of its desk, runs its routines and builds its team. It still has no `Agent`, `Bash`, `Write` or `Edit`, and it
+    cannot create or edit an agent, a skill or the kit."""
     tools = set(tools_of("desk-chief"))
     assert not CHIEF_FORBIDDEN & tools
     assert {"mcp__hokma__task_create", "mcp__hokma__task_link", "mcp__hokma__journal_write",
             "mcp__hokma__decision_propose", "mcp__hokma__project_show"} <= tools
+    for name in CHIEF_NEW + CHIEF_TEAM:
+        assert f"mcp__hokma__{name}" in tools, name
+        assert f"mcp__hokma__{name}" in real_tools(), name
+    assert not {"mcp__hokma__agent_save", "mcp__hokma__skill_save", "mcp__hokma__skill_install", "mcp__hokma__desk_create", "mcp__hokma__desk_dry_run"} & tools
+
+
+def test_the_desk_chief_prompt_no_longer_forbids_what_it_can_do_and_says_what_to_do():
+    text = " ".join((AGENTS / "desk-chief.md").read_text(encoding="utf-8").split())
+    for frozen in ("Does NOT start agents", "it has none, and that is on purpose", "The chief does not start other agents", "The task runner starts each agent",
+                   "create or edit agents or skills, schedule routines"):
+        assert frozen not in text, frozen
+    for need in ("desk_agent_run", "desk_agent_result", "desk_executor_start", "never tell the owner you cannot start agents", "## Routines of the desk",
+                 "is on at once", "stays off", "## Team of the desk", "desk_add_agents", "desk_add_team", "desk_remove_agent"):
+        assert need in text, need
+    manager = " ".join((AGENTS / "desk-manager.md").read_text(encoding="utf-8").split())
+    assert "launching an agent of his own desk" in manager and "scheduling of a run" not in manager
+    for name in ("desks/CLAUDE.desk.md", "desk/rules/collaboration.md", "desk/rules/validations.yaml", "docs/learn/en/11-desks.md"):
+        assert "except the desk chief" in " ".join((TEMPLATE / name).read_text(encoding="utf-8").split()), name
+
+
+def test_no_kit_text_of_the_desks_says_demo_only_or_simulated():
+    for path in [AGENTS / "desk-chief.md", AGENTS / "desk-manager.md", TEMPLATE / "desks" / "CLAUDE.desk.md", TEMPLATE / "docs" / "learn" / "en" / "11-desks.md",
+                 TEMPLATE / "docs" / "learn" / "es" / "11-desks.md"]:
+        assert not re.search(r"only demo|solo demo|simulated only|solo simulad|just a simulation", path.read_text(encoding="utf-8"), re.I), path
 
 
 def test_the_desk_chief_reads_desk_show_before_deciding():

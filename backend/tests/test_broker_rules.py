@@ -153,12 +153,12 @@ def test_the_order_without_a_figure_from_schwab_is_valued_by_its_price_quantity_
     limit("BUY", 40, symbol="TSLA"),                                                            # a purchase that covers a short
     limit("BUY_TO_COVER", 10, symbol="TSLA"),
     {**limit("SELL_TO_CLOSE", 1, symbol="XYZ   261218C00045000")},
-    limit("BUY", 5, symbol="NVDA", **{}) | {"orderLegCollection": [{**eq("BUY", 5, "NVDA"), "positionEffect": "CLOSING"}]},
     limit("SELL", 100) | {"orderLegCollection": [{"instruction": "SELL", "quantityType": "ALL_SHARES",
                                                   "instrument": {"symbol": "AAPL", "assetType": "EQUITY"}}]},
 ])
 def test_closing_and_reducing_orders_leave_on_their_own_over_the_capital(closing):
-    held = [position("AAPL", long=100, value=60000.0), position("TSLA", short=50, value=-9000.0)]
+    held = [position("AAPL", long=100, value=60000.0), position("TSLA", short=50, value=-9000.0),
+            position("XYZ   261218C00045000", long=1, value=500.0, asset="OPTION")]
     answer = good(order=closing, positions=held, preview=preview_body(value=50000.0))
     assert answer["result"] == "auto" and answer["flags"] == [], closing
     assert rules.order_facts(closing, held)["closing"] is True
@@ -362,6 +362,13 @@ def test_a_sale_that_closes_a_position_leaves_on_its_own_over_the_capital(ready)
     from broker_orders_support import preview_body as pb
 
     set_capital(ready, 1000)
+    entry = {"orderType": "LIMIT", "session": "NORMAL", "duration": "DAY", "price": "500.00", "orderStrategyType": "TRIGGER",
+             "orderLegCollection": [eq("BUY", 100)], "childOrderStrategies": [
+                 {"orderType": "STOP", "session": "NORMAL", "duration": "GOOD_TILL_CANCEL", "stopPrice": "450.00", "orderStrategyType": "SINGLE",
+                  "orderLegCollection": [eq("SELL", 100)]}]}
+    with ready.db.write() as u:                                       # SPEC-037 (D2): managing what is open follows the plan of its entry
+        u.broker.record_order(broker_kind="schwab", action="place", desk_id=ready.desk_id, account_id=ready.account_id, request=entry,
+                              rule_result="auto", approved_by="owner", http_status=201, broker_order_id="900")
     ready.fake.on("GET", f"{ACCOUNT_PATH}", account_body([pos("AAPL", long=100, value=50000.0, day=100.0)]))
     ready.fake.on("POST", PREVIEW_PATH, pb(value=50000.0))
     answer = service.place(ready.desk_id, limit("SELL", 100, "500.00"), "take profit", AGENT, db=ready.db)

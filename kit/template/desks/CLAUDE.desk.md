@@ -37,8 +37,9 @@ The agents that write strategies as code serve every desk. What they create from
 ## Team
 
 The desk's agents and the model each one uses are set on the desk's Agents tab, not here. The
-desk chief (`desk-chief`) coordinates the team. Agents do not start other agents: they create
-tasks, and each task runs with the model the desk assigned.
+desk chief (`desk-chief`, or Grant on a desk born from the plantel) coordinates the team and launches the agents of its own desk right away with
+`desk_agent_run`; each agent runs with the model the desk assigned. Agents do not start other agents, except the desk chief, which launches the agents of its own desk with
+`desk_agent_run`. The other agents create a task for the role that owns the work.
 
 ## How the desk works
 

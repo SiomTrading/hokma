@@ -172,9 +172,14 @@ def clip_reduce_only(p: OrderProposal, positions: tuple[Any, ...], open_orders: 
 
 def run(desk_id: int, p: OrderProposal, *, db: Database | None = None, now: datetime | None = None, preview: Any = None,
         sheets: Mapping[str, Any] | None = None, skip: tuple[str, ...] = (), virtual: tuple[Any, ...] = (),
-        exit_budget: Mapping[str, Decimal] | None = None, account_id: int | None = None) -> PrefilterResult:
-    """PASS or BLOCK for a proposal, with the clamped proposal and every guard result. `account_id` is the account the order resolved to."""
+        exit_budget: Mapping[str, Decimal] | None = None, account_id: int | None = None, replaces_order_id: Any = None) -> PrefilterResult:
+    """PASS or BLOCK for a proposal, with the clamped proposal and every guard result. `account_id` is the account the order resolved to.
+    `replaces_order_id`: the live order this one replaces; it is left out of the open orders, as it will be gone when this one stands."""
     ctx = load_context(desk_id, p, db=db, now=now, preview=preview, sheets=sheets, account_id=account_id)
+    if replaces_order_id is not None and ctx.open_orders:
+        gone = str(replaces_order_id)
+        ctx = dataclasses.replace(ctx, open_orders=tuple(o for o in ctx.open_orders
+                                                         if str((o.get("order_id") if isinstance(o, Mapping) else getattr(o, "order_id", None))) != gone))
     if p.reduce_only and p.origin == "chat" and EMERGENCY_CLOSE.get() == (desk_id, "owner") and ctx.account_ok:
         # the owner's flatten: a PAUSED desk and the switch of the broker do not stop this close. An archived desk, or any other state, still refuses.
         ctx = dataclasses.replace(ctx, desk_status="active" if ctx.desk_status == "paused" else ctx.desk_status, orders_enabled=True)

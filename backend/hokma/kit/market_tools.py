@@ -54,9 +54,9 @@ def _chart(symbol: str, interval: str, keep: int | None = None, desk_id: int | N
 
 
 def quality_of(source: str) -> str:
-    """`practice` for a price of Alpaca (free feed, demo account): an agent must not take it as the price of an execution (SPEC-016 3.9). The
+    """`indicative` for a price of Alpaca (free feed): an agent must not take it as the price of an execution (SPEC-016 3.9). The
     panel does not draw this field. Any other source is `real`."""
-    return "practice" if isinstance(source, str) and source.startswith("Alpaca") else "real"
+    return "indicative" if isinstance(source, str) and source.startswith("Alpaca") else "real"
 
 
 def quote(symbol: Any, desk_id: int | None = None) -> dict[str, Any]:

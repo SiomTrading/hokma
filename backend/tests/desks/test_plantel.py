@@ -50,7 +50,8 @@ def test_tools_per_seat_match_the_table():
     assert SEATS["A11"].tools == ("exec_propose", "exec_status", "contract_get")
     assert "order_place" not in {tool for seat in SEATS.values() for tool in seat.tools}
     assert SEATS["A01"].tools == ("data_bars", "data_snapshot", "quant_call") and SEATS["A01"].quant_modules == ("indicators", "stats")
-    assert SEATS["A15"].tools == ("book_pnl", "lessons_propose", "schedule_run")
+    assert SEATS["A15"].tools == ("book_pnl", "lessons_propose", "schedule_run", "desk_runs_list", "desk_run_update", "desk_run_pause", "desk_run_resume", "desk_run_now",
+                                  "desk_run_delete", "desk_agent_run", "desk_agent_result", "desk_executor_status")        # SPEC-035: the routines and the launches of his desk
     assert "desk_configure" in SEATS["A14"].tools and SEATS["A14"].quant_modules == ("risk", "options")
     assert SEATS["A10"].quant_modules == ("validation",)
     for code in ("A16", "A17", "A18", "A19", "A21", "A22"):

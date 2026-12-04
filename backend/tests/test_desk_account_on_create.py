@@ -1,4 +1,4 @@
-"""SPEC-025 delivery 2 (task 3335): a new desk gets its demo account in the Hokma broker, in the same transaction, and
+"""SPEC-025 delivery 2 (task 3335): a new desk gets its test account in the Hokma broker, in the same transaction, and
 its capital is the account's `initial_capital`."""
 import pytest
 from dbsupport import db, env  # noqa: F401  (fixtures)
@@ -17,7 +17,7 @@ def sim_accounts(db):
 def test_new_demo_account_is_created_assigned_and_gives_the_capital(desks_db):
     desk = service.create_desk("Futuros NQ", account={"mode": "new", "initial_capital": 25000}, db=desks_db)
     sim, accounts = sim_accounts(desks_db)
-    assert [a.name for a in accounts] == ["Futuros NQ demo"] and accounts[0].initial_capital == 25000
+    assert [a.name for a in accounts] == ["Futuros NQ test"] and accounts[0].initial_capital == 25000
     assert desk["capital"] == 25000
     assert desk["accounts"][0]["id"] == accounts[0].id and desk["accounts"][0]["broker"] == sim.name
     assert desk["accounts"][0]["initial_capital"] == 25000
@@ -29,9 +29,9 @@ def test_a_taken_account_name_gets_a_number(desks_db):
     service.create_desk("Uno", account={"mode": "new", "initial_capital": 1000}, db=desks_db)
     with desks_db.write() as u:
         sim = next(b for b in u.broker.list_brokers() if b.kind == "sim")
-        u.broker.create_account(sim.id, "Dos demo", 500)
+        u.broker.create_account(sim.id, "Dos test", 500)
     second = service.create_desk("Dos", account={"mode": "new", "initial_capital": 2000}, db=desks_db)
-    assert second["accounts"][0]["name"] == "Dos demo 2"
+    assert second["accounts"][0]["name"] == "Dos test 2"
 
 
 def test_existing_account_is_assigned_and_nothing_else_is_created(desks_db):

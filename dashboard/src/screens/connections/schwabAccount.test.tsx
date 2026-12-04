@@ -66,7 +66,7 @@ describe("the View account panel", () => {
     renderWithApp(<SchwabAccount />);
     await screen.findByTestId("schwab-account-A1");
     expect(screen.getByTestId("schwab-readonly")).toHaveTextContent(t("connections.schwab.trading"));
-    expect(screen.getByTestId("schwab-readonly")).toHaveTextContent("Hokma agents trade in this account with real money, following the rules of the desk that uses it.");
+    expect(screen.getByTestId("schwab-readonly")).toHaveTextContent("The desk's bots and the entries you approve trade real money in this account, within the desk rules.");
     expect(within(screen.getByTestId("schwab-account-panel")).queryAllByRole("button")).toHaveLength(0);
   });
 

@@ -1,6 +1,6 @@
 import { defineMessages } from "../registry";
 
-// Option chain of Alpaca in the chart screen (SPEC-014). Hokma works with real money: Alpaca's paper account is the "demo account".
+// Option chain of Alpaca in the chart screen (SPEC-014). Hokma works with real capital: a test account on Alpaca is a "test account".
 export default defineMessages({
   es: {
     "options.tab.chart": "Gráfico",

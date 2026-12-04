@@ -27,7 +27,7 @@ collaboration:
   - id: one-author-per-output
     rule: Each output has one author role and only that role changes it.
   - id: tasks-not-calls
-    rule: Agents create tasks for the role that owns the work. They do not start other agents.
+    rule: Agents create tasks for the role that owns the work. They do not start other agents, except the desk chief, which launches the agents of its own desk with desk_agent_run.
   - id: blocked-with-a-list
     rule: A task without enough input is blocked with the exact list of what is missing.
   - id: journal-is-for-people

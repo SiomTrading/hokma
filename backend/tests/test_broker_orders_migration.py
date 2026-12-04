@@ -52,9 +52,11 @@ def test_a_1_0_8_base_migrates_by_adding_three_tables_and_loses_nothing(env):
     changed_by_0024 = {"desk_accounts"}                                                 # 0024 replaces it with the links
     rebuilt_later = {"bugs"}                                                            # 0039 (1.2.9, published) rebuilds bugs without the check on fixed_by_task_id: test_0039_keeps_every_bug_row proves the rows survive
     assert {n: s for n, s in after_sql.items() if n in before_sql and n not in {"desks"} | rebuilt_later} == {n: s for n, s in before_sql.items() if n not in changed_by_0024 | {"desks"} | rebuilt_later}        # no other table was altered
+    no_mode = lambda sql: re.sub(r"mode\s+TEXT\s+NOT NULL\s+DEFAULT\s+'simulation'\s+CHECK\s*\(mode\s*=\s*'simulation'\),\s*", "", sql)     # 0045 (SPEC-037) drops desks.mode
     squash = lambda sql: re.sub(r"\s+", "", sql)                                        # ADD COLUMN writes its text at the end of the table
-    assert squash(after_sql["desks"]) == squash(re.sub(r"(capital\s+INTEGER)\s+NOT NULL", r"\1", before_sql["desks"])).removesuffix(")") + ",layoutTEXT)"          # 0025 takes the NOT NULL off desks.capital, 0026 adds layout
+    assert squash(after_sql["desks"]) == squash(no_mode(re.sub(r"(capital\s+INTEGER)\s+NOT NULL", r"\1", before_sql["desks"]))).removesuffix(")") + ",layoutTEXT)"          # 0025 takes the NOT NULL off desks.capital, 0026 adds layout
     assert set(after_sql) - set(before_sql) - {n for n in after_sql if n.startswith("doc_chunks_fts_")} - set(LESSON_TABLES) - set(EXEC_TABLES) - set(PLANTEL_TABLES) - set(BACKTEST_TABLES) - set(VERDICT_TABLES) - set(BANK_TABLES) - set(USER_RULE_TABLES) - set(RULE_BRIEF_TABLES) - set(CREATION_TABLES) - {"strategy_folders", "desk_strategy_versions", "desk_drafts"} - {"desk_account_links", "desk_strategy_accounts"} - {"account_rules", "account_day_state", "account_day_events", "rule_mode_migrations", "account_live_session", "desk_day_stops", "account_start_declarations", "notice_grants", "cap_notices"} == set(NEW_TABLES)
+    before_rows["desks"] = [r[:5] + r[6:] for r in before_rows["desks"]]           # mode is the column after template
     kept = ("projects", "desks", "broker_accounts", "account_ledger")      # what the test filled
     assert {t: [r[:len(before_rows[t][0])] for r in con.execute(f"SELECT * FROM {t} ORDER BY 1")] for t in kept} == {t: before_rows[t] for t in kept}      # desks has one column more (layout, NULL)
     assert con.execute("SELECT layout FROM desks").fetchone() == (None,)

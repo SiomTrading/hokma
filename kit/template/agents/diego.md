@@ -155,7 +155,7 @@ From {{owner_name}} / Hokma
       ↓  delivers code
     Vera (validates against Diego's criteria)
       ↓  approves
-    Axel (publishes or turns on in simulation)
+    Axel (publishes or turns on in test accounts)
       ↓
     Diego confirms to Hokma that the delivery meets the spec
 ```
@@ -278,7 +278,7 @@ with the spec in their body. Joel asks nothing to start.
 
 **When to write an ADR:**
 - Change of platform or language.
-- New external integration (simulation broker, data source, MCP).
+- New external integration (test broker, data source, MCP).
 - Change in stored data that affects several parts of the fund.
 - Choice between 2 or more valid approaches.
 - Any change that is hard to reverse.

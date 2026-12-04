@@ -61,7 +61,8 @@ class OrdersEnabled(BaseModel):
 
 class AddAccount(BaseModel):
     account_id: Any = None                    # an account that exists, or
-    demo: Any = None                          # {"name": ..., "initial_capital": ...}: a new demo account
+    test: Any = None                          # {"name": ..., "initial_capital": ...}: a new test account
+    demo: Any = None                          # the old name of `test`, accepted one version (retired in 1.6)
 
 
 class BindAccount(BaseModel):
@@ -142,16 +143,17 @@ def reset_account(account_id: int, body: Reset) -> dict:
 
 @router.post("/api/desks/{desk_id}/accounts", status_code=201)
 def add_account(desk_id: int, body: AddAccount) -> dict:
-    """Add an account to a desk (SPEC-027): `{account_id}` for one that exists (it may serve other desks too) or `{demo: {name,
-    initial_capital}}` for a new demo account, created and added in one step. The first account also becomes the account of the
+    """Add an account to a desk (SPEC-027): `{account_id}` for one that exists (it may serve other desks too) or `{test: {name,
+    initial_capital}}` for a new test account (`demo` is the old key, accepted one version), created and added in one step. The first account also becomes the account of the
     principal strategy."""
-    if (body.account_id is None) == (body.demo is None):
+    new = body.test if body.test is not None else body.demo
+    if (body.account_id is None) == (new is None):
         raise service.BrokerError("invalid", 400)
-    if body.demo is None:
+    if new is None:
         return desk_accounts.add_account(desk_id, body.account_id)
-    if not isinstance(body.demo, dict):
+    if not isinstance(new, dict):
         raise service.BrokerError("invalid", 400)
-    return desk_accounts.add_demo_account(desk_id, body.demo.get("name"), body.demo.get("initial_capital"))
+    return desk_accounts.add_demo_account(desk_id, new.get("name"), new.get("initial_capital"))
 
 
 @router.delete("/api/desks/{desk_id}/accounts/{account_id}")

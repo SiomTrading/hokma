@@ -10,6 +10,7 @@ import json
 from datetime import datetime, timezone
 from typing import Any
 
+from hokma.agents.service import AgentsError
 from hokma.kit.tool_registry import ToolError, ToolSet
 
 TOOLSET = ToolSet()
@@ -232,15 +233,24 @@ def calendar_windows(u, c, a: dict) -> str:
     return _dump({"desk_id": desk_id, "windows": [{"match": w.match, "event": w.event, "starts_at": w.starts_at, "ends_at": w.ends_at, "unverified": w.unverified} for w in active]})
 
 
-@TOOLSET.tool("schedule_run", "Schedule a run of your own desk with a time zone (at, every or cron expression). It can only be for your desk.", {
-    "desk_id": _i("Desk id."), "expr": _s("Schedule expression, for example 'cron 0 9 * * 1-5 America/New_York'."), "instruction": _s("What the run does.")},
+@TOOLSET.tool("schedule_run", "Create a routine of your desk with a time zone (at, every or cron expression). With agent it is for any other active agent of the desk; without it, for the one that calls. The owner asking in the chat gets it on at once; anything you create on your own initiative is saved off and the owner turns it on. Always say the next run in the zone of the owner.", {
+    "desk_id": _i("Desk id."), "expr": _s("Schedule expression, for example 'cron 0 9 * * 1-5 America/New_York'."), "instruction": _s("What the run does."),
+    "agent": _s("Slug of the agent of the desk that does the work. Optional.")},
     ["desk_id", "expr", "instruction"], writes=True)
 def schedule_run(u, c, a: dict) -> str:
+    from hokma.kit import desk_chief_tools
     from hokma.scheduler import service
 
     desk_id = _desk(c, a["desk_id"])
+    agent = a.get("agent")
+    if agent is not None and (not isinstance(agent, str) or not agent.strip()):
+        raise ToolError("bad_input", "agent must be the slug of an agent of the desk")
+    from_chat = desk_chief_tools._from_chat(c)                          # the code decides, never the model: a conversation and no task is the owner asking
     try:
-        job = service.schedule_desk_run(desk_id, expr=_text(a["expr"], "expr", 120), instruction=_text(a["instruction"], "instruction", 2000), who=_who(c))
+        job = service.schedule_desk_run(desk_id, expr=_text(a["expr"], "expr", 120), instruction=_text(a["instruction"], "instruction", 2000), who=_who(c),
+                                        agent=agent.strip() if agent else None, active=from_chat, channel=desk_chief_tools._channel(c))
+    except AgentsError as exc:
+        raise desk_chief_tools._fail(exc) from None
     except (ValueError, LookupError) as exc:
         raise ToolError("bad_input", str(exc)[:300]) from None
     return _dump(job)

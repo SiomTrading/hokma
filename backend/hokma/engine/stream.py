@@ -67,6 +67,31 @@ def draft_unreadable(name: str, tool_input: Any) -> bool:
     return False
 
 
+TEAM_TOOLS = ("desk_add_agents", "desk_add_team", "desk_remove_agent", "desk_agent_run", "schedule_run", "desk_run_update", "desk_run_delete", "desk_run_now",
+              "desk_run_pause", "desk_run_resume")
+
+
+def _team_target(short: str, tool_input: dict) -> str:
+    """The team and routine tools of the chief of a desk (SPEC-035, SPEC-036-A1): every field the call carries, and the own names of the agents it names, so
+    the owner reads "Drew (earnings-drift)" and not only a slug."""
+    parts = [f"{k}={json.dumps(v, ensure_ascii=False)}" for k, v in tool_input.items()]
+    named: list[str] = []
+    for key in ("agents", "agent"):
+        value = tool_input.get(key)
+        named += [v for v in (value if isinstance(value, list) else [value]) if isinstance(v, str) and v]
+    if named:
+        try:
+            from hokma.db import get_database
+
+            with get_database().read() as u:
+                found = [f"{a.display_name} ({a.slug})" for a in (u.agents.find(n) for n in named[:10]) if a is not None]
+            if found:
+                parts.append("agents=" + ", ".join(found))
+        except Exception:                                              # noqa: BLE001  (the slugs above are still shown)
+            pass
+    return " | ".join(parts)
+
+
 def _desk_target(name: str, tool_input: Any) -> str:
     """What a desk tool is about to create or change, in neutral `key=value` terms, so the owner sees it in the
     permission request (the panel shows it as the target). Empty for any other tool."""
@@ -76,9 +101,11 @@ def _desk_target(name: str, tool_input: Any) -> str:
             return _draft_target(tool_input)
         except DraftUnreadable:
             return "draft=" + str(tool_input.get("draft_id")) + " | UNREADABLE: this request is denied"
-    if short in ("today_configure", "account_create", "account_reset", "desk_add_demo_account", "desk_add_account", "desk_remove_account", "desk_bind_strategy", "desk_money_set", "gmail_send",
+    if short in ("today_configure", "account_create", "account_reset", "desk_add_test_account", "desk_add_demo_account", "desk_add_account", "desk_remove_account", "desk_bind_strategy", "desk_money_set", "gmail_send",
                  "order_place", "order_replace", "order_cancel") and isinstance(tool_input, dict):
         return " | ".join(f"{k}={json.dumps(v, ensure_ascii=False)}" for k, v in tool_input.items())
+    if short in TEAM_TOOLS and isinstance(tool_input, dict):
+        return _team_target(short, tool_input)
     if short != "desk_configure" or not isinstance(tool_input, dict):
         return ""
     parts = []

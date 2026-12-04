@@ -211,7 +211,7 @@ def test_market_candles_and_quote_use_the_same_chain(tmp_path):
         out = market_tools.candles("AAPL", "5m", 3)
         assert out["source"] == "Alpaca Trading" and out["count"] == 3
         assert market_tools.quote("AAPL")["source"] == "Alpaca Trading"
-        assert market_tools.quote("AAPL")["quality"] == "practice"                        # SPEC-016 3.9: not the price of an execution
+        assert market_tools.quote("AAPL")["quality"] == "indicative"                        # SPEC-016 3.9: not the price of an execution
         desk = market_tools.candles("BTC-USD", "5m", 2, desk_id=None)
         assert desk["source"] == "Coinbase" and desk["quality"] == "real"
         assert yahoo.calls == []

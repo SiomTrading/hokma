@@ -220,14 +220,14 @@ def _outsider(db):
         u.agents.set_status("iris", "active")
 
 
-def test_a_claim_of_an_outside_agent_turns_nobody_on(world):
+def test_a_refused_claim_of_an_outside_agent_turns_nobody_on(world):
     _, db, _ = world
     desk = make_desk(db, "Mesa A")
     task = new_task(db, desk["project_id"])
     _outsider(db)
     _all_off(db)
     message, err = claim(task, agent="iris")
-    assert not err and message["claimed_by"] == "iris"          # 1.2.9: any agent may claim; being outside the desk changes nothing about who is on
+    assert err and "not an active member of the desk" in message          # SPEC-035: the claim is refused, so nothing turns on
     assert set(_status(db).values()) == {"off"}
 
 
@@ -257,3 +257,105 @@ def test_the_owner_opening_the_desk_turns_its_team_on(world):
     _all_off(db)
     service.open_conversation(desk["id"], db=db)
     assert set(_status(db).values()) == {"active"}
+
+
+def test_a_desk_agent_cannot_create_a_task_in_another_desk_or_assign_outside_its_own(world):
+    _, db, _ = world
+    a = make_desk(db, "Mesa A")
+    b = make_desk(db, "Mesa B")
+    with db.write() as u:
+        u.session.execute("DELETE FROM desk_agents WHERE desk_id = :d AND agent_slug = 'hugo'", {"d": a["id"]})      # hugo is on B only
+    text, err = hokma_tools.call("task_create", {"title": "x", "project_id": a["project_id"], "assigned_agent": "risk"}, Caller({"HOKMA_AGENT": "hugo"}))
+    assert err and "only in the project of its own desk" in text                      # A -> B style crossing: hugo (B) writes in A
+    text, err = hokma_tools.call("task_create", {"title": "x", "project_id": a["project_id"], "assigned_agent": "hugo"}, Caller({"HOKMA_AGENT": "desk-chief"}))
+    assert err and "not an active member" in text                                     # a member of A assigns to a member of B only
+    text, err = hokma_tools.call("task_create", {"title": "ok", "project_id": a["project_id"], "assigned_agent": "risk"}, Caller({"HOKMA_AGENT": "desk-chief"}))
+    assert not err, text
+
+
+# ---------------------------------------------------------------- every tool that takes a task id: an agent of another desk touches nothing (SPEC-035, task 3568)
+
+TOOLS_OF_A_TASK = [
+    ("task_show", {}), ("task_update", {"title": "hijacked"}), ("task_update", {"body": "new orders"}), ("task_update", {"priority": 2}),
+    ("task_update", {"status": "done", "note": "closed"}), ("task_update", {"note": "just a note"}), ("task_claim", {}),
+    ("task_heartbeat", {}), ("task_complete", {"summary": "done"}), ("task_request_review", {"summary": "x"}),
+    ("task_review_approve", {}), ("task_request_changes", {"reason": "no"}), ("task_block", {"kind": "needs_input", "reason": "x"}),
+    ("task_unblock", {}), ("task_comment", {"body": "hi"}), ("task_archive", {}), ("task_reopen", {}),
+    ("task_link", {"child_id": "SELF"}), ("task_link", {"parent_id": "SELF"}), ("journal_write", {"kind": "note", "title": "x"}),
+    ("extension_request", {"action": "install", "kind": "plugin", "name": "x", "reason": "x"}),
+]
+
+
+def _two_desks(db):
+    a = make_desk(db, "Mesa A")
+    b = make_desk(db, "Mesa B")
+    with db.write() as u:
+        for slug in ("hugo", "risk"):                                                  # A keeps only its chief: hugo and risk are of B
+            u.session.execute("DELETE FROM desk_agents WHERE desk_id = :d AND agent_slug = :a", {"d": a["id"], "a": slug})
+        u.session.execute("DELETE FROM desk_agents WHERE desk_id = :d AND agent_slug = 'desk-chief'", {"d": b["id"]})
+    return a, b
+
+
+def _snapshot(db, task_id):
+    with db.read() as u:
+        t = u.tasks.get(task_id)
+        return (t.title, t.body, t.status, t.priority, t.assigned_agent, t.project_id, t.changed_by, len(u.task_comments.list(task_id)))
+
+
+@pytest.mark.parametrize("tool,extra", TOOLS_OF_A_TASK, ids=[f"{t}-{n}" for n, (t, _) in enumerate(TOOLS_OF_A_TASK)])
+def test_an_agent_of_another_desk_cannot_touch_a_task_with_any_tool(world, tool, extra):
+    _, db, _ = world
+    a, b = _two_desks(db)
+    with db.write() as u:
+        task = u.tasks.create("Mesa A work", actor=Actor.agent("desk-chief"), body="orders", project_id=a["project_id"], assigned_agent="desk-chief", status="ready").id
+        other = u.tasks.create("Other", actor=OWNER, project_id=a["project_id"], status="ready").id
+    if tool == "task_link":
+        args = {"parent_id": task, "child_id": other} if "child_id" in extra else {"parent_id": other, "child_id": task}      # the task of A as parent, then as child
+    else:
+        args = {"task_id": task, **extra}
+    before = _snapshot(db, task)
+    text, err = hokma_tools.call(tool, args, Caller({"HOKMA_AGENT": "hugo"}))           # hugo is on B only
+    assert err and "not an active member of the desk" in text, text
+    assert _snapshot(db, task) == before
+
+
+def test_the_agent_of_the_desk_and_the_owner_do_touch_it(world):
+    _, db, _ = world
+    a, _b = _two_desks(db)
+    task = new_task(db, a["project_id"], "desk-chief")
+    text, err = hokma_tools.call("task_update", {"task_id": task, "title": "mine"}, Caller({"HOKMA_AGENT": "desk-chief"}))
+    assert not err, text
+    text, err = hokma_tools.call("task_comment", {"task_id": task, "body": "ok"}, Caller({}))
+    assert not err, text
+
+
+def test_an_agent_of_no_desk_cannot_touch_a_task_of_a_desk(world):
+    _, db, _ = world
+    a, _b = _two_desks(db)
+    task = new_task(db, a["project_id"], "desk-chief")
+    with db.write() as u:
+        u.agents.upsert_kit("drifter", "Drifter", "no desk", "balanced", "agents/drifter.md")
+        u.agents.set_status("drifter", "active")
+    text, err = hokma_tools.call("task_comment", {"task_id": task, "body": "hi"}, Caller({"HOKMA_AGENT": "drifter"}))
+    assert err and "not an active member" in text
+
+
+def test_an_agent_cannot_pull_a_free_task_into_a_desk_that_is_not_its_own(world):
+    _, db, _ = world
+    a, _b = _two_desks(db)
+    with db.write() as u:
+        free = u.tasks.create("Free", actor=OWNER, status="ready").id
+    text, err = hokma_tools.call("task_update", {"task_id": free, "project_id": a["project_id"]}, Caller({"HOKMA_AGENT": "hugo"}))
+    assert err and "not an active member" in text
+    with db.read() as u:
+        assert u.tasks.get(free).project_id is None
+
+
+def test_a_bug_cannot_be_closed_by_a_task_of_another_desk(world):
+    _, db, _ = world
+    a, _b = _two_desks(db)
+    task = new_task(db, a["project_id"], "desk-chief")
+    with db.write() as u:
+        bug = u.bugs.create("A bug", actor=OWNER).id
+    text, err = hokma_tools.call("bug_update", {"bug_id": bug, "status": "fixed", "fixed_by_task_id": task}, Caller({"HOKMA_AGENT": "hugo"}))
+    assert err and "not an active member" in text

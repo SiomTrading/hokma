@@ -38,7 +38,7 @@ def test_the_server_lists_every_promised_tool_and_nothing_to_approve(db):
                 "desk_list", "desk_show", "desk_create", "desk_dry_run", "desk_catalog_list", "desk_configure", "desk_money_set", "trash_move", "market_quote",
                 "market_candles", "options_chain", "company_profile", "company_news", "earnings_calendar", "earnings_surprises",
                 "basic_financials", "economic_calendar", "market_news", "watchlist_all", "today_show", "today_configure",
-                "broker_list", "account_create", "account_reset", "desk_add_demo_account", "desk_add_account", "desk_remove_account", "desk_bind_strategy", "desk_rule_propose", "desk_panel_add", "desk_panel_remove", "desk_calendar_show", "desk_strategies_suggest", "desk_option_detail", "desk_strategy_propose",
+                "broker_list", "account_create", "account_reset", "desk_add_test_account", "desk_add_demo_account", "desk_add_account", "desk_remove_account", "desk_bind_strategy", "desk_rule_propose", "desk_panel_add", "desk_panel_remove", "desk_calendar_show", "desk_strategies_suggest", "desk_option_detail", "desk_strategy_propose",
                 "gmail_search", "gmail_read", "gmail_send",
                 "schwab_quotes", "schwab_quote", "schwab_option_chain", "schwab_expirations", "schwab_price_history",
                 "schwab_movers", "schwab_market_hours", "schwab_instruments", "schwab_instrument_by_cusip",
@@ -70,7 +70,9 @@ def test_the_server_lists_every_promised_tool_and_nothing_to_approve(db):
                     # SPEC-019 (H3): the SWO desk
                     "desk_create_swo", "desk_mandate_save", "desk_cycle_run", "desk_cycle_status", "desk_cycle_learn", "desk_signals", "lessons_propose",
                     # SPEC-028 (delivery 4): the analysis of an asset
-                    "desk_analysis_start", "desk_analysis_get", "desk_analysis_list"}
+                    "desk_analysis_start", "desk_analysis_get", "desk_analysis_list",
+                    # SPEC-035 and SPEC-036-A1 (1.5.3): the chief of a desk launches its agents, runs its routines, starts the executor and builds its team
+                    "desk_runs_list", "desk_run_update", "desk_run_pause", "desk_run_resume", "desk_run_now", "desk_run_delete", "desk_agent_run", "desk_agent_result", "desk_executor_status", "desk_executor_start", "desk_add_agents", "desk_add_team", "desk_remove_agent"}
     assert names == promised
     assert not [n for n in names if "approve_decision" in n or "permission" in n or "restore" in n]
     assert all(t["inputSchema"]["additionalProperties"] is False for t in listed)
@@ -667,8 +669,9 @@ def test_desk_tools_are_declared_with_strict_schemas():
     assert listed["desk_list"]["inputSchema"]["properties"] == {}
     assert listed["desk_show"]["inputSchema"]["required"] == []
     assert {n for n in hokma_tools.TOOLS if n.startswith("desk_") and hokma_tools.TOOLS[n][4]} == {
-        "desk_create", "desk_configure", "desk_money_set", "desk_add_demo_account", "desk_add_account", "desk_remove_account", "desk_bind_strategy", "desk_level_set", "desk_rule_propose", "desk_panel_add", "desk_panel_remove", "desk_calendar_show", "desk_strategies_suggest", "desk_option_detail", "desk_strategy_propose",
-        "desk_create_swo", "desk_mandate_save", "desk_cycle_run", "desk_cycle_learn", "desk_analysis_start"}
+        "desk_create", "desk_configure", "desk_money_set", "desk_add_test_account", "desk_add_demo_account", "desk_add_account", "desk_remove_account", "desk_bind_strategy", "desk_level_set", "desk_rule_propose", "desk_panel_add", "desk_panel_remove", "desk_calendar_show", "desk_strategies_suggest", "desk_option_detail", "desk_strategy_propose",
+        "desk_create_swo", "desk_mandate_save", "desk_cycle_run", "desk_cycle_learn", "desk_analysis_start",
+        "desk_run_update", "desk_run_pause", "desk_run_resume", "desk_run_now", "desk_run_delete", "desk_agent_run", "desk_executor_start", "desk_add_agents", "desk_add_team", "desk_remove_agent"}
 
 
 def test_desk_list_gives_id_name_and_status_and_leaves_archived_out(two_desks, db):
@@ -686,7 +689,7 @@ def test_desk_show_has_mandate_capital_assets_team_models_and_budget(two_desks):
     first, _ = two_desks
     shown, err = run("desk_show", {"desk_id": first["id"]})
     assert not err
-    assert shown["name"] == "Futuros NQ" and shown["capital"] == 10000 and shown["mode"] == "simulation"
+    assert shown["name"] == "Futuros NQ" and shown["capital"] == 10000 and "mode" not in shown
     assert shown["mandate"] == "Trade the open only."
     assert [a["symbol"] for a in shown["assets"]] == ["NQ=F"]
     assert len(shown["agents"]) == 7 and sum(1 for a in shown["agents"] if a["role"] == "chief") == 1
@@ -800,7 +803,7 @@ def test_options_chain_is_a_read_only_tool_without_unit_and_pre_allowed():
                                      "volume, open interest, delta, gamma, theta, vega and IV. Filters by days to "
                                      "expiration, absolute delta, minimum open interest and maximum spread. Alpaca's free "
                                      "plan has limited data and is not optimal for options; an Alpaca price comes with quality "
-                                     "\"practice\" and is never the price of an execution. "
+                                     "\"indicative\" and is never the price of an execution. "
                                      "Works with the market closed: it returns the last quotes.")
     settings = Path(hokma_tools.__file__).parent / "templates" / "settings.base.json"
     assert "mcp__hokma__options_chain" in json.loads(settings.read_text(encoding="utf-8"))["permissions"]["allow"]
@@ -883,14 +886,16 @@ def _desk_task(db, desk, agent):
                               assigned_agent=agent, status="ready").id
 
 
-def test_an_agent_outside_the_desk_can_claim_its_task(two_desks, db):
+def test_an_agent_outside_the_desk_cannot_claim_its_task(two_desks, db):
     first, second = two_desks
     with db.read() as u:
         outsider = next(a.agent_slug for a in u.desks.list_agents(first["id"])
                         if u.desks.find_agent(second["id"], a.agent_slug) is None)
     tid = _desk_task(db, second, "desk-chief")
     taken, err = run("task_claim", {"task_id": tid}, agent=outsider)
-    assert not err and taken["claimed_by"] == outsider and taken["assigned_agent"] == outsider          # 1.2.9: no role check on a claim
+    assert err and "not an active member of the desk" in taken                                          # SPEC-035: a task of a desk is claimed only from inside it
+    with db.read() as u:
+        assert u.tasks.get(tid).claimed_by is None
 
 
 def test_a_desk_agent_that_is_not_the_assignee_can_claim(two_desks, db):

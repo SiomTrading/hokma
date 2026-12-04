@@ -117,6 +117,14 @@ def desk_capital_optional(session) -> list[Path]:
     return []
 
 
+def desks_drop_mode(session) -> list[Path]:
+    """Version 45 (SPEC-037): `desks.mode` goes. Postgres does it in the SQL of the migration; here SQLite (3.35+ drops a column that carries its
+    own CHECK and that nothing else references). Idempotent: the column may already be gone."""
+    if session.engine == "sqlite" and any(r["name"] == "mode" for r in session.query("PRAGMA table_info(desks)")):
+        session.execute("ALTER TABLE desks DROP COLUMN mode")
+    return []
+
+
 def assets_list_to_notice(session) -> list[Path]:
     """Version 27 (SPEC-026): the list of assets that the SYSTEM forced into a desk stops blocking and becomes a notice. A desk whose
     `guards` lists `whitelist` gets `rule_modes.assets_only = notice`, unless the owner set it by hand (`rule_sources.assets_only` says so, or `assets_only` is true in the limits):
@@ -165,4 +173,4 @@ def desks_with_analysis(session) -> list[Path]:
     return []
 
 
-STEPS: dict[int, Callable[[object], list[Path]]] = {8: move_documents_to_student_library, 25: desk_capital_optional, 27: assets_list_to_notice, 44: desks_with_analysis}
+STEPS: dict[int, Callable[[object], list[Path]]] = {8: move_documents_to_student_library, 25: desk_capital_optional, 27: assets_list_to_notice, 44: desks_with_analysis, 45: desks_drop_mode}

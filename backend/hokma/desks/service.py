@@ -291,7 +291,7 @@ def _undo(folder: Path, written: list[str]) -> None:
         pass
 
 
-ACCOUNT_SUFFIX = " demo"                       # the demo account of a desk is called "{desk} demo"
+ACCOUNT_SUFFIX = " test"                       # the test account of a desk is called "{desk} test"
 ACCOUNT_NAME_MAX = 60                          # `broker_accounts.name`
 
 
@@ -320,7 +320,7 @@ def _demo_account(u, desk_name: str, capital: int):
     """The demo account of a new desk, in the internal broker (the one of kind `sim`). A name that is taken gets a number."""
     sim = next((b for b in u.broker.list_brokers() if b.kind == "sim"), None)
     if sim is None:
-        raise DeskError("no_demo_broker", 409)
+        raise DeskError("no_test_broker", 409)
     base = f"{desk_name[:ACCOUNT_NAME_MAX - len(ACCOUNT_SUFFIX) - 4].strip()}{ACCOUNT_SUFFIX}"
     name, n = base, 1
     while u.broker.find_account_by_name(sim.id, name) is not None:
@@ -816,6 +816,7 @@ def remove_agent(desk_id: int, agent_slug: str, db: Database | None = None) -> N
             raise DeskError("agent_not_in_desk", 404)
         if current.role == "chief":
             raise DeskError("chief_required", 409)
+        u.session.execute("DELETE FROM desk_seats WHERE desk_id = :d AND agent_slug = :a", {"d": desk_id, "a": agent_slug})      # the seat goes with the agent (SPEC-036-A1, FR-A7)
         u.desks.remove_agent(desk_id, agent_slug)
 
 

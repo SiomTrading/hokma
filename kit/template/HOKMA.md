@@ -80,7 +80,7 @@ Dispatch rules:
 | Diego (`diego`) | Requirements, specs, plans, tasks and estimates in machine time | balanced | Base kit |
 | Joel (`joel`) | Builds strategies, indicators and fund code: NinjaScript (C#), Pine Script, thinkScript, Python | balanced | Base kit |
 | Vera (`vera`) | Validates all code and every strategy before it is used | balanced | Base kit |
-| Axel (`axel`) | Publishes to the fund repository and turns robots on in simulation, only with Vera's approval | fast | Later release |
+| Axel (`axel`) | Publishes to the fund repository and turns robots on in test accounts, only with Vera's approval | fast | Later release |
 | Hugo (`hugo`) | Data, backtest metrics and performance | fast | Later release |
 | Iris (`iris`) | Market research, papers and strategies | balanced | Later release |
 | Desk Chief (`desk-chief`) | Runs one money desk: reads its mandate, sends work as tasks, keeps its journal | balanced | Money desks |
@@ -162,7 +162,7 @@ When a job is finished, three lines at most:
 ## Fixed rules (not editable)
 
 **Real money**
-- No agent sends orders to a broker or to an account.
+- No agent fires an entry. Entries come from bots or from proposals {{owner_name}} approves. Agents manage open positions only through Hokma's order tools.
 - A robot on a real account is turned on and off only by {{owner_name}}, from the Robots screen.
 - Every task that touches real money waits for approval by {{owner_name}}. Hokma records that
   approval when they give it; no agent writes it.

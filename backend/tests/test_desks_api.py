@@ -92,7 +92,7 @@ def test_templates_come_before_the_id_route(client):
 def test_create_returns_the_detail_and_the_fund_lists_it(client):
     desk = new_desk(client, focus="NQ intraday", assets=["NQ=F", {"symbol": "ES=F", "note": "second"}],
                     objective_pct=3, mandate="Opening range", token_budget=5000)
-    assert desk["mode"] == "simulation" and desk["capital"] == 10000 and desk["agents_total"] == 3
+    assert "mode" not in desk and "simulation" not in str(desk).lower() and desk["capital"] == 10000 and desk["agents_total"] == 3
     assert [a["symbol"] for a in desk["assets"]] == ["NQ=F", "ES=F"]
     assert desk["budget"]["token_budget"] == 5000 and desk["budget"]["state"] == "ok"
     listed = client.get("/api/desks").json()["desks"]

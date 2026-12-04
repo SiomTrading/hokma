@@ -5,7 +5,8 @@ This is the ONLY file of Hokma that imports the Alpaca SDK. An order reaches Alp
 on and never decides whether an order may go out: the rules of `hokma.broker.rules` and the levels of `hokma.exec` do.
 
 The client comes from an injectable factory (`set_client_factory`): the default builds a `TradingClient` with the keys of the credential store
-(entry `alpaca.trading`, JSON `{"key_id", "secret"}`) and the PAPER endpoint unless the broker config says `"paper": false`; a test gives a client
+(entry `alpaca.trading`, JSON `{"key_id", "secret"}`). The endpoint comes from the saved key: `PK` is a test account (paper endpoint), `AK` is a live
+account (real endpoint). A `"paper"` flag in the broker config, when present, wins over the prefix. A test gives a client
 whose HTTP session answers recorded bodies. Quantities and prices are Decimal everywhere in Hokma; they become a float only at the SDK call,
 because its request models take floats.
 """
@@ -61,13 +62,21 @@ def set_client_factory(factory: ClientFactory | None) -> None:
 _pnl_clients: dict[Any, TradingClient] = {}      # one client per broker row for the reads of the P&L: the keys are not read from the store every 5 seconds
 
 
+def is_paper_key(key_id: Any, config: dict[str, Any] | None = None) -> bool:
+    """Which endpoint a key belongs to: an explicit `paper` in the broker config wins; otherwise `PK...` is the test endpoint and `AK...` the
+    live one (SPEC-037, B2). A key with neither prefix keeps the test endpoint: it never reaches a live account by guess."""
+    if config and isinstance(config.get("paper"), bool):
+        return config["paper"]
+    return not (isinstance(key_id, str) and key_id.strip().upper().startswith("AK"))
+
+
 def _default_client(broker: "AlpacaBroker") -> TradingClient:
     from hokma.connections import runtime
 
     saved = runtime.get_service().store.get(KEY_ENTRY)
     try:
         keys = json.loads(saved) if saved else None
-        client = TradingClient(api_key=keys["key_id"], secret_key=keys["secret"], paper=broker.row.config.get("paper") is not False)
+        client = TradingClient(api_key=keys["key_id"], secret_key=keys["secret"], paper=is_paper_key(keys["key_id"], broker.row.config))
     except (ValueError, KeyError, TypeError):
         raise ConnectorError(external.NO_KEYS, "the Alpaca order keys are not saved") from None
     return client
@@ -363,13 +372,13 @@ def read_wire(row: Any) -> tuple[dict, list]:
     return account if isinstance(account, dict) else {}, positions if isinstance(positions, list) else []
 
 
-def sync_accounts(db=None, paper: bool = True) -> list[int]:
+def sync_accounts(db=None, paper: bool | None = None) -> list[int]:
     """The keys are saved: make sure the broker row and the local account of this Alpaca account exist (see `external.sync_accounts`).
-    `paper` says which endpoint the keys belong to; it defaults to the paper one."""
+    `paper` says which endpoint the keys belong to; without it the prefix of the saved key decides (see `is_paper_key`)."""
     from hokma.db import get_database
 
     _pnl_clients.clear()                                               # new keys: the readers of the P&L take the saved ones
-    client = (_factory or _default_client)(SimpleNamespace(row=SimpleNamespace(config={"paper": paper})))
+    client = (_factory or _default_client)(SimpleNamespace(row=SimpleNamespace(config={} if paper is None else {"paper": paper})))
     raw = _guard(client.get_account)
     number = getattr(raw, "account_number", None)
     listing = [{"identifier": str(number), "nick": None, "equity": _number(raw.equity)}] if number else []

@@ -37,6 +37,10 @@ _TEXT: dict[str, Callable[[], str]] = {
     "job_running": lambda: t("agents.error.job_running"),
     "job_not_approved": lambda: t("agents.error.job_not_approved"),
     "scheduler_off": lambda: t("agents.error.scheduler_off"),
+    "too_many_now_runs": lambda: t("agents.error.too_many_now_runs"),
+    "awaiting_owner": lambda: t("agents.error.awaiting_owner"),
+    "executor_could_not_start": lambda: t("agents.error.executor_could_not_start"),
+    "budget_exhausted": lambda: t("agents.error.budget_exhausted"),
     "name_too_long": lambda: t("agents.error.name_too_long"),
     "run_in_past": lambda: t("agents.error.run_in_past"),
 }

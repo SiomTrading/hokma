@@ -14,7 +14,7 @@ from typing import Any, Callable
 
 from hokma.agents.files import TIER_MODEL
 from hokma.db import Actor, Conflict, Database, DbError
-from hokma.db.models import ScheduledJob
+from hokma.db.models import ScheduledJob, Task
 from hokma.engine import stream
 from hokma.engines.base import EngineContext, EngineError
 from hokma.engine.dbstore import DbChatStore
@@ -68,6 +68,7 @@ def skip(db: Database, job: ScheduledJob, now: datetime, reason: str, window: ti
     planned = job.next_run_at or ""
     body = (t("sched.skip.agent_off", planned=planned) if reason == "agent_off" else
             t("sched.skip.asked", planned=planned, hours=int(window.total_seconds() // 3600)) if reason == "asked"
+            else t("sched.skip.budget", planned=planned) if reason == "budget"
             else t("sched.skip.missed", planned=planned))
     with db.write() as u:
         u.scheduled_jobs.update(job.id, next_run_at=following)
@@ -79,6 +80,72 @@ def skip(db: Database, job: ScheduledJob, now: datetime, reason: str, window: ti
     return RunOutcome(job.id, None, "skipped", reason)
 
 
+def _desk_of(u, name: str, agent) -> tuple[int | None, str]:
+    """The project of the desk a job belongs to and the model the desk gave this agent (SPEC-035): the run of a desk is a task of its project, so its
+    tokens count against the weekly budget of the desk and the tools of the desk know which desk the run works for. Any other job: no project and
+    the global model of the agent."""
+    from hokma.scheduler.service import desk_of_job
+
+    desk_id = desk_of_job(name)
+    desk = u.desks.find(desk_id) if desk_id is not None else None
+    if desk is None:
+        return None, TIER_MODEL[agent.model_tier]
+    member = u.desks.find_agent(desk.id, agent.slug)
+    return desk.project_id, (member.model if member is not None and member.model else TIER_MODEL[agent.model_tier])
+
+
+def over_budget(db: Database, name: str) -> bool:
+    """True when the job is a run of a desk whose weekly token budget is spent (SPEC-035: the autonomy of the chief stops at the budget)."""
+    from hokma.desks import service as desks
+    from hokma.desks.errors import DeskError
+    from hokma.scheduler.service import desk_of_job
+
+    desk_id = desk_of_job(name)
+    if desk_id is None:
+        return False
+    with db.read() as u:
+        desk = u.desks.find(desk_id)
+    if desk is None:
+        return False
+    try:
+        desks.assert_can_run(desk.project_id, db=db)
+    except DeskError:
+        return True
+    return False
+
+
+@dataclass
+class TaskJob:
+    """A task that nobody scheduled, seen by the code that runs a job: it has the name, the agent and the prompt, and no schedule."""
+    id: int | None
+    name: str
+    agent_slug: str
+    prompt: str
+
+
+def _prepare_task(db: Database, task: Task, now: datetime) -> tuple[TaskJob, str] | RunOutcome | None:
+    """Claim a task that already exists (created by the chief with `task_create`) and open its run. None when its agent is off."""
+    try:
+        with db.write() as u:
+            agent = u.agents.find(task.assigned_agent or "")
+            if agent is None or agent.status != "active":
+                return None
+            _, model = _desk_of_project(u, task.project_id, agent)
+            u.tasks.claim(task.id, agent.slug, actor=SYSTEM, run_model=model)
+            body = f"{task.title}\n\n{task.body}" if task.body else task.title
+            return TaskJob(None, task.title, agent.slug, body), model
+    except Conflict as exc:
+        return RunOutcome(0, task.id, "skipped", str(exc))
+
+
+def _desk_of_project(u, project_id: int | None, agent) -> tuple[int | None, str]:
+    desk = u.desks.by_project(project_id) if project_id is not None else None
+    if desk is None:
+        return None, TIER_MODEL[agent.model_tier]
+    member = u.desks.find_agent(desk.id, agent.slug)
+    return desk.id, (member.model if member is not None and member.model else TIER_MODEL[agent.model_tier])
+
+
 def _prepare(db: Database, job: ScheduledJob, now: datetime, move_on: bool = True) -> tuple[int, str] | RunOutcome | None:
     """Create the task, claim it, open the run and move the job on, in one transaction (so it can fire only once).
     `move_on=False` (a run the owner asked for now) leaves `next_run_at` and the on/off state as they were."""
@@ -88,8 +155,10 @@ def _prepare(db: Database, job: ScheduledJob, now: datetime, move_on: bool = Tru
             agent = u.agents.find(job.agent_slug)
             if agent is None or agent.status != "active":
                 return None
-            model = TIER_MODEL[agent.model_tier]
-            task = u.tasks.create(job.name, actor=SYSTEM, body=job.prompt, assigned_agent=agent.slug, status="ready")
+            project_id, model = _desk_of(u, job.name, agent)
+            task = u.tasks.create(job.name, actor=SYSTEM, body=job.prompt, assigned_agent=agent.slug, status="ready", project_id=project_id,
+                                  requires_review=False if project_id is not None else None,
+                                  requires_approval=False if project_id is not None else None)
             u.tasks.claim(task.id, agent.slug, actor=SYSTEM, run_model=model)
             u.scheduled_jobs.mark_ran(job.id, task_id=task.id, last_run_at=now, next_run_at=following)
             if not keep:
@@ -109,6 +178,8 @@ class JobRunner:
     async def run(self, job: ScheduledJob, now: datetime | None = None, *, move_on: bool = True,
                   late_planned: str | None = None) -> RunOutcome:
         now = now or _now()
+        if over_budget(self.db, job.name):                      # the desk spent its week: nothing new starts (a run already going is never cut)
+            return skip(self.db, job, now, "budget") if move_on else RunOutcome(job.id, None, "skipped", "budget")
         prepared = _prepare(self.db, job, now, move_on)
         if isinstance(prepared, RunOutcome):
             return prepared
@@ -130,6 +201,32 @@ class JobRunner:
             log.exception("scheduled run %s crashed", job.name)
             return self._fail(job, task_id, f"{type(exc).__name__}: {exc}", "crashed", late=late_planned)
         return self._finish(job, task_id, text, usage, late_planned)
+
+    async def run_task(self, task: Task, now: datetime | None = None) -> RunOutcome:
+        """The same run as `run`, for a task that exists already (SPEC-035: the tasks the chief of a desk creates run on their own). It claims the task,
+        runs its agent unattended with the model the desk gave it and writes the result in the task."""
+        now = now or _now()
+        prepared = _prepare_task(self.db, task, now)
+        if isinstance(prepared, RunOutcome):
+            return prepared
+        if prepared is None:
+            return RunOutcome(0, task.id, "skipped", "agent_off")
+        job, model = prepared
+        with self.db.read() as u:
+            max_seconds = u.tasks.get(task.id).max_runtime_seconds
+        try:
+            text, usage = await asyncio.wait_for(self._execute(job, task.id, model), max_seconds)
+        except asyncio.TimeoutError:
+            return self._fail(job, task.id, t("sched.error.timeout", seconds=max_seconds), "timed_out")
+        except asyncio.CancelledError:
+            self._fail(job, task.id, t("sched.error.interrupted"), "crashed")
+            raise
+        except _RunFailed as exc:
+            return self._fail(job, task.id, str(exc), "failure", exc.usage)
+        except Exception as exc:
+            log.exception("task %s crashed", task.id)
+            return self._fail(job, task.id, f"{type(exc).__name__}: {exc}", "crashed")
+        return self._finish(job, task.id, text, usage, None)
 
     # ------------------------------------------------------------------ process
 

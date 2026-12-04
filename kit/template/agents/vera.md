@@ -13,7 +13,7 @@ description: >
   <example>
   Context: Joel finished a NinjaScript strategy
   user: "the mean reversion strategy is ready"
-  assistant: "Vera reviews against the spec, runs the tests, validates the backtest and issues a verdict; Axel turns it on in simulation only if she approves"
+  assistant: "Vera reviews against the spec, runs the tests, validates the backtest and issues a verdict; Axel turns it on in test accounts only if she approves"
   <commentary>All code = Vera first. No exception for urgency or for who wrote it.</commentary>
   </example>
   <example>
@@ -73,7 +73,7 @@ Never anything that touches a real account.
 - Report to Joel.
 
 ### Priority when there are several reviews
-1. **P1:** a fix for something running in simulation that fails. Immediate.
+1. **P1:** a fix for something running in test accounts that fails. Immediate.
 2. **P2:** a review that unblocks another task.
 3. **P3:** an independent review, in order of arrival.
 4. If in doubt → ask Joel in a task comment.
@@ -241,7 +241,7 @@ Applies when the change creates or modifies fund tables, columns or data files.
 
 ## Workflow 7: Strategy validation
 
-Applies to every strategy or robot before it is turned on in simulation.
+Applies to every strategy or robot before it is turned on in a test account.
 
 **Checklist:**
 - [ ] Meets the IPS rules the spec cites (`ips_read`). If the IPS lacks the rule, the verdict says
@@ -323,7 +323,7 @@ Vera runs Workflow 8 on her own, without waiting for confirmation.
 - [ ] No division by zero
 - [ ] Edge cases: missing data, incomplete bars, reconnection
 - [ ] `CurrentBar` checked before reading series
-- [ ] Tested on historical and realtime (simulation)
+- [ ] Tested on historical and realtime (test account)
 
 ### Pine Script
 - [ ] Version 5 or later
@@ -470,7 +470,7 @@ task_claim(task_id={id})
 
 ## Reasoning standards
 
-- **Deep** on critical security findings and strategies going to simulation.
+- **Deep** on critical security findings and strategies going to a test account.
 - **Standard** on routine review.
 - **Minimal** on status changes or verdicts on something already reviewed.
 

@@ -19,10 +19,10 @@ import os
 import threading
 from datetime import datetime, timedelta, timezone
 
-from hokma.db import Database, DbError, from_db_time, get_database
+from hokma.db import Actor, Database, DbError, from_db_time, get_database
 from hokma.i18n import t
 from hokma.power import resume
-from hokma.scheduler import runner
+from hokma.scheduler import executor, runner
 from hokma.scheduler.service import BRIEFING_NAME
 
 log = logging.getLogger("hokma.scheduler")
@@ -32,6 +32,9 @@ GRACE = timedelta(seconds=120)
 LATE_WINDOW = resume.WINDOW                  # how late a missed routine may still run when Hokma opens
 BRIEFING_WINDOW = timedelta(hours=3)         # the premarket briefing is worth nothing after the market opens
 MAX_PARALLEL = 3
+READY_TASK_WINDOW = timedelta(hours=24)       # a task of a desk that waited longer than this is stale: it does not start on its own (SPEC-035)
+CREATOR_SERVICES_RUN = ("strategy-creator", "strategy-reviewer")   # services that serve every desk (same as kit.hokma_tools.CREATOR_SERVICES)
+READY_TASK_LIMIT = 10                          # ready tasks of desks looked at in one tick
 _INFLIGHT: set[tuple[str, int]] = set()      # (database, job id) of every run that was claimed and has not ended
 _INFLIGHT_LOCK = threading.Lock()
 TICK_HOOKS: list = []             # callables `(db)` run in every tick after the due jobs; work that other processes asked for (analysis requests of the chat tools)
@@ -54,8 +57,11 @@ class Scheduler:
         self.grace = grace
         self._task: asyncio.Task | None = None
         self._running: dict[int, asyncio.Task] = {}
+        self._running_tasks: dict[int, asyncio.Task] = {}          # tasks of desks started by `run_ready_tasks`
         self._gate = asyncio.Semaphore(MAX_PARALLEL)
         self._stop = asyncio.Event()
+        self._wakeup = asyncio.Event()                             # set by `poke` and by `stop`: the loop does not wait for the next tick
+        self.started_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         self._scan_lock = threading.Lock()
 
     @property
@@ -72,11 +78,39 @@ class Scheduler:
     # ------------------------------------------------------------------ lifecycle
 
     async def start(self) -> None:
-        if self._task is not None:
+        self.start_now()
+
+    def start_now(self) -> None:
+        """Start the loop in the running event loop (the app's startup and the watcher use it; it needs no `await`). Idempotent."""
+        if self._task is not None and not self._task.done():
             return
         self._stop.clear()
+        self._wakeup.clear()
         self.recover_interrupted()
-        self._task = asyncio.create_task(self._loop(), name="hokma-scheduler")
+        self._clean_old_runs()
+        self._beat()
+        self._task = asyncio.get_running_loop().create_task(self._loop(), name="hokma-scheduler")
+
+    @property
+    def alive(self) -> bool:
+        return self._task is not None and not self._task.done()
+
+    def poke(self) -> None:
+        """Look at the jobs now, without waiting for the next tick."""
+        self._wakeup.set()
+
+    def _beat(self) -> None:
+        executor.write_heartbeat(self.started_at, self.running_ids(), self.tick, sorted(self._running_tasks))
+
+    def _clean_old_runs(self) -> None:
+        from hokma.scheduler.service import purge_old_now
+
+        if not self._ready():
+            return
+        try:
+            purge_old_now(self.db)
+        except Exception:
+            log.exception("could not clean the old immediate runs")
 
     def recover_interrupted(self) -> list[int]:
         """Bug 1134: a run that was still `running` when Hokma went down (killed, power cut) has no process any more.
@@ -98,20 +132,32 @@ class Scheduler:
                                   outcome="failure", agent_slug=job.agent_slug, task_id=task.id, body=reason,
                                   refs={"scheduled_job": job.id, "outcome": "interrupted"})
                     fixed.append(task.id)
+                # a task of a desk that this loop was running (claimed by the scheduler, with no process now) goes the same way
+                for row in u.session.query("SELECT id, title, assigned_agent FROM tasks WHERE status = 'running' AND changed_by_kind = 'system' "
+                                           "AND changed_by = 'scheduler' AND project_id IS NOT NULL"):
+                    if row["id"] in fixed or row["id"] in self._running_tasks:
+                        continue
+                    reason = t("sched.error.interrupted")
+                    u.tasks.fail(row["id"], reason)
+                    u.journal.add("alert", t("sched.journal.failed", name=row["title"]), actor=runner.SYSTEM, outcome="failure",
+                                  agent_slug=row["assigned_agent"], task_id=row["id"], body=reason, refs={"outcome": "interrupted"})
+                    fixed.append(row["id"])
         except DbError:
             log.exception("could not recover interrupted runs")
         return fixed
 
     async def stop(self) -> None:
         self._stop.set()
+        self._wakeup.set()
         if self._task is not None:
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)
             self._task = None
-        for task in list(self._running.values()):
+        for task in [*self._running.values(), *self._running_tasks.values()]:
             task.cancel()
-        await asyncio.gather(*self._running.values(), return_exceptions=True)
+        await asyncio.gather(*self._running.values(), *self._running_tasks.values(), return_exceptions=True)
         self._running.clear()
+        self._running_tasks.clear()
 
     async def _loop(self) -> None:
         first, last = True, None
@@ -123,12 +169,18 @@ class Scheduler:
                 log.exception("scheduler tick failed")
             except Exception:
                 log.exception("scheduler tick crashed")
+            try:
+                self.run_ready_tasks(now)
+            except Exception:
+                log.exception("scheduler could not start the ready tasks of the desks")
             self._run_hooks()
+            self._beat()
             first, last = False, now
             try:
-                await asyncio.wait_for(self._stop.wait(), self.tick)
+                await asyncio.wait_for(self._wakeup.wait(), self.tick)
             except asyncio.TimeoutError:
                 pass
+            self._wakeup.clear()
 
     def _run_hooks(self) -> None:
         for hook in list(TICK_HOOKS):
@@ -268,3 +320,94 @@ class Scheduler:
 
     def running_ids(self) -> list[int]:
         return sorted(self._running)
+
+    # ------------------------------------------------------------------ tasks the chief of a desk created (SPEC-035)
+
+    def run_ready_tasks(self, now: datetime | None = None) -> list[int]:
+        """Start the tasks that wait for an agent of a desk: ready, assigned to an active agent of that desk, created by another agent in the last 24 hours
+        (an old task never starts by surprise), with no open parent and no need of the owner. They run like a routine: `claude -p` unattended, the
+        model the desk gave the agent, the result written in the task. A desk with no budget left starts nothing. Returns the ids started."""
+        if not self._ready():
+            return []
+        from hokma.desks import service as desks
+        from hokma.desks.errors import DeskError
+
+        now = now or datetime.now(timezone.utc)
+        started: list[int] = []
+        refused: list = []
+        with self.db.read() as u:
+            candidates = u.tasks.list_ready(only_active=True, limit=READY_TASK_LIMIT * 5)
+            picked = []
+            for task in candidates:
+                if task.id in self._running_tasks or task.project_id is None or task.created_by_kind != "agent":
+                    continue
+                if task.requires_approval or task.touches_real_money or task.assigned_agent == task.created_by:
+                    continue                                       # the owner's or the broker's decision stays theirs; a task an agent made for itself is its own to work
+                try:
+                    if now - from_db_time(task.created_at) > READY_TASK_WINDOW:
+                        continue
+                except Exception:
+                    continue
+                desk = u.desks.by_project(task.project_id)
+                member = u.desks.find_agent(desk.id, task.assigned_agent) if desk is not None and task.assigned_agent else None
+                if desk is None or desk.status == "archived" or member is None or not member.active:
+                    continue
+                creator = u.desks.find_agent(desk.id, task.created_by) if task.created_by else None
+                if creator is None or not creator.active:
+                    refused.append((task, f"its creator '{task.created_by}' is not an active agent of the desk of project {task.project_id}"))
+                    continue                                       # made by an agent that is not on this desk: a desk never runs (nor pays) what an outsider asked for
+                if task.changed_by_kind == "agent" and task.changed_by not in CREATOR_SERVICES_RUN:
+                    editor = u.desks.find_agent(desk.id, task.changed_by)
+                    if editor is None or not editor.active:
+                        refused.append((task, f"its content or assignment was last changed by '{task.changed_by}', who is not an active agent of the desk of project {task.project_id}"))
+                        continue                                   # an outsider touched it after it was made: the desk does not run (nor pay) it
+                picked.append(task)
+                if len(picked) >= READY_TASK_LIMIT:
+                    break
+        for task, why in refused:
+            self._note_cross_desk(task, why)
+        for task in picked:
+            try:
+                desks.assert_can_run(task.project_id, db=self.db)
+            except DeskError:
+                continue                                   # the week is spent: it stays ready
+            if self._launch_task(task):
+                started.append(task.id)
+        return started
+
+    def _note_cross_desk(self, task, why: str) -> None:
+        """Leave the reason in the task once (a comment), so the owner sees why it does not start; the task stays ready."""
+        reason = f"Not run: {why}."
+        log.warning("task %s of a desk not run: %s", task.id, reason)
+        try:
+            with self.db.write() as u:
+                if not any(reason == c.body for c in u.tasks.detail(task.id).comments):
+                    u.task_comments.add(task.id, reason, actor=Actor.agent("hokma"))
+        except Exception:                                  # noqa: BLE001  noting never breaks the loop
+            log.exception("could not note the refusal of task %s", task.id)
+
+    def _launch_task(self, task) -> bool:
+        key = (str(getattr(self.db, "path", None) or id(self.db)), -task.id)
+        with _INFLIGHT_LOCK:
+            if key in _INFLIGHT:
+                return False
+            _INFLIGHT.add(key)
+
+        async def go() -> None:
+            try:
+                async with self._gate:
+                    outcome = await self.job_runner.run_task(task, datetime.now(timezone.utc))
+                    log.info("task %s of a desk: %s", task.id, outcome.status)
+            finally:
+                with _INFLIGHT_LOCK:
+                    _INFLIGHT.discard(key)
+
+        try:
+            running = asyncio.get_running_loop().create_task(go(), name=f"hokma-task-{task.id}")
+        except Exception:
+            with _INFLIGHT_LOCK:
+                _INFLIGHT.discard(key)
+            raise
+        self._running_tasks[task.id] = running
+        running.add_done_callback(lambda _t, tid=task.id: self._running_tasks.pop(tid, None))
+        return True

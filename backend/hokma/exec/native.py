@@ -213,8 +213,34 @@ def to_proposals(desk_id: int, order: Any, *, created_by: str, line: str) -> lis
     return [p for p, *_rest in _walked(desk_id, order, created_by=created_by, line=line)]
 
 
-def check(desk_id: int, order: Any, *, preview: Any, who: Any, db: Database | None = None, account_id: int | None = None) -> dict[str, Any] | None:
-    """None when the order may go on to the rules of SPEC-015; otherwise the refusal in the shape of `rules.evaluate`."""
+def covered_by_owner_rules(desk_id: int, order: Any, *, db: Database | None = None) -> bool:
+    """SPEC-037 (D1): an entry an agent places is approved in advance only when the desk is at level 3 and the rules the owner wrote cover every
+    opening node of the order. An order that cannot be read, or a rule that needs a number we cannot compute (the risk), does not cover it."""
+    from hokma.exec import levels
+
+    database = db or get_database()
+    level, rules = levels.get_level(desk_id, db=database)
+    if level != 3 or not rules:
+        return False
+    try:
+        proposals = to_proposals(desk_id, order, created_by="agent", line="DT")
+    except Unconvertible:
+        return False
+    entries = [p for p in proposals if any(leg.effect == "open" for leg in p.legs)]
+    if not entries:
+        return False
+    from hokma.db.timeutil import utcnow
+
+    with database.read() as u:
+        today = u.broker.count_sent_orders(desk_id, utcnow()[:10] + " 00:00:00")
+    return all(levels.rules_allow(rules, p, orders_today=today)[0] for p in entries)
+
+
+def check(desk_id: int, order: Any, *, preview: Any, who: Any, db: Database | None = None, account_id: int | None = None,
+          replaces_order_id: Any = None) -> dict[str, Any] | None:
+    """None when the order may go on to the rules of SPEC-015; otherwise the refusal in the shape of `rules.evaluate`. `replaces_order_id`: the
+    order that this one replaces, which stops taking quantity out of the position once the replace goes through (a stop of the full quantity
+    can be moved without the old one counting against it)."""
     database = db or get_database()
     with database.read() as u:
         row = u.session.one("SELECT line FROM desk_profile WHERE desk_id = :d", {"d": desk_id})
@@ -232,7 +258,7 @@ def check(desk_id: int, order: Any, *, preview: Any, who: Any, db: Database | No
         # opens) and is held to the budget of the whole tree.
         virtual = tuple(SimpleNamespace(contract_id=c, qty=q, market_value=None, multiplier=None, day_pl=None) for c, q in credit.items() if q != 0)
         result = prefilter.run(desk_id, proposal, db=database, preview=preview, skip=("broker_rules",), virtual=virtual, exit_budget=budget,
-                               account_id=account_id)
+                               account_id=account_id, replaces_order_id=replaces_order_id)
         if result.verdict == "BLOCK":
             block = result.blocked_by
             return _refused(block.code if block else "blocked", block.why if block else "")

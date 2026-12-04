@@ -27,6 +27,7 @@ def test_it_runs_on_a_1_0_4_base_without_losing_rows_and_seeds_the_broker(env):
     _desk(con, _desk_project(con))
     con.commit()
     before = [con.execute(f"SELECT * FROM {t} ORDER BY 1").fetchall() for t in ("projects", "desks")]
+    before[1] = [r[:5] + r[6:] for r in before[1]]               # 0045 (SPEC-037) drops desks.mode, the column after template
     con.close()
     assert migrate().applied == [v for v, _name, _path in discover() if v > 16]
     con = raw()

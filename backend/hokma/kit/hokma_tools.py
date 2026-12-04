@@ -164,6 +164,7 @@ TASK_KEYS = ("id", "title", "status", "priority", "project_id", "assigned_agent"
 # --------------------------------------------------------------------------- tasks
 
 def task_show(u, c: Caller, a: dict) -> str:
+    _scoped(u, c, a)
     detail = u.tasks.detail(a["task_id"])
     return _dump({"task": detail.task.to_dict(), "parents": [p.id for p in detail.parents],
                   "children": [p.id for p in detail.children],
@@ -185,8 +186,52 @@ def task_list(u, c: Caller, a: dict) -> str:
 CREATOR_SERVICES = ("strategy-creator", "strategy-reviewer")      # the services of the strategy creator serve every desk (SPEC-031 A2)
 
 
+def _desk_scope(u, c: Caller, project_id, assigned_agent) -> None:
+    """SPEC-035: an agent that is on a desk works only for that desk: it creates tasks only in the project of its own desk and assigns them only to
+    members of it. The owner and any caller that is on no desk are not limited."""
+    if not c.agent:
+        return
+    mine = [d for d in u.desks.list(include_archived=True) if (m := u.desks.find_agent(d.id, c.agent)) is not None and m.active]
+    if not mine:
+        return
+    if project_id is None:
+        if assigned_agent is not None:
+            raise ValueError(f"agent '{c.agent}' is on a desk: a task assigned to an agent needs the project of its desk.")
+        return
+    target = next((d for d in mine if d.project_id == project_id), None)
+    if target is None:
+        raise ValueError(f"agent '{c.agent}' can create tasks only in the project of its own desk; project {project_id} is not.")
+    if assigned_agent is not None and assigned_agent not in CREATOR_SERVICES:       # the services of the strategy creator serve every desk
+        member = u.desks.find_agent(target.id, assigned_agent)
+        if member is None or not member.active:
+            raise ValueError(f"agent '{assigned_agent}' is not an active member of the desk of project {project_id}.")
+
+
+def _task_scope(u, c: Caller, task, new_project_id=None) -> None:
+    """SPEC-035: whoever touches an existing task must belong to the desk the task has NOW (and, when the project changes, to the new desk too). The owner
+    (no agent) is not limited; the services of the strategy creator serve every desk; a task of no desk is nobody's in particular. An agent that is on no
+    desk, or on another one, cannot read, edit, comment, claim, close, archive or reopen what belongs to a desk that is not its own."""
+    if not c.agent or c.agent in CREATOR_SERVICES:
+        return
+    for project_id in (task.project_id, new_project_id):
+        desk = u.desks.by_project(project_id) if project_id is not None else None
+        if desk is None:
+            continue
+        member = u.desks.find_agent(desk.id, c.agent)
+        if member is None or not member.active:
+            raise ValueError(f"agent '{c.agent}' is not an active member of the desk of project {project_id}: it cannot touch task {task.id}.")
+
+
+def _scoped(u, c: Caller, a: dict, key: str = "task_id"):
+    """The task of the call, after the desk check. One place, so no tool that takes a task id can skip it."""
+    task = u.tasks.get(a[key])
+    _task_scope(u, c, task)
+    return task
+
+
 def task_create(u, c: Caller, a: dict) -> str:
-    """1.2.9: a task can be born in any state but running, assigned to any agent. Nobody checks the role of who creates or assigns it."""
+    """1.2.9: a task can be born in any state but running, assigned to any agent. SPEC-035: an agent of a desk only works inside its own desk."""
+    _desk_scope(u, c, a.get("project_id"), a.get("assigned_agent"))
     task = u.tasks.create(a["title"], actor=c.actor, body=a.get("body"), project_id=a.get("project_id"),
                           status=a.get("status", "ready"), priority=int(a.get("priority", 0)),
                           assigned_agent=a.get("assigned_agent"), parents=a.get("parents") or ())
@@ -197,6 +242,9 @@ def task_update(u, c: Caller, a: dict) -> str:
     """Change any field of a task and move it to any state (1.2.9). Running comes from task_claim. What it cannot do: close a task that needs the approval of the owner, or take that approval off."""
     fields = {k: a[k] for k in ("title", "body", "priority", "assigned_agent", "project_id") if k in a}
     task = u.tasks.get(a["task_id"])
+    _task_scope(u, c, task, fields.get("project_id"))                 # every field, every state move, the note: the caller belongs to the desk the task has now (and to the new one)
+    if "assigned_agent" in fields or "project_id" in fields:
+        _desk_scope(u, c, fields.get("project_id", task.project_id), fields.get("assigned_agent", task.assigned_agent))
     if fields:
         task = u.tasks.update(a["task_id"], actor=c.actor, **fields)
     if a.get("status"):
@@ -207,7 +255,8 @@ def task_update(u, c: Caller, a: dict) -> str:
 
 
 def task_link(u, c: Caller, a: dict) -> str:
-    u.tasks.get(a["parent_id"])
+    _scoped(u, c, a, "parent_id")
+    _scoped(u, c, a, "child_id")
     u.task_links.add(a["parent_id"], a["child_id"])
     return _dump({"linked": [a["parent_id"], a["child_id"]]})
 
@@ -216,52 +265,62 @@ def task_claim(u, c: Caller, a: dict) -> str:
     """Take a task in any state (1.2.9): the claim only fails when someone is working on it right now. The task becomes the claimer's."""
     from hokma.desks import service as desks
 
-    task = u.tasks.get(a["task_id"])
+    task = _scoped(u, c, a)
     model = desks.model_in(u, task.project_id, c.slug)          # on a desk the run is recorded with the model of the desk, so its tokens and its model are the desk's
     return _dump(_row(u.tasks.claim(a["task_id"], c.slug, actor=c.actor, run_model=model), *TASK_KEYS))
 
 
 def task_heartbeat(u, c: Caller, a: dict) -> str:
+    _scoped(u, c, a)
     u.tasks.heartbeat(a["task_id"], claim_token=a.get("claim_token"))
     return _dump({"ok": True})
 
 
 def task_complete(u, c: Caller, a: dict) -> str:
     """Close a task with a summary from any state (1.2.9). It waits for the owner only when the task needs his approval (real money)."""
+    _scoped(u, c, a)
     return _dump(_row(u.tasks.complete(a["task_id"], a["summary"], actor=c.actor, metadata=a.get("metadata")),
                       *TASK_KEYS))
 
 
 def task_request_review(u, c: Caller, a: dict) -> str:
+    _scoped(u, c, a)
     return _dump(_row(u.tasks.request_review(a["task_id"], a["summary"], actor=c.actor, metadata=a.get("metadata")),
                       *TASK_KEYS))
 
 
 def task_review_approve(u, c: Caller, a: dict) -> str:
+    _scoped(u, c, a)
     return _dump(_row(u.tasks.review_approve(a["task_id"], actor=c.actor, note=a.get("note")), *TASK_KEYS))
 
 
 def task_request_changes(u, c: Caller, a: dict) -> str:
+    _scoped(u, c, a)
     return _dump(_row(u.tasks.request_changes(a["task_id"], a["reason"], actor=c.actor), *TASK_KEYS))
 
 
 def task_block(u, c: Caller, a: dict) -> str:
+    _scoped(u, c, a)
     return _dump(_row(u.tasks.block(a["task_id"], a["kind"], a["reason"], actor=c.actor), *TASK_KEYS))
 
 
 def task_unblock(u, c: Caller, a: dict) -> str:
+    _scoped(u, c, a)
     return _dump(_row(u.tasks.unblock(a["task_id"], actor=c.actor, reason=a.get("reason")), *TASK_KEYS))
 
 
 def task_comment(u, c: Caller, a: dict) -> str:
+    _scoped(u, c, a)
     return _dump(u.task_comments.add(a["task_id"], a["body"], actor=c.actor).to_dict())
 
 
 def task_archive(u, c: Caller, a: dict) -> str:
+    _scoped(u, c, a)
     return _dump(_row(u.tasks.archive(a["task_id"], actor=c.actor, reason=a.get("reason")), *TASK_KEYS))
 
 
 def task_reopen(u, c: Caller, a: dict) -> str:
+    _scoped(u, c, a)
     return _dump(_row(u.tasks.reopen(a["task_id"], actor=c.actor, reason=a.get("reason")), *TASK_KEYS))
 
 
@@ -296,6 +355,8 @@ def project_create(u, c: Caller, a: dict) -> str:
 # ------------------------------------------------------------------ journal and IPS
 
 def journal_write(u, c: Caller, a: dict) -> str:
+    if a.get("task_id"):
+        _scoped(u, c, a)
     entry = u.journal.add(a["kind"], a["title"], actor=c.actor, outcome=a.get("outcome", "info"),
                           agent_slug=c.agent, task_id=a.get("task_id") or c.task_id, project_id=a.get("project_id"),
                           body=a.get("body"))
@@ -443,6 +504,8 @@ def schedule_list(u, c: Caller, a: dict) -> str:
 # ---------------------------------------------------------------------- extensions
 
 def extension_request(u, c: Caller, a: dict) -> str:
+    if a.get("task_id"):
+        _scoped(u, c, a)
     req = u.extension_requests.create(a["action"], a["kind"], a["name"], a.get("marketplace", ""), a["reason"],
                                       actor=c.actor, version=a.get("version"), task_id=a.get("task_id") or c.task_id)
     return _dump({"id": req.id, "status": req.status, "note": "waiting for the owner to approve"})
@@ -509,7 +572,7 @@ def get_db():
 
 # ------------------------------------------------------------------------------------------------ desks
 
-DESK_KEYS = ("id", "project_id", "name", "focus", "status", "template", "mode", "capital", "currency",
+DESK_KEYS = ("id", "project_id", "name", "focus", "status", "template", "capital", "currency",
              "objective_pct", "mandate")
 
 
@@ -705,7 +768,7 @@ def today_configure(u, c: Caller, a: dict) -> str:
     a bad value changes nothing. The owner has already approved the request in the chat."""
     from hokma.today import service
 
-    if c.agent == DESK_CHIEF:
+    if c.agent in DESK_CHIEFS:
         raise LookupError("a desk chief cannot change the Today card")
     return _dump({"config": _today_call(service.change_config, {k: v for k, v in a.items()})})
 
@@ -722,7 +785,7 @@ def _broker_call(fn, *args: Any, **kwargs: Any):
 
 
 def _no_chief(c: Caller) -> None:
-    if c.agent == DESK_CHIEF:
+    if c.agent in DESK_CHIEFS:
         raise LookupError("a desk chief cannot change brokers or accounts")
 
 
@@ -767,12 +830,15 @@ def _own_desk_for_accounts(c: Caller, a: dict) -> int:
     return desk_id
 
 
-def desk_add_demo_account(u, c: Caller, a: dict) -> str:
-    """Create a demo account and put it in the desk, in one transaction. The owner said yes in the chat; the first account also becomes the
+def desk_add_test_account(u, c: Caller, a: dict) -> str:
+    """Create a test account (real prices) and put it in the desk, in one transaction. The owner said yes in the chat; the first account also becomes the
     account of the principal strategy."""
     from hokma.broker import desk_accounts
 
     return _dump(_broker_call(desk_accounts.add_demo_account, _own_desk_for_accounts(c, a), a["name"], a["initial_capital"], added_by="chat"))
+
+
+desk_add_demo_account = desk_add_test_account          # old name, kept one version (retired in 1.6): it answers the same
 
 
 def desk_add_account(u, c: Caller, a: dict) -> str:
@@ -1083,6 +1149,8 @@ LIMIT_PROPS = {
 DESK_TEMPLATES = ["minimal", "standard", "debate"]
 DESK_STYLES = ["intraday", "swing_stocks", "options_swing", "premium_selling", "earnings_drift", "long_term", "fixed_income", "bots"]
 DESK_CHIEF = "desk-chief"
+DESK_MANAGER = "desk-manager"                      # the chief of a desk born from the plantel (seat A15, Grant); desk-chief is the chief of the older desks
+DESK_CHIEFS = frozenset({DESK_CHIEF, DESK_MANAGER})
 
 
 def _name_taken(name: str, except_id: int | None = None) -> None:
@@ -1362,6 +1430,8 @@ def bug_report(u, c: Caller, a: dict) -> str:
 
 def bug_update(u, c: Caller, a: dict) -> str:
     bug = u.bugs.get(a["bug_id"])
+    if a.get("fixed_by_task_id"):
+        _scoped(u, c, a, "fixed_by_task_id")
     fields = {k: a[k] for k in ("title", "description", "severity", "project_id") if k in a}
     if fields:
         bug = u.bugs.update(a["bug_id"], actor=c.actor, **fields)
@@ -1383,7 +1453,7 @@ NO_UNIT = {"ips_compute", "ips_save", "project_create", "agent_save", "skill_sav
          "desk_create", "desk_dry_run", "desk_catalog_list", "desk_configure", "desk_money_set", "desk_rule_propose", "desk_panel_add", "desk_panel_remove", "desk_calendar_show", "desk_strategies_suggest", "desk_option_detail", "desk_strategy_propose", "market_quote", "market_candles", "options_chain", "company_profile", "company_news",
          "earnings_calendar", "earnings_surprises", "basic_financials", "economic_calendar", "market_news",
          "watchlist_all", "today_show", "today_configure", "broker_list", "account_create", "account_reset",
-         "desk_add_demo_account", "desk_add_account", "desk_remove_account", "desk_bind_strategy", "gmail_search", "gmail_read", "gmail_send", "decision_list"} | {
+         "desk_add_test_account", "desk_add_demo_account", "desk_add_account", "desk_remove_account", "desk_bind_strategy", "gmail_search", "gmail_read", "gmail_send", "decision_list"} | {
     "order_preview", "order_place", "order_replace", "order_cancel", "order_status", "order_list", "position_list",
     "order_log"} | {
     "schwab_quotes", "schwab_quote", "schwab_option_chain", "schwab_expirations", "schwab_price_history", "schwab_movers",
@@ -1465,7 +1535,7 @@ TOOLS: dict[str, tuple[str, dict[str, Any], list[str], Handler, bool]] = {
                       "expiration, days, type, bid, ask, mid, spread percent, last, volume, open interest, delta, gamma, "
                       "theta, vega and IV. Filters by days to expiration, absolute delta, minimum open interest and "
                       "maximum spread. Alpaca's free plan has limited data and is not optimal for options; an Alpaca price comes "
-                      "with quality \"practice\" and is never the price of an execution. Works with the market closed: it returns the last quotes.", {
+                      "with quality \"indicative\" and is never the price of an execution. Works with the market closed: it returns the last quotes.", {
         "symbol": _s("US stock or ETF symbol, e.g. AAPL."),
         "expiration": _s("One expiration, YYYY-MM-DD. When given, min_days and max_days are ignored."),
         "type": _s("call or put (default: both).", enum=["call", "put"]),
@@ -1670,10 +1740,14 @@ TOOLS: dict[str, tuple[str, dict[str, Any], list[str], Handler, bool]] = {
     "account_reset": ("Put an account back at its initial capital and drop what it earned or lost. The owner is asked "
                       "for permission first; that answer is the confirmation.",
                       {"account_id": _i("Account id (see broker_list).")}, ["account_id"], account_reset, True),
-    "desk_add_demo_account": ("Create a demo account and add it to a desk, in one step (if anything fails nothing is left behind). Use it "
-                              "ONLY after the owner said yes in the chat to 'Do you want a demo account to simulate this?'; the owner is "
+    "desk_add_test_account": ("Create a test account on real prices and add it to a desk, in one step (if anything fails nothing is left behind). Use it "
+                              "ONLY after the owner said yes in the chat to 'Do you want a test account on real prices, so the desk shows how it manages before it uses capital?'; the owner is "
                               "asked for permission too and sees these values. The first account of a desk also becomes the account of "
                               "its principal strategy, so one yes covers both: say so when you ask. Returns the account.", {
+        "desk_id": _i("Desk id (see desk_list)."), "name": _s("Account name, 1 to 60 characters, not used in that broker."),
+        "initial_capital": _i("Initial capital in USD, a whole number from 100 to 1,000,000,000.")},
+                              ["desk_id", "name", "initial_capital"], desk_add_test_account, True),
+    "desk_add_demo_account": ("Old name of desk_add_test_account, kept for one version: it does the same. Use desk_add_test_account.", {
         "desk_id": _i("Desk id (see desk_list)."), "name": _s("Account name, 1 to 60 characters, not used in that broker."),
         "initial_capital": _i("Initial capital in USD, a whole number from 100 to 1,000,000,000.")},
                               ["desk_id", "name", "initial_capital"], desk_add_demo_account, True),
@@ -1969,6 +2043,7 @@ from hokma.kit import backtest_tools as _backtest_tools  # noqa: E402
 from hokma.kit import data_tools as _data_tools  # noqa: E402
 from hokma.kit import desk_tools as _desk_tools  # noqa: E402
 from hokma.kit import exec_tools as _exec_tools  # noqa: E402
+from hokma.kit import desk_chief_tools as _desk_chief_tools  # noqa: E402
 from hokma.kit import factory_tools as _factory_tools  # noqa: E402
 from hokma.kit import quant_tools as _quant_tools  # noqa: E402
 from hokma.kit import verdict_tools as _verdict_tools  # noqa: E402
@@ -1983,6 +2058,9 @@ NO_UNIT |= set(_quant_tools.TOOLS) | set(_data_tools.TOOLS)
 TOOLS.update(_exec_tools.TOOLS)
 TOOLS.update(_backoffice_tools.TOOLS)
 NO_UNIT |= set(_exec_tools.TOOLS) | set(_backoffice_tools.TOOLS)
+# The chief of a desk (SPEC-035, SPEC-036-A1): launch the agents of its desk, its routines, the executor, and the team of the desk.
+TOOLS.update(_desk_chief_tools.TOOLS)
+NO_UNIT |= set(_desk_chief_tools.TOOLS)
 # Backtest, factory and research tools (SPEC-020, B12): they run the service of history and never reach a broker; they need no database unit of their own.
 TOOLS.update(_backtest_tools.TOOLS)
 TOOLS.update(_factory_tools.TOOLS)

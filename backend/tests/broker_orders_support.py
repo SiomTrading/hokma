@@ -151,6 +151,11 @@ def ready(desks_db, fake, connections):
     desk = make_desk(desks_db)
     desk_accounts.add_account(desk["id"], account.id, db=desks_db)
     service.set_orders_enabled(broker.id, True, db=desks_db)
+    # SPEC-037: an entry placed by an agent goes out alone only when a rule the owner wrote covers it (level 3). The flows of these tests are about
+    # the order itself, so the desk carries an open rule; test_agent_entries_need_the_owner_1285 covers the desk without one.
+    from hokma.exec import levels
+
+    levels.set_level(desk["id"], 3, rules={"id": "tests", "max_qty": 1000000}, who=service.owner_who(), db=desks_db)
     fake.calls.clear()                      # what the connection made (account list, nicknames) is not part of the flow
     return SimpleNamespace(db=desks_db, desk_id=desk["id"], project_id=desk["project_id"], account_id=account.id,
                            broker_id=broker.id, fake=fake)

@@ -24,7 +24,7 @@ What the installer copies into the owner's fund folder, plus the skills the agen
 | joel-dev-frontend | Custom screens and components | balanced | Base kit, with Joel |
 | joel-mcp-builder | Custom MCP servers | balanced | Base kit, with Joel |
 | Vera | QA of code and strategies, backtest validity, IPS rules | balanced | Base kit |
-| Axel | Publishing to the fund repository and simulation activation, only with Vera's approval | fast | Later release |
+| Axel | Publishing to the fund repository and test account activation, only with Vera's approval | fast | Later release |
 | Hugo | Data, backtest metrics and performance | fast | Later release |
 | Iris | Market research, papers, platform documentation | balanced | Later release |
 

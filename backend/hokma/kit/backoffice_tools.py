@@ -56,7 +56,7 @@ def _account(desk_id: int, account_id: Any = None):
     with get_database().read() as u:
         linked = u.broker.accounts_of_desk(desk_id)
     if not linked:
-        raise ToolError("no_data", "the desk has no account", ["desk_add_demo_account", "desk_add_account"])
+        raise ToolError("no_data", "the desk has no account", ["desk_add_test_account", "desk_add_account"])
     if account_id is None:
         if len(linked) > 1:
             raise ToolError("bad_input", f"the desk has {len(linked)} accounts: say account_id ({', '.join(str(a.id) for a in linked)})")

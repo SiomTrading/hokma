@@ -18,7 +18,7 @@ type Props = {
 const box = { width: "min(480px, 100%)", flexDirection: "column", padding: 22, gap: 12 } as const;
 
 /**
- * "Add account" (SPEC-027). From a desk: a new demo account (the name and the starting capital are the owner's) or an account that
+ * "Add account" (SPEC-027). From a desk: a new test account (the name and the starting capital are the owner's) or an account that
  * already exists, even if other desks use it. From an account: the desk that will use it. The first account of a desk also becomes
  * the account of its main strategy: the single click on the button covers both and the dialog says so before.
  */
@@ -26,8 +26,8 @@ export function AssignAccount({ desk, account, onClose, onDone }: Props) {
   const { t } = useI18n();
   const { desks } = useDesks();
   const [all, setAll] = useState<Account[] | null>(desk ? null : []);
-  const [canDemo, setCanDemo] = useState(false);
-  const [mode, setMode] = useState<"demo" | "existing">("demo");
+  const [canTest, setCanTest] = useState(false);
+  const [mode, setMode] = useState<"test" | "existing">("test");
   const [name, setName] = useState("");
   const [capital, setCapital] = useState("");
   const [pick, setPick] = useState("");
@@ -43,7 +43,7 @@ export function AssignAccount({ desk, account, onClose, onDone }: Props) {
         const brokers = await accountsApi.brokers();
         const list = (await Promise.all(brokers.map((b) => accountsApi.accounts(b.id)))).flat();
         if (!alive) return;
-        setCanDemo(brokers.some((b) => !isRealBroker(b)));
+        setCanTest(brokers.some((b) => !isRealBroker(b)));
         setAll(list);
       } catch (cause) {
         if (!alive) return;
@@ -69,15 +69,15 @@ export function AssignAccount({ desk, account, onClose, onDone }: Props) {
   const groups = [...new Set(options.map((o) => o.group))];
   const chosen = pick || String(options[0]?.id ?? "");
   const capitalValue = parseWhole(capital);
-  const demoGaps = { name: name.trim() === "", capital: capitalValue === null || capitalValue < DESK_LIMITS.capitalMin || capitalValue > DESK_LIMITS.capitalMax };
-  const demo = desk !== undefined && canDemo && mode === "demo";
+  const testGaps = { name: name.trim() === "", capital: capitalValue === null || capitalValue < DESK_LIMITS.capitalMin || capitalValue > DESK_LIMITS.capitalMax };
+  const test = desk !== undefined && canTest && mode === "test";
   const target = desk ?? desks.find((d) => String(d.id) === chosen);
   const first = target ? accountsOf(target).length === 0 : false;
-  const ready = desk ? (demo ? true : chosen !== "") : chosen !== "";
+  const ready = desk ? (test ? true : chosen !== "") : chosen !== "";
 
   const save = async () => {
     if (busy || !ready) return;
-    if (demo && (demoGaps.name || demoGaps.capital)) {
+    if (test && (testGaps.name || testGaps.capital)) {
       setShowGaps(true);
       return;
     }
@@ -85,7 +85,7 @@ export function AssignAccount({ desk, account, onClose, onDone }: Props) {
     setError(null);
     try {
       if (desk) {
-        await (demo ? accountsApi.addDemoToDesk(desk.id, name.trim(), capitalValue as number) : accountsApi.addToDesk(desk.id, Number(chosen)));
+        await (test ? accountsApi.addTestToDesk(desk.id, name.trim(), capitalValue as number) : accountsApi.addToDesk(desk.id, Number(chosen)));
       } else {
         await accountsApi.addToDesk(Number(chosen), account.id);
       }
@@ -101,7 +101,7 @@ export function AssignAccount({ desk, account, onClose, onDone }: Props) {
 
   const title = desk ? t("desks.accounts.add.title", { name: desk.name }) : t("desks.accounts.add.toDesk", { name: account.name });
   const picker = (
-    <Field label={t(desk ? "desks.accounts.assign.pickAccount" : "desks.accounts.assign.pickDesk")} error={!demo ? (error ?? undefined) : undefined}>
+    <Field label={t(desk ? "desks.accounts.assign.pickAccount" : "desks.accounts.assign.pickDesk")} error={!test ? (error ?? undefined) : undefined}>
       {(props) => (
         <Select {...props} value={chosen} onChange={(e) => setPick(e.target.value)}>
           {groups.map((group) => {
@@ -124,24 +124,24 @@ export function AssignAccount({ desk, account, onClose, onDone }: Props) {
       <>
         {desk ? (
           <div role="radiogroup" aria-label={title} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            {canDemo ? (
-              <Option selected={mode === "demo"} onSelect={() => setMode("demo")}>
-                <b>{t("desks.accounts.add.demo")}</b>
-                <span className="desk-tpl-text">{t("desks.accounts.add.demoText")}</span>
+            {canTest ? (
+              <Option selected={mode === "test"} onSelect={() => setMode("test")}>
+                <b>{t("desks.accounts.add.test")}</b>
+                <span className="desk-tpl-text">{t("desks.accounts.add.testText")}</span>
               </Option>
             ) : null}
-            <Option selected={mode === "existing" || !canDemo} onSelect={() => setMode("existing")}>
+            <Option selected={mode === "existing" || !canTest} onSelect={() => setMode("existing")}>
               <b>{t("desks.accounts.add.existing")}</b>
               <span className="desk-tpl-text">{t("desks.accounts.add.existingText")}</span>
             </Option>
           </div>
         ) : null}
-        {demo ? (
+        {test ? (
           <>
-            <Field label={t("desks.accounts.name")} error={showGaps && demoGaps.name ? t("desks.wizard.required") : undefined}>
+            <Field label={t("desks.accounts.name")} error={showGaps && testGaps.name ? t("desks.wizard.required") : undefined}>
               {(props) => <Input {...props} value={name} maxLength={60} autoComplete="off" autoFocus onChange={(e) => setName(e.target.value)} />}
             </Field>
-            <Field label={t("desks.accounts.capital")} hint={t("desks.accounts.capitalHint")} error={showGaps && demoGaps.capital ? t("desks.accounts.capitalHint") : (error ?? undefined)}>
+            <Field label={t("desks.accounts.capital")} hint={t("desks.accounts.capitalHint")} error={showGaps && testGaps.capital ? t("desks.accounts.capitalHint") : (error ?? undefined)}>
               {(props) => <Input {...props} className="mono" inputMode="numeric" value={capital} onChange={(e) => setCapital(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void save()} />}
             </Field>
           </>
@@ -161,7 +161,7 @@ export function AssignAccount({ desk, account, onClose, onDone }: Props) {
       {body}
       <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
         <Button variant="ghost" onClick={onClose} disabled={busy}>{t("desks.accounts.cancel")}</Button>
-        <Button variant="primary" disabled={busy || (desk ? all === null : false) || (!demo && options.length === 0)} onClick={() => void save()}>
+        <Button variant="primary" disabled={busy || (desk ? all === null : false) || (!test && options.length === 0)} onClick={() => void save()}>
           {t("desks.accounts.add.save")}
         </Button>
       </div>

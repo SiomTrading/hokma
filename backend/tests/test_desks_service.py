@@ -70,7 +70,7 @@ def test_roles_give_keys_and_unknown_roles_fall_back_to_custom():
 def test_create_makes_project_row_folder_and_claude_file(desks_db):
     desk = make(desks_db, mandate="Trade NQ opening range", focus="NQ intraday", assets=["NQ", "ES"],
                 objective_pct=4.5, token_budget=1000)
-    assert desk["mode"] == "simulation" and desk["currency"] == "USD" and desk["status"] == "active"
+    assert "mode" not in desk and "simulation" not in str(desk).lower() and desk["currency"] == "USD" and desk["status"] == "active"
     assert (desk["capital"], desk["objective_pct"], desk["token_budget"]) == (10000, 4.5, 1000)
     assert [a["symbol"] for a in desk["assets"]] == ["NQ", "ES"]
     with desks_db.read() as u:
@@ -193,11 +193,11 @@ def test_a_whole_float_capital_is_accepted(desks_db):
     assert make(desks_db, capital=2500.0)["capital"] == 2500
 
 
-def test_mode_cannot_be_real(desks_db):
-    desk = make(desks_db)
-    with pytest.raises(IntegrityViolation):
-        with desks_db.write() as u:
-            u.session.execute("UPDATE desks SET mode = 'real' WHERE id = :i", {"i": desk["id"]})
+def test_a_desk_has_no_mode(desks_db):
+    desk = make(desks_db)                                              # SPEC-037: the label "simulation" is gone from the desk
+    with desks_db.read() as u:
+        assert "mode" not in [r["name"] for r in u.session.query("PRAGMA table_info(desks)")]
+    assert "mode" not in desk
 
 
 # ------------------------------------------------------------------------------------------ one chief

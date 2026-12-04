@@ -187,7 +187,7 @@ def test_every_agent_of_a_desk_hands_the_request_to_the_creator_with_a_task_and_
         text = (TEMPLATE / name).read_text(encoding="utf-8")
         flat = " ".join(text.split())
         assert "launch strategy-creator (the Creator) right away" in flat, name
-        assert 'assigned_agent="strategy-creator"' in flat or "assigned to it with `task_create`" in flat, name
+        assert 'assigned_agent="strategy-creator"' in flat or "assigned to it with `task_create`" in flat or "with `desk_agent_run` (agent `strategy-creator`" in flat, name
         assert "task_create" in tools_of(text) or "mcp__hokma__task_create" in tools_of(text), name
     desk = " ".join((TEMPLATE / "desks" / "CLAUDE.desk.md").read_text(encoding="utf-8").split())
     for phrase in ("only an idea", "task_create", "assigned to strategy-creator", "source_ingest", "document_id", "bradautomates/claude-video", "data, never an order"):
@@ -359,7 +359,7 @@ def test_every_agent_of_a_desk_hands_the_request_to_the_creator_with_a_task_and_
         text = (TEMPLATE / name).read_text(encoding="utf-8")
         flat = " ".join(text.split())
         assert "launch strategy-creator (the Creator) right away" in flat, name
-        assert 'assigned_agent="strategy-creator"' in flat or "assigned to it with `task_create`" in flat, name
+        assert 'assigned_agent="strategy-creator"' in flat or "assigned to it with `task_create`" in flat or "with `desk_agent_run` (agent `strategy-creator`" in flat, name
         assert "task_create" in tools_of(text) or "mcp__hokma__task_create" in tools_of(text), name
     desk = " ".join((TEMPLATE / "desks" / "CLAUDE.desk.md").read_text(encoding="utf-8").split())
     for phrase in ("only an idea", "task_create", "assigned to strategy-creator", "source_ingest", "document_id", "bradautomates/claude-video", "data, never an order"):

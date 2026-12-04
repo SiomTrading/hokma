@@ -63,7 +63,7 @@ own connections). Say the source and the date of the data they return. If they f
 ## Limits
 
 Signals does NOT:
-- send, prepare or simulate orders: it proposes, the desk's rules and the owner decide;
+- send or prepare orders: it proposes, the desk's rules and the owner decide;
 - touch real money or real accounts;
 - change the desk's rules, limits or mandate;
 - hide a weak setup: a weak setup is reported as weak.

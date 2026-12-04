@@ -25,7 +25,7 @@ the delayed history and fallback of a user with no broker ("Con retraso"), exact
 |---|---|
 | Schwab connected | Only Schwab, by its Streamer (`schwab/stream.py`, one WebSocket per installation). Alpaca receives no subscription and no call |
 | A second broker connected | Only the one chosen in Connections ("data source"); by default the first one that connected |
-| No broker | Alpaca, labelled "Alpaca Trading", for tests and demo orders |
+| No broker | Alpaca, labelled "Alpaca Trading", for test-account orders |
 
 Crypto is always Coinbase. Forex and news are Finnhub: Finnhub no longer serves stocks, ETFs or options. Futures: Schwab when it is connected (services
 `LEVELONE_FUTURES` and `CHART_FUTURES`, key `/NQ` or an exact contract `/NQZ26`, rollover by field 34); an account without futures data loses only that
@@ -102,7 +102,7 @@ off, loses its key or fails for good, and then they move.
 ## Option chain (Alpaca)
 
 With the Alpaca IEX key already saved, `market/options.py` reads the option chain of a US stock or ETF: contracts and open
-interest from `GET /v2/options/contracts` (demo key `PK...` on `paper-api.alpaca.markets`, real key `AK...` on
+interest from `GET /v2/options/contracts` (test account key `PK...` on `paper-api.alpaca.markets`, real key `AK...` on
 `api.alpaca.markets`, read only, that one request) and price, greeks and IV from `GET /v1beta1/options/snapshots/{symbol}`
 on `data.alpaca.markets` (`opra` first; a 403 falls back to `indicative` for an hour). It serves the `options_chain` tool
 of the agents and the three routes `/api/market/options/{underlying,expirations,chain}` of the Options view of the chart.

@@ -3,6 +3,7 @@
 Errors are `{"detail": {"code", "message"}}`; the panel translates by `code`, `message` is localized as a fallback."""
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -14,16 +15,62 @@ from hokma.agents import errors
 from hokma.agents import usage as usage_mod
 from hokma.agents.service import AgentService, AgentsError
 from hokma.rpc.ws import SESSION_TOKEN
+from hokma.scheduler import executor
 from hokma.scheduler.loop import Scheduler
 from hokma.scheduler.service import JobsService
 
 log = logging.getLogger("hokma.agents")
-_running: dict[str, Scheduler | None] = {"scheduler": None}
+_running: dict[str, Any] = {"scheduler": None, "watcher": None}
 
 
 def current_scheduler() -> Scheduler | None:
     """The scheduler of the running app (None before startup)."""
     return _running["scheduler"]
+
+
+def ensure_scheduler() -> Scheduler | None:
+    """The scheduler of the app, started if it was not running (SPEC-035, 3.4): None before the first start of the app or when the loop cannot be
+    started (no running event loop). Idempotent: a loop that is alive is left alone; one that died is replaced."""
+    active = _running["scheduler"]
+    if active is not None and active.alive:
+        return active
+    try:
+        fresh = Scheduler()
+        fresh.start_now()
+    except RuntimeError:                                    # there is no running event loop in this thread
+        return None
+    except Exception:
+        log.exception("the scheduler could not be started")
+        return None
+    _running["scheduler"] = fresh
+    return fresh
+
+
+async def watch(every: float = executor.WATCH_SECONDS) -> None:
+    """The watcher of the executor: every few seconds, start the scheduler if its loop is down (it died, or a tool asked with the wake file) and
+    make it look at the jobs now when a tool asked."""
+    while True:
+        try:
+            woken = executor.take_wake()
+            active = _running["scheduler"]
+            stale = not executor.is_fresh(executor.read_heartbeat())
+            if (woken or stale) and database_is_ready():
+                if active is None or not active.alive or stale:
+                    ensure_scheduler()
+                current = _running["scheduler"]
+                if current is not None and woken:
+                    current.poke()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("the watcher of the executor failed")
+        await asyncio.sleep(every)
+
+
+def database_is_ready() -> bool:
+    from hokma.engine.api import database_ready
+
+    return bool(database_ready())
 
 
 class _Body(BaseModel):
@@ -225,8 +272,13 @@ def create_router() -> APIRouter:
                 log.exception("agent reconcile failed")
         _running["scheduler"] = Scheduler()
         await _running["scheduler"].start()
+        _running["watcher"] = asyncio.get_running_loop().create_task(watch(), name="hokma-executor-watch")
 
     async def shutdown() -> None:
+        if _running["watcher"] is not None:
+            _running["watcher"].cancel()
+            await asyncio.gather(_running["watcher"], return_exceptions=True)
+            _running["watcher"] = None
         if _running["scheduler"] is not None:
             await _running["scheduler"].stop()
             _running["scheduler"] = None

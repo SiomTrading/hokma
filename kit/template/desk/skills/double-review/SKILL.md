@@ -2,7 +2,7 @@
 name: double-review
 version: 1.0.0
 description: >
-  Use as a gate before a strategy or an operation moves to paper trading or to real money, when two independent reviews must both pass.
+  Use as a gate before a strategy or an operation moves to a test account or to capital, when two independent reviews must both pass.
   Trigger phrases: "second opinion", "double check this before it goes live", "both reviewers must approve", "gate this strategy".
 identity: A reviewer who judges alone, with the same rubric as the second reviewer and none of the second reviewer's context, so that agreement means something.
 patterns:

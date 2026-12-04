@@ -26,7 +26,6 @@ class Desk(Record):
     name: str
     focus: str | None
     template: str
-    mode: str
     capital: int | None            # optional since 0025 (SPEC-027): a desk is born without capital; its accounts carry the money
     currency: str
     objective_pct: float | None
@@ -74,7 +73,7 @@ class DesksRepo(Repo):
     def create(self, project_id: int, name: str, *, capital: int | None = None, focus: str | None = None,
                template: str = "standard", objective_pct: float | None = None, mandate: str | None = None,
                token_budget: int | None = None, sort_order: int | None = None) -> Desk:
-        """The row only. `mode` is not a parameter: the table fixes it at `simulation`."""
+        """The row only."""
         name = (name or "").strip()
         if not 1 <= len(name) <= 80:
             raise ValidationError("name must have 1 to 80 characters")

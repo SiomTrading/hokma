@@ -4,7 +4,7 @@ A money desk is a small team of agents that works on one idea with its capital. 
 mandate, its own agents, its own assets and its own token budget. Several desks can run side by side, and each one
 keeps its work apart from the others.
 
-A desk's agents can send orders with real money only through Hokma's order tools, and only when the broker of the desk's account has orders turned on in the Broker tab. The account of each desk is assigned in the Broker tab.
+A desk trades real money through its bots and the entries you approve, only through Hokma's order tools and when the broker has orders turned on in the Broker tab. The account of each desk is assigned in the Broker tab.
 
 ## Open the desks
 
@@ -61,9 +61,12 @@ are Terminal, Agents, Operations, Analysis, Rules and Settings (and Company, Cal
 
 ## The desk chief and the team
 
-The desk chief coordinates the team. It does not start the other agents directly: it creates a task for each one, and
-each task runs with the model that desk gave that agent. For that reason the tokens of every turn are counted on the
+The desk chief coordinates the team. Agents do not start other agents, except the desk chief, which launches the agents of its own desk with `desk_agent_run`: ask it in the chat and it starts the agent at once and reads
+its result. Each agent runs with the model that desk gave it. For that reason the tokens of every turn are counted on the
 right desk.
+
+Ask the chief in the chat for the routines of the desk: create one for any agent of the desk, list them, change them, pause, resume, run one now or delete it. A routine you ask for in the chat is on at once; one the chief
+creates on its own stays off until you turn it on. Ask it also to bring agents or teams into the desk or take them out, and to start the executor if scheduled tasks are not running.
 
 Agents are shared between desks, but the model is chosen per desk. Change the model of an agent on desk A and it does not
 change on desk B or in Settings.

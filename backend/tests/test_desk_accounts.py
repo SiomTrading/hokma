@@ -22,7 +22,7 @@ from hokma.permissions import modes
 from hokma.rpc.ws import SESSION_TOKEN
 from account_links_support import link_principal
 
-TOOLS = ("desk_add_demo_account", "desk_add_account", "desk_remove_account", "desk_bind_strategy")
+TOOLS = ("desk_add_test_account", "desk_add_demo_account", "desk_add_account", "desk_remove_account", "desk_bind_strategy")
 
 
 def call(name, args, agent="hokma"):
@@ -93,10 +93,10 @@ def test_a_desk_without_capital_can_get_one_and_a_lower_only_caller_cannot_remov
 
 def test_c3_the_first_account_is_added_and_ties_the_principal_strategy(db):
     desk = new_desk()
-    got, err = call("desk_add_demo_account", {"desk_id": desk["id"], "name": "Demo uno", "initial_capital": 10000})
+    got, err = call("desk_add_test_account", {"desk_id": desk["id"], "name": "Prueba uno", "initial_capital": 10000})
     assert not err and got["cash"] == 10000 and got["bound_strategies"] == ["principal"] and got["shared_with"] == []
     shown = desks.get_desk(desk["id"])
-    assert [a["name"] for a in shown["accounts"]] == ["Demo uno"] and shown["strategies"] == {"principal": got["id"]} and shown["accounts"][0]["id"] == got["id"]
+    assert [a["name"] for a in shown["accounts"]] == ["Prueba uno"] and shown["strategies"] == {"principal": got["id"]} and shown["accounts"][0]["id"] == got["id"]
     with db.read() as u:
         assert u.session.scalar("SELECT added_by FROM desk_account_links WHERE desk_id = :d", {"d": desk["id"]}) == "chat"
     second, err = call("desk_add_demo_account", {"desk_id": desk["id"], "name": "Demo dos", "initial_capital": 2000})

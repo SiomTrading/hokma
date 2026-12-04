@@ -13,7 +13,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from hokma.broker import external, rules
+from hokma.broker import external, management, rules
 from hokma.broker.contract import Broker, NotSupported
 from hokma.broker.schwab import KIND as SCHWAB_KIND
 from hokma.broker.schwab import SchwabBroker
@@ -505,12 +505,18 @@ def _run(db: Database, out: _Out) -> _Out:
                     if flag is not True:
                         return _refuse(out, {"result": "refused", "code": "not_editable", "flags": [], "numbers": {},
                                              "why": t("broker.err.not_editable")})
+                managing = not out.who.owner and out.approval is None        # SPEC-037 (D2): an agent that manages what is open follows the plan of the entry
                 if out.action == "cancel":
                     out.rule = rules.evaluate(action="cancel", orders_enabled=True, desk_status=ctx.desk.status, account_ok=True)
+                    if managing:
+                        verdict = _manage(u, ctx, broker, account, out, current, _read_positions(broker, account.id, owner=False), broker.orders(account.id))
+                        if verdict is not None:
+                            out.rule, out.status, out.approved_by = verdict, "needs_owner", None
+                            return out
                 else:
                     out.preview = schwab_accounts.public(broker.preview_order(account.id, out.order))
                     equity = broker.balance(account.id).equity if ctx.desk.capital is None else None        # the base of the percent limits of a desk without capital
-                    positions = broker.positions(account.id)
+                    positions = _read_positions(broker, account.id, owner=out.who.owner)
                     open_orders = broker.orders(account.id)
                     today = u.broker.count_sent_orders(ctx.desk.id, _day_start()) if "max_orders_per_day" in ctx.limits else 0
                     out.rule = rules.evaluate(
@@ -525,13 +531,39 @@ def _run(db: Database, out: _Out) -> _Out:
                 out.status = "previewed"
                 return out
             if out.action in ("place", "replace") and out.rule["result"] != "refused":
-                filtered = exec_native.check(ctx.desk.id, out.order, preview=out.preview, who=out.who, db=db, account_id=account.id)       # the same guards as any proposal
+                filtered = exec_native.check(ctx.desk.id, out.order, preview=out.preview, who=out.who, db=db, account_id=account.id,       # the same guards as any proposal
+                                             replaces_order_id=out.order_id if out.action == "replace" else None)
                 if filtered is not None:
                     out.rule = filtered
             rule = out.rule
             if rule["result"] == "refused":
                 return _refuse(out, rule)
             out.approved_by = "owner" if out.who.owner else "auto"        # the owner placing it in the app is its own approval
+            if (out.action == "replace" and not out.who.owner and out.approval is None and rule["result"] != "needs_owner"):
+                # SPEC-037 (bug 1290): the stop that goes away is protected FIRST, whatever the new order is. A replace by an order that opens
+                # (even one a rule of the owner covers) never leaves the position with no stop.
+                verdict = management.protects_stops(order=out.order, current=current, positions=positions, open_orders=open_orders,
+                                                    entries=_entries(u, out, account))
+                if verdict is not None:
+                    out.rule = {**verdict, "numbers": rule["numbers"]}
+                    out.status, out.approved_by = "needs_owner", None
+                    return out
+            if (out.action in ("place", "replace") and not out.who.owner and out.approval is None and rule["result"] != "needs_owner"
+                    and rules.order_facts(out.order, positions)["closing"]):
+                verdict = _manage(u, ctx, broker, account, out, current if out.action == "replace" else None, positions, open_orders)
+                if verdict is not None:                         # SPEC-037 (D2): managing what is open goes alone only inside the plan of its entry
+                    out.rule = {**verdict, "numbers": rule["numbers"]}
+                    out.status, out.approved_by = "needs_owner", None
+                    return out
+            if (out.action in ("place", "replace") and not out.who.owner and out.approval is None and rule["result"] != "needs_owner"
+                    and not rules.order_facts(out.order, positions)["closing"]
+                    and not exec_native.covered_by_owner_rules(ctx.desk.id, out.order, db=db)):
+                # SPEC-037 (R2, R3): an agent never fires an entry on its own. It is a bot, an entry the owner approves, or one a rule
+                # the owner wrote covers. Managing what is open (a closing order) keeps its way.
+                out.rule = {"result": "needs_owner", "code": "agent_entry", "flags": ["agent_entry"], "numbers": rule["numbers"],
+                            "why": t("broker.why.agent_entry")}
+                out.status, out.approved_by = "needs_owner", None
+                return out
             if out.approval is not None:                                # a decision the owner approved, checked again
                 if rule["result"] == "needs_owner" and not set(rule["flags"]) <= out.approval:
                     out.status, out.why = "not_sent", rule["why"]
@@ -556,6 +588,30 @@ def _run(db: Database, out: _Out) -> _Out:
             except SchwabError as error:
                 return _fail(out, error, sending=True)
     return out
+
+
+def _read_positions(broker: Broker, account_id: int, *, owner: bool) -> list | None:
+    """The positions of the account, or None when the broker cannot give them (the owner in the app still gets the error)."""
+    try:
+        return broker.positions(account_id)
+    except SchwabError:
+        if owner:
+            raise
+        log.warning("the positions of the account could not be read: nothing is taken as a reduction")
+        return None
+
+
+def _manage(u, ctx: _Ctx, broker: Broker, account: BrokerAccount, out: _Out, current: Any, positions: list | None, open_orders: list) -> dict | None:
+    """The rules result that holds an agent's management action for the owner, or None when it follows the plan of its entry."""
+    return management.check(action=out.action, order=out.order, current=current, positions=positions, open_orders=open_orders,
+                            entries=_entries(u, out, account), limits=ctx.limits, assets=ctx.assets)
+
+
+def _entries(u, out: _Out, account: BrokerAccount) -> list[dict]:
+    """The requests the desk sent that the broker took (newest first): the plans of the entries."""
+    return [row.request_json for row in u.broker.list_order_records(out.desk_id, limit=500)
+            if row.action in ("place", "replace") and row.account_id == account.id and row.http_status is not None
+            and 200 <= row.http_status <= 299 and isinstance(row.request_json, dict)]
 
 
 VALUE_RISE = 1.05                                              # an approved order may be worth up to 5% more when it is sent
@@ -617,8 +673,9 @@ def _propose(u, out: _Out) -> int:
     carries what the owner reads (what, who, why) and the order as JSON when it fits."""
     import json
 
-    summary = rules.summary(out.order)
+    summary = _summary(out)
     topic = (t("broker.decision.title_replace", desk=out.desk_name, order=summary) if out.action == "replace"
+             else t("broker.decision.title_cancel", desk=out.desk_name, order=summary) if out.action == "cancel"
              else t("broker.decision.title_place", desk=out.desk_name, order=summary))[:200]
     proposal = t("broker.decision.body", agent=out.who.agent or "-", desk=out.desk_name, order=summary,
                  reason=out.reason or "-", why=out.rule["why"], minutes=str(PENDING_MINUTES))
@@ -665,7 +722,7 @@ def _record(db: Database, out: _Out, *, approval_run: bool = False) -> dict[str,
                 decision_id=None if out.twin is not None else decision_id,      # the pending list shows one row per decision
                 approved_by=out.approved_by if sent_out or out.status == "failed" else None,
                 http_status=out.http_status, broker_order_id=sent.get("order_id"),
-                replaces_order_id=out.order_id if out.action == "replace" else None, response=_response(out),
+                replaces_order_id=out.order_id if out.action in ("replace", "cancel") else None, response=_response(out),
                 correl_id=out.correl_id)
             if out.action != "preview" and out.twin is None:
                 kind = "refused" if out.status == "refused" else out.status

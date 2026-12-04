@@ -14,7 +14,7 @@ _MESSAGES: dict[str, Callable[[], str]] = {
     "bad_capital": lambda: t("desks.err.bad_capital"),
     "bad_account": lambda: t("desks.err.bad_account"),
     "account_not_found": lambda: t("desks.err.account_not_found"),
-    "no_demo_broker": lambda: t("desks.err.no_demo_broker"),
+    "no_test_broker": lambda: t("desks.err.no_test_broker"),
     "bad_objective": lambda: t("desks.err.bad_objective"),
     "bad_mandate": lambda: t("desks.err.bad_mandate"),
     "bad_budget": lambda: t("desks.err.bad_budget"),

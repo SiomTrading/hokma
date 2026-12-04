@@ -66,8 +66,8 @@ def test_the_service_previews_then_posts_the_same_body_reads_the_id_and_records(
         assert "premium_selling_closed" in str(refused.value)
         assert ORDERS not in [c.path for c in calls(ready.fake, "POST")]            # nothing was posted to the broker
         return
-    if kind == "oco":                                                         # an OCO of exits only goes with something held to exit
-        ready.fake.on("GET", ACCOUNT, account_body([pos("XYZ", long=5, value=50)]))
+    if kind == "oco":                                                         # an OCO of exits only goes with something held to exit, inside the plan of its entry
+        _hold_xyz_with_a_plan(ready)
     answer = service.place(ready.desk_id, order, f"test of {kind}", AGENT, db=ready.db)
 
     assert answer["status"] == "sent" and answer["order_id"] == FIRST_ID and answer["approved_by"] == "auto"
@@ -79,7 +79,7 @@ def test_the_service_previews_then_posts_the_same_body_reads_the_id_and_records(
     assert not [c for c in calls(ready.fake) if c.method in ("PUT", "DELETE")]
 
     log = rows(ready)
-    assert len(log) == 1
+    assert len(log) == (2 if kind == "oco" else 1)                               # the oco is kept next to the entry of the owner that gave it a plan
     row = log[0]
     assert (row.action, row.rule_result, row.approved_by, row.http_status) == ("place", "auto", "auto", 201)
     assert (row.broker_order_id, row.agent_slug, row.conversation_id, row.broker_kind) == (str(FIRST_ID), "desk-chief", 7, "schwab")
@@ -88,6 +88,36 @@ def test_the_service_previews_then_posts_the_same_body_reads_the_id_and_records(
     with ready.db.read() as u:
         entry = u.journal.list(project_id=ready.project_id)[0]
     assert (entry.kind, entry.outcome, entry.agent_slug) == ("action", "success", "desk-chief")
+
+
+def _hold_xyz_with_a_plan(ready):
+    """SPEC-037 (D2): an agent manages what is open only inside the plan of its entry. The owner enters XYZ with a stop of 37.00 and it fills."""
+    from broker_orders_support import preview_body
+    from hokma.broker.service import owner_who
+
+    entry = {"orderType": "LIMIT", "session": "NORMAL", "duration": "DAY", "price": "40.00", "orderStrategyType": "TRIGGER",
+             "orderLegCollection": [eq("BUY", 5, "XYZ")],
+             "childOrderStrategies": [{"orderStrategyType": "OCO", "childOrderStrategies": [
+                 limit("SELL", 5, "45.00", symbol="XYZ"),
+                 {"orderType": "STOP", "session": "NORMAL", "duration": "GOOD_TILL_CANCEL", "stopPrice": "37.00", "orderStrategyType": "SINGLE",
+                  "orderLegCollection": [eq("SELL", 5, "XYZ")]}]}]}
+    ready.fake.on("POST", PREVIEW_PATH, preview_body(value=200.0))
+    created(ready.fake, 990)
+    assert service.place(ready.desk_id, entry, "entry", owner_who(), db=ready.db)["status"] == "sent"
+    ready.fake.on("GET", ACCOUNT, account_body([pos("XYZ", long=5, value=50)]))
+    ready.fake.on("POST", PREVIEW_PATH, preview_body())
+    created(ready.fake, FIRST_ID)
+    ready.fake.calls.clear()
+
+
+def test_an_oco_of_exits_with_no_saved_plan_waits_for_the_owner(ready, monkeypatch):
+    from hokma.exec import prefilter
+
+    order = RECIPES["oco"]
+    monkeypatch.setattr(prefilter, "_mark_source", _debit_marks(order))
+    ready.fake.on("GET", ACCOUNT, account_body([pos("XYZ", long=5, value=50)]))
+    answer = service.place(ready.desk_id, order, "no plan", AGENT, db=ready.db)
+    assert answer["status"] == "needs_owner" and ORDERS not in [c.path for c in calls(ready.fake, "POST")]
 
 
 @pytest.fixture(autouse=True)

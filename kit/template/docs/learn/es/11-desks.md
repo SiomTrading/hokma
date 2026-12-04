@@ -62,9 +62,12 @@ Las pestañas son Terminal, Agentes, Operaciones, Análisis, Reglas y Configurac
 
 ## El jefe de mesa y el equipo
 
-El jefe de mesa coordina el equipo. No arranca a los demás agentes directamente: crea una tarea para cada uno, y cada
-tarea corre con el modelo que esa mesa le dio a ese agente. Por eso los tokens de cada turno se cuentan en la mesa
+El jefe de mesa coordina el equipo. Los agentes no arrancan a otros agentes, salvo el jefe de mesa, que arranca a los agentes de su propia mesa con `desk_agent_run`: pídeselo en el chat y arranca al agente de inmediato y lee
+su resultado. Cada agente corre con el modelo que esa mesa le dio. Por eso los tokens de cada turno se cuentan en la mesa
 correcta.
+
+Pídele al jefe en el chat las rutinas de la mesa: crear una para cualquier agente de la mesa, listarlas, cambiarlas, pausarlas, reanudarlas, correr una ya o borrarla. Una rutina que pides en el chat queda encendida de una vez; la que el jefe
+crea por su cuenta queda apagada hasta que la enciendes. Pídele también traer agentes o equipos a la mesa o sacarlos, y arrancar el ejecutor si las tareas programadas no están corriendo.
 
 Los agentes se comparten entre mesas, pero el modelo se elige por mesa. Cambia el modelo de un agente en la mesa A y no
 cambia en la mesa B ni en Ajustes.

@@ -138,3 +138,52 @@ def test_the_panel_create_route_stores_the_kinds_the_database_knows(db):
     with pytest.raises(AgentsError) as err:
         service.create("Bad cron", "hokma", "report", "cron", "61 * * * *", "UTC")
     assert err.value.code == "schedule_invalid"
+
+
+def test_a_routine_can_be_for_another_active_agent_of_the_desk_and_not_for_one_outside_it(two_desks):
+    db, full, small = two_desks
+    out = schedule_desk_run(full, expr="daily 08:00", instruction="Check the book.", who=Who(agent="iris"), db=db, agent="vera")
+    assert out["agent"] == "vera" and job_rows(db)[0].agent_slug == "vera"
+    assert code_of(lambda: schedule_desk_run(full, expr="daily 09:00", instruction="x", who=Who(agent="iris"), db=db, agent="joel")) == "not_desk_agent"
+    assert code_of(lambda: schedule_desk_run(small, expr="daily 09:00", instruction="x", who=Who(agent="desk-chief"), db=db, agent="vera")) == "not_desk_agent"
+    with db.write() as u:
+        u.desks.set_agent(full, "vera", active=False)
+    assert code_of(lambda: schedule_desk_run(full, expr="daily 10:00", instruction="x", who=Who(agent="iris"), db=db, agent="vera")) == "not_desk_agent"
+
+
+def test_a_routine_saved_on_carries_an_approval_that_names_the_conversation_and_runs_at_its_hour(two_desks):
+    db, full, _ = two_desks
+    out = schedule_desk_run(full, expr=EXPR, instruction="Review.", who=Who(agent="iris", conversation_id=41), db=db, active=True, channel="chat")
+    (row,) = job_rows(db)
+    assert out["active"] is True and row.is_active and row.approval_id is not None and row.next_run_at
+    with db.read() as u:
+        approval = u.session.one("SELECT * FROM approvals WHERE id = :i", {"i": row.approval_id})
+    assert approval["subject_type"] == "scheduled_job" and "conversation 41" in approval["note"] and approval["decided_by"] == "Ana"
+
+
+def test_the_routines_of_a_desk_are_read_changed_paused_resumed_and_deleted_only_through_that_desk(two_desks):
+    from hokma.scheduler.service import activate_from_chat, desk_run_delete, desk_run_get, desk_run_pause, desk_run_update
+
+    db, full, small = two_desks
+    iris = Who(agent="iris", conversation_id=5)
+    job_id = schedule_desk_run(full, expr="daily 08:00", instruction="Check.", who=iris, db=db, active=True, channel="chat")["job_id"]
+    assert code_of(lambda: desk_run_get(small, job_id, who=Who(agent="desk-chief"), db=db)) == "job_not_found"
+    assert desk_run_pause(full, job_id, who=iris, db=db)["active"] is False
+    assert code_of(lambda: activate_from_chat(job_id, Who(agent="iris", conversation_id=5, task_id=9), db)) == "awaiting_owner"
+    assert code_of(lambda: activate_from_chat(job_id, Who(agent="iris"), db)) == "awaiting_owner"
+    assert activate_from_chat(job_id, iris, db)["active"] is True
+    changed = desk_run_update(full, job_id, who=iris, instruction="New.", expr="daily 09:15", channel="chat", db=db)
+    assert changed["active"] is True and changed["instruction"] == "New." and changed["expr"] == "09:15"
+    quiet = desk_run_update(full, job_id, who=Who(agent="iris", task_id=3), expr="daily 10:00", db=db)
+    assert quiet["active"] is False and quiet["expr"] == "10:00"
+    assert desk_run_delete(full, job_id, who=iris, db=db)["deleted"] is True and job_rows(db) == []
+
+
+def test_the_panel_list_does_not_show_the_immediate_runs_of_a_desk(two_desks):
+    from hokma.scheduler.service import start_desk_now
+
+    db, full, _ = two_desks
+    schedule_desk_run(full, expr="daily 08:00", instruction="Check.", who=Who(agent="iris"), db=db)
+    start_desk_now(full, agent="vera", instruction="Now.", who=Who(agent="iris"), db=db)
+    assert [j["name"].split("-")[2] for j in JobsService(db).list()] == ["run"]
+    assert len(job_rows(db)) == 2

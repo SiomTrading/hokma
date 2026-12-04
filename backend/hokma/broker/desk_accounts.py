@@ -110,7 +110,7 @@ def add_demo_account(desk_id: Any, name: Any, initial_capital: Any, *, added_by:
         desk = _desk(u, desk_id)
         sim = next((b for b in u.broker.list_brokers() if b.kind == SIM_KIND), None)
         if sim is None:
-            raise BrokerError("no_demo_broker", 409, text=t("broker.err.no_demo_broker"))
+            raise BrokerError("no_test_broker", 409, text=t("broker.err.no_test_broker"))
         broker = service._broker(u, sim.id)
         account = broker.create_account(name if isinstance(name, str) else "", initial_capital if isinstance(initial_capital, int) else 0)
         bound = link_account(u, desk.id, account, added_by)

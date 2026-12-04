@@ -47,9 +47,9 @@ export const accountsApi = {
   reset: (accountId: number) => api.post<Account>(`/api/accounts/${accountId}/reset`, { confirmed: true }),
   /** Puts an account that exists in a desk. The first account of a desk also becomes the account of its main strategy. */
   addToDesk: (deskId: number, accountId: number) => api.post<Account>(`/api/desks/${deskId}/accounts`, { account_id: accountId }),
-  /** Creates a demo account and puts it in the desk, in one step: if anything fails nothing is left. */
-  addDemoToDesk: (deskId: number, name: string, initialCapital: number) =>
-    api.post<Account>(`/api/desks/${deskId}/accounts`, { demo: { name, initial_capital: initialCapital } }),
+  /** Creates a test account (real prices) and puts it in the desk, in one step: if anything fails nothing is left. */
+  addTestToDesk: (deskId: number, name: string, initialCapital: number) =>
+    api.post<Account>(`/api/desks/${deskId}/accounts`, { test: { name, initial_capital: initialCapital } }),
   removeFromDesk: (deskId: number, accountId: number) =>
     api.delete<{ desk_id: number; account_id: number; accounts: number[] }>(`/api/desks/${deskId}/accounts/${accountId}`),
 };
