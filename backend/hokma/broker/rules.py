@@ -37,6 +37,8 @@ LIMIT_KEYS = ("max_order_pct", "max_daily_loss_pct", "assets_only", "options_all
               "max_margin_pct", "max_weight_pct", "event_windows", "guards",
               # SPEC-020 (H4): exposure caps per symbol and per sector, and the sector of each root
               "max_symbol_pct", "max_sector_pct", "sectors",
+              # SPEC-037-A1: the least distance (percent of the price) between a protective stop an agent places alone and the price
+              "min_protective_stop_pct",
               # SPEC-026 (A8): a loss or a drawdown in USD that scales with the equity (see hokma.exec.thresholds)
               "daily_loss_steps", "drawdown_steps",
               # SPEC-025: what the rules tab keeps next to the limits; no guard reads them (see hokma.broker.desk_rules)
@@ -87,6 +89,10 @@ def validate_limits(changes: Any, current: Mapping[str, Any] | None = None) -> d
         elif key in ("max_symbol_pct", "max_sector_pct"):
             if not _is_number(value) or not 0 < value <= 100:
                 raise ValueError(f"{key} must be a number above 0 and up to 100")
+            merged[key] = float(value)
+        elif key == "min_protective_stop_pct":
+            if not _is_number(value) or not 0 <= value <= 50:
+                raise ValueError("min_protective_stop_pct must be a number from 0 to 50")
             merged[key] = float(value)
         elif key == "sectors":
             merged[key] = _validate_sectors(value)
@@ -210,7 +216,10 @@ def _validate_meta(key: str, value: Any) -> Any:
 
 NUMERIC_LIMITS = ("max_order_pct", "max_daily_loss_pct", "max_orders_per_day")      # smaller is stricter; absent is off
 SMALLER_IS_STRICTER = ("max_position_pct", "max_drawdown_pct", "max_premium_usd", "max_margin_pct", "max_weight_pct", "max_symbol_pct", "max_sector_pct")
-LARGER_IS_STRICTER = ("cooldown_seconds", "capital_floor_usd")      # a longer pause and a higher floor are stricter; absent is off
+LARGER_IS_STRICTER = ("cooldown_seconds", "capital_floor_usd", "min_protective_stop_pct")      # a longer pause and a higher floor are stricter; absent is off
+# A limit that rules with a value while it is absent: for the comparison an absent (or null) limit is worth this value, not "off".
+# The only source of these defaults; hokma.broker.management reads it too.
+EFFECTIVE_DEFAULTS = {"min_protective_stop_pct": 0.25}
 FLAG_LIMITS = {"assets_only": True, "options_allowed": False, "short_allowed": False, "extended_hours_allowed": False}
 # for a flag limit the value that turns it ON (assets_only is on when True; the three *_allowed are on when False)
 
@@ -255,6 +264,9 @@ def loosened_limits(before: Mapping[str, Any] | None, after: Mapping[str, Any] |
             out.append(key)
     for key in LARGER_IS_STRICTER:
         was, now = old.get(key), new.get(key)
+        if key in EFFECTIVE_DEFAULTS:           # absent rules with its default, so lowering it from absent is a loosening
+            was = EFFECTIVE_DEFAULTS[key] if was is None else was
+            now = EFFECTIVE_DEFAULTS[key] if now is None else now
         if was is not None and (now is None or now < was):
             out.append(key)
     old_sectors, new_sectors = old.get("sectors") or {}, new.get("sectors") or {}

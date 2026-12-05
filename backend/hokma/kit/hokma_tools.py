@@ -1143,7 +1143,8 @@ LIMIT_PROPS = {
     "options_allowed": {"type": ["boolean", "null"], "description": "False: an order with options asks the owner."},
     "short_allowed": {"type": ["boolean", "null"], "description": "False: an order that opens a short position asks the owner."},
     "extended_hours_allowed": {"type": ["boolean", "null"], "description": "False: a session other than NORMAL asks the owner."},
-    "max_orders_per_day": {"type": ["integer", "null"], "description": "Orders the desk may send in a day (UTC); the next asks the owner."}}
+    "max_orders_per_day": {"type": ["integer", "null"], "description": "Orders the desk may send in a day (UTC); the next asks the owner."},
+    "min_protective_stop_pct": {"type": ["number", "null"], "description": "Least distance, in percent of the price, between a protective stop an agent places alone and the price (0 to 50; 0.25 when not set)."}}
 
 
 DESK_TEMPLATES = ["minimal", "standard", "debate"]
