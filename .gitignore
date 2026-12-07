@@ -14,3 +14,6 @@ dashboard/dist/*.map
 
 # built by e2e/parity/capture.mjs, regenerated on demand
 dashboard/e2e/artifacts/parity-dist/
+
+# built at publish time with the production portal key (backend/hokma/broker/nt8_assets/README.md)
+backend/hokma/broker/nt8_assets/*.zip

@@ -62,3 +62,12 @@
 .conn-table-wrap { overflow-x: auto; }
 .conn-table { width: 100%; border-collapse: collapse; font: 500 12px Montserrat, sans-serif; color: var(--t1); }
 .conn-table th, .conn-table td { padding: 4px 8px; text-align: left; white-space: nowrap; border-bottom: 1px solid var(--border); }
+
+.nt8-status { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0; font: 500 13px Montserrat, sans-serif; }
+.nt8-status dt { color: var(--t2); }
+.nt8-status dd { margin: 0; color: var(--t1); }
+.nt8-sub { display: block; margin-top: 2px; color: var(--t2); font: 500 11px Montserrat, sans-serif; }
+.nt8-pair { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--border); background: var(--glass-subtle); }
+.nt8-code { align-self: flex-start; font: 700 32px var(--font-mono, "JetBrains Mono", ui-monospace, monospace); letter-spacing: 0.12em; color: var(--t1); user-select: all; }
+.nt8-countdown { margin: 0; color: var(--t2); font: 500 12px var(--font-mono, "JetBrains Mono", ui-monospace, monospace); }
+.nt8-paired { margin: 0; color: var(--ok); font: 600 14px Montserrat, sans-serif; }

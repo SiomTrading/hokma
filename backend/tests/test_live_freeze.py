@@ -299,7 +299,8 @@ def test_a12_a_loss_restriction_is_refused_where_the_freeze_has_no_data_from_the
     assert e2.value.code == "live_freeze_unavailable"
     account_rules.set_rule(ready.desk_id, account.id, "daily_loss", 100, OWNER, mode="notice", db=ready.db)               # a notice does not need it
     assert live.source_of("sim")["available"] and live.source_of("schwab")["available"]
-    assert not live.source_of("external")["available"] and not live.source_of("ninjatrader")["available"] and "no data from the broker" in live.source_of("ninjatrader")["source"]
+    assert not live.source_of("external")["available"] and "no data from the broker" in live.source_of("external")["source"]
+    assert live.source_of("ninjatrader")["available"]                                                  # SPEC-038: the AddOn pushes the account, so NinjaTrader has its reader
 
 
 # ---- A14 and A15: a shared account ----------------------------------------------------------------------------------------------

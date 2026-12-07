@@ -34,8 +34,9 @@ log = logging.getLogger("hokma.broker")
 KEY_BYTES = 32
 MASK_DOTS = "\u2022" * 4
 CONNECTORS = {"alpaca": ("hokma.broker.alpaca", "AlpacaBroker"), "ibkr": ("hokma.broker.ibkr", "IbkrBroker"),
-              "crypto": ("hokma.broker.crypto", "CryptoBroker")}
-BROKER_NAMES = {"alpaca": "Alpaca", "ibkr": "IBKR", "crypto": "Crypto"}
+              "crypto": ("hokma.broker.crypto", "CryptoBroker"), "ninjatrader": ("hokma.broker.ninjatrader", "NinjaTraderBroker")}
+BROKER_NAMES = {"alpaca": "Alpaca", "ibkr": "IBKR", "crypto": "Crypto", "ninjatrader": "SiomTrading Futures"}   # what the owner sees; the kind stays "ninjatrader"
+PLATFORMS = {"ninjatrader": "via NinjaTrader 8"}                  # the platform behind a connector, for the screens that show it as a subtitle
 
 # Codes of ConnectorError (what `hokma.exec` stores as the code of a refusal): stable words, never a provider text.
 UNAVAILABLE = "unavailable"

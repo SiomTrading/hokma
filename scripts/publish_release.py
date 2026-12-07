@@ -16,6 +16,7 @@ Release notes are read by students: English, no references to where ideas came f
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -113,11 +114,40 @@ def check_gh_login() -> None:
         raise PublishError("gh is not authenticated: run `gh auth login` with write access to the repository")
 
 
-def build_package(root: Path, version: str) -> tuple[Path, str]:
+ADDON_BUILDER = "scripts/build_nt8_addon_asset.py"
+ADDON_ASSET_DIR = "backend/hokma/broker/nt8_assets"
+
+
+def build_addon_asset(root: Path, out: Path, key: Path | None, release: bool) -> list[str]:
+    """Build the NinjaTrader 8 AddOn zip (it embeds the portal key, so it is not committed). Returns the notes to print."""
+    command = [sys.executable, str(root / ADDON_BUILDER), "--out", str(out)]
+    if key is not None:
+        command += ["--portal-public-pem", str(key)]
+    if release:
+        command.append("--release")
+    result = subprocess.run(command, capture_output=True, text=True, cwd=root)
+    if result.returncode != 0:
+        raise PublishError(f"building the NinjaTrader 8 AddOn failed: {(result.stderr or result.stdout).strip()[-300:]}")
+    if key is None:
+        return ["the AddOn zip carries the PLACEHOLDER portal key: the real run needs --portal-public-pem"]
+    return []
+
+
+def build_package(root: Path, version: str, key: Path | None = None, release: bool = False) -> tuple[Path, str]:
     dist = root / "dist"
     dist.mkdir(exist_ok=True)
     package = dist / f"hokma-{version}.tar.gz"
-    git(root, "archive", "--format=tar.gz", f"--prefix=hokma-{version}/", "-o", str(package), "HEAD")
+    prefix = f"--prefix=hokma-{version}/"
+    if (root / ADDON_BUILDER).is_file():
+        with tempfile.TemporaryDirectory() as folder:
+            asset = Path(folder) / "Hokma-NT8-AddOn.zip"
+            for note in build_addon_asset(root, asset, key, release):
+                print(f"note: {note}")
+            # an untracked file goes into the archive under the last --prefix given before it
+            git(root, "archive", "--format=tar.gz", f"--prefix=hokma-{version}/{ADDON_ASSET_DIR}/", f"--add-file={asset}",
+                prefix, "-o", str(package), "HEAD")
+    else:
+        git(root, "archive", "--format=tar.gz", prefix, "-o", str(package), "HEAD")
     digest = hashlib.sha256(package.read_bytes()).hexdigest()
     (dist / f"{package.name}.sha256").write_text(f"{digest}  {package.name}\n", encoding="ascii")
     with tempfile.TemporaryDirectory() as tmp:           # self-check with the updater's own extraction
@@ -166,15 +196,20 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Build and publish a Hokma release")
     parser.add_argument("--notes-file", help="file with the release notes (English)")
     parser.add_argument("--dry-run", action="store_true", help="build and check the package, publish nothing")
+    parser.add_argument("--portal-public-pem", default=os.environ.get("HOKMA_PORTAL_PUBLIC_PEM"),
+                        help="PEM with the production portal key, embedded in the NinjaTrader 8 AddOn zip (or HOKMA_PORTAL_PUBLIC_PEM); required for a real run")
     args = parser.parse_args(argv)
     try:
         root = repo_root()
         version = read_version(root)
+        key = Path(args.portal_public_pem).resolve() if args.portal_public_pem else None
+        if key is None and not args.dry_run and (root / ADDON_BUILDER).is_file():
+            raise PublishError("the AddOn zip needs the production portal key: pass --portal-public-pem (see backend/hokma/broker/nt8_assets/README.md)")
         check_desktop_versions(root, version)
         for note in check_state(root, f"v{version}", args.dry_run):
             print(f"note: {note}")
         check_gh_login()
-        package, digest = build_package(root, version)
+        package, digest = build_package(root, version, key, release=key is not None)
         print(f"version: {version}\nsha256: {digest}\npackage: {package}")
         if args.dry_run:
             print("dry run: nothing was tagged or published")

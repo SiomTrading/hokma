@@ -17,7 +17,11 @@ Sources (one reader each, same contract):
              trade_updates, so there is no extra read on a fill: the 5 seconds are the only trigger. It has its own budget of calls per minute,
              far under the limit of the account, and a 429 puts it to rest for a while (it never touches the order path).
     sim      the simulated broker of Hokma IS the broker: its equity, minus the equity it had when the session of the account began.
-    others   no reader (IBKR is the next piece, NinjaTrader is task 3391): the account shows "no data from the broker" and a loss rule cannot be a restriction there.
+    ninjatrader   no call at all: the AddOn of NinjaTrader 8 ("SiomTrading Futures" for the owner) pushes the account and Hokma reads the cache of the bridge
+             (SPEC-038). A read gives a reading only while the AddOn is connected, after its snapshot of the account (reading and positions) arrived, and only
+             while the reading is not older than MAX_AGE (measured with its `received` stamp). Otherwise the account has "no data from the broker" at ONCE (no
+             three reads of grace) and a loss rule in restriction blocks the openings; closing and cancelling go on.
+    others   no reader (IBKR is the next piece): the account shows "no data from the broker" and a loss rule cannot be a restriction there.
 
 Polling here is of ACCOUNT data only, never of market data. Blocking: the readers run in a thread."""
 from __future__ import annotations
@@ -43,7 +47,7 @@ STALE_AFTER = 3                 # reads in a row without a good answer: from the
 MAX_AGE = READ_SECONDS * (STALE_AFTER + 1)      # a reading older than this is not data either (the reader stopped)
 YIELD_ALERT = 60.0              # seconds of reads that keep giving way to the orders, after their pause ended, before the owner is told
 EXTRA_GAP = 1.0                 # seconds between the reads that a message of the account stream asks for
-READERS = ("schwab", "alpaca", "sim")       # the kinds of broker that have a reader of P&L
+READERS = ("schwab", "alpaca", "sim", "ninjatrader")       # the kinds of broker that have a reader of P&L
 ALPACA_READS_PER_MIN = 20       # the cap of the reads of the P&L of Alpaca (2 calls each, 24 a minute at 5 s: one read every 5 s is 12): the rest of the quota stays for the orders
 ALPACA_REST = 30.0              # seconds with no read after a 429 from Alpaca
 
@@ -318,6 +322,66 @@ def alpaca_pnl(account_id: int, raw_account: Any, raw_positions: Any, as_of: str
     return BrokerPnl(account_id, now, start, _day(now, start), alpaca_positions(raw_positions), as_of, "alpaca")
 
 
+def ninjatrader_links_of(db: Database) -> dict[str, int]:
+    """{fingerprint: local account id} of the active accounts of NinjaTrader that are linked."""
+    out: dict[str, int] = {}
+    with db.read() as u:
+        for row in u.broker.list_brokers():
+            if row.kind != "ninjatrader":
+                continue
+            for account in u.broker.list_accounts(row.id):
+                link = u.broker.external_of(account.id) if account.status == "active" else None
+                if link is not None:
+                    out[link.fingerprint] = account.id
+    return out
+
+
+def ninjatrader_accounts_of(db: Database) -> list[int]:
+    return sorted(ninjatrader_links_of(db).values())
+
+
+def ninjatrader_pnl(account_id: int, reading: Mapping[str, Any] | None, positions: Any, as_of: str, declared: Callable[[], float | None] | None = None) -> BrokerPnl:
+    """One reading of an account of NinjaTrader 8 (SPEC-038, point 5). Now is `NetLiquidation`; the start is NetLiquidation - RealizedProfitLoss -
+    UnrealizedProfitLoss of THAT SAME reading (the three come from the broker; Realized is the one of the day of the NT8 session), so the day P&L is the
+    difference of two numbers of one moment. A field the AddOn leaves out is None: with any of the three missing there is no start of its own (the
+    one the owner declared is used when there is one) and never a made-up 0."""
+    data = reading or {}
+    now, realized, unrealized = _num(data.get("net_liq")), _num(data.get("realized_pl")), _num(data.get("unrealized_pl"))
+    start = None if now is None or realized is None or unrealized is None else round(now - realized - unrealized, 4)
+    if start is None and declared is not None:
+        start = declared()
+    seen = tuple(PositionPnl(str(p.get("instrument") or ""), _num(p.get("qty_signed")), None, _num(p.get("open_pl")))
+                 for p in positions or [] if isinstance(p, Mapping))
+    return BrokerPnl(account_id, now, start, _day(now, start), seen, as_of, "ninjatrader")
+
+
+def read_ninjatrader(db: Database, declared: Callable[[int], float | None] | None = None) -> dict[int, BrokerPnl]:
+    """The accounts of NinjaTrader from the cache of the bridge: no call, the AddOn pushes. Nothing is read while the AddOn is not connected (the reader
+    counts that as a failed read). {local id: reading} for the linked accounts the AddOn listed."""
+    from hokma.broker import external, nt8_bridge
+
+    bridge = nt8_bridge.get_bridge()
+    if not bridge.connected():
+        return {}
+    mine = ninjatrader_links_of(db)
+    if not mine:
+        return {}
+    key = external.load_key(nt8_bridge.KEY_ENTRY)
+    if key is None:
+        raise RuntimeError("the fingerprint key of NinjaTrader is not available")
+    out: dict[int, BrokerPnl] = {}
+    for name in bridge.cache.account_names():
+        local = mine.get(external.fingerprint(key, name))
+        reading = bridge.cache.reading(name)
+        if local is None or reading is None or not bridge.cache.account_ready(name):
+            continue                               # no reading, or the snapshot of this account (reading AND positions) has not all arrived since the connection
+        if bridge.now() - float(reading["received"]) > MAX_AGE:
+            continue                               # an old reading is not data: the account counts as unread (the age is measured with the clock that stamped it)
+        stamp = datetime.fromtimestamp(float(reading["received"]), UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        out[local] = ninjatrader_pnl(local, reading, bridge.cache.positions(name), stamp, (lambda a=local: declared(a)) if declared else None)
+    return out
+
+
 _budgets: dict[int, ReadBudget] = {}
 
 
@@ -450,6 +514,16 @@ class PnlBoard:
             return {"account_id": account_id, "state": "no_data" if stale else "ok", "source": e.good.source if e.good else kind,
                     "since": since, "last": e.good.as_dict() if e.good is not None else None}
 
+    def lose(self, account_id: int, at: str) -> bool:
+        """The source of the account is gone (the AddOn disconnected): from now on there is no data, without waiting for three failed reads. True when
+        the account had data until now (the owner is told once)."""
+        with self._lock:
+            e = self._items.setdefault(account_id, _Entry())
+            was_ok = not self._stale(e)
+            e.fails = max(e.fails, STALE_AFTER)
+            e.first_fail = e.first_fail or at
+            return was_ok
+
     def since(self, account_id: int) -> str | None:
         with self._lock:
             e = self._items.get(account_id)
@@ -521,7 +595,8 @@ class PnlReader:
 
     def __init__(self, db: Database | None = None, board: PnlBoard | None = None, *, clock: Callable[[], float] = time.monotonic,
                  notify: Callable[[str], None] | None = None, schwab: Callable[..., dict[int, BrokerPnl]] | None = None,
-                 sim: Callable[..., dict[int, BrokerPnl]] | None = None, alpaca: Callable[..., dict[int, BrokerPnl]] | None = None, spawn: Callable[[Callable[[], None]], None] | None = None,
+                 sim: Callable[..., dict[int, BrokerPnl]] | None = None, alpaca: Callable[..., dict[int, BrokerPnl]] | None = None,
+                 ninjatrader: Callable[..., dict[int, BrokerPnl]] | None = None, spawn: Callable[[Callable[[], None]], None] | None = None,
                  later: Callable[[float, Callable[[], None]], None] | None = None) -> None:
         self._db = db
         self.board = board or _board
@@ -530,6 +605,7 @@ class PnlReader:
         self._schwab = schwab or read_schwab
         self._sim = sim or read_sim
         self._alpaca = alpaca or read_alpaca
+        self._ninjatrader = ninjatrader or read_ninjatrader
         self._spawn = spawn or self._thread
         self._later = later or self._timer
         self._lock = threading.Lock()
@@ -573,7 +649,7 @@ class PnlReader:
         reading, never a bad one. A read that yielded to the orders (`ReadYielded`, no call made) is not a failure either, in any read."""
         database = self.database
         ids = (sorted(schwab_accounts_of(database).values()) if kind == "schwab" else alpaca_accounts_of(database) if kind == "alpaca"
-               else sim_accounts_of(database))
+               else ninjatrader_accounts_of(database) if kind == "ninjatrader" else sim_accounts_of(database))
         if not ids:
             return
         with self._reading[kind]:
@@ -583,7 +659,7 @@ class PnlReader:
             skipped: set[int] = set()                                      # accounts not read on purpose (budget, 429): not a failed read
             try:
                 found = (self._schwab(database, declared) if kind == "schwab" else self._alpaca(database, declared, skipped) if kind == "alpaca"
-                         else self._sim(database, ids, declared))
+                         else self._ninjatrader(database, declared) if kind == "ninjatrader" else self._sim(database, ids, declared))
             except ReadYielded:
                 log.debug("the %s read gave way to the orders", kind)
                 self._yielding(kind, ids, True)
@@ -602,8 +678,11 @@ class PnlReader:
                     _evaluate(account_id)                                  # the freeze measures this account in the same event as the reading (SPEC-026 v2, 4.2)
                 elif account_id in skipped:
                     continue
-                elif periodic and self.board.bad(account_id, at):
-                    self.tell(t("pnl.lost", account=self._name(account_id), since=_hms(self.board.since(account_id))))
+                elif periodic:
+                    # NinjaTrader pushes: an account with no fresh reading has no data NOW (no three reads of grace), the loss rules fail closed at once
+                    lost = self.board.lose(account_id, at) if kind == "ninjatrader" else self.board.bad(account_id, at)
+                    if lost:
+                        self.tell(t("pnl.lost", account=self._name(account_id), since=_hms(self.board.since(account_id))))
 
     def _yielding(self, kind: str, ids: list[int], yielding: bool) -> None:
         """Reads that keep giving way to the orders for more than YIELD_ALERT seconds AFTER their pause ended tell the owner once (the data is going stale and
@@ -681,6 +760,19 @@ def on_account_activity(kind: str, message_type: str) -> None:
     """The account stream of a broker said something happened. An ERROR message is not a signal. A process with no reader ignores it."""
     if _reader is not None and kind in READERS and message_type.upper() != "ERROR":
         _reader.request_extra(kind)
+
+
+def lose_kind(kind: str, db: Database | None = None) -> None:
+    """The source of every account of a kind is gone: they have "no data from the broker" now, and the owner is told once per account."""
+    database = db or get_database()
+    if kind == "ninjatrader":
+        ids = ninjatrader_accounts_of(database)
+    else:
+        return
+    at = iso_now()
+    for account_id in ids:
+        if _board.lose(account_id, at) and _reader is not None:
+            _reader.tell(t("pnl.lost", account=_reader._name(account_id), since=_hms(at)))
 
 
 def on_fill() -> None:

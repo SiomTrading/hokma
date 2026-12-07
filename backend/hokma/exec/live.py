@@ -43,12 +43,14 @@ CONTROLS = ("daily_loss", "daily_loss_pct", "drawdown", "drawdown_pct")
 METRIC = {"daily_loss": "daily_loss", "daily_loss_pct": "daily_loss", "drawdown": "drawdown", "drawdown_pct": "drawdown"}
 NO_DATA = "no_broker_data"                 # why a measure is unknown: the broker gave no (good) reading
 START_UNKNOWN = "start_unknown"            # the broker gave the equity now but not the equity of the start, and the owner did not declare it
+NO_DATA_NT8 = "no_nt8_data"                # the `why` of an evaluation when the broker is SiomTrading Futures (NinjaTrader 8) and its data is missing or older than the limit
 
 # What feeds the loss of the day of each kind of broker (said on the screen of the account). A kind that is not here has no reader of the result of the day.
 SOURCES: dict[str, dict[str, Any]] = {
     "sim": {"available": True, "source": "the equity of the simulator, which is the broker of the account"},
     "schwab": {"available": True, "source": "the equity of the Trader API, read every few seconds and when the account stream says something happened"},
     "alpaca": {"available": True, "source": "the equity of the Alpaca account (GET /v2/account), read every few seconds"},
+    "ninjatrader": {"available": True, "source": "the NetLiquidation of the NinjaTrader 8 account, pushed by the Hokma AddOn"},
     "internal": {"available": True, "source": "the internal broker takes no orders: it has nothing open to freeze"},
 }
 
@@ -211,6 +213,8 @@ def measure(account_id: int, *, db: Database | None = None, now: datetime | None
         start = declared_start(database, account_id, key)              # the broker does not give the start: the owner's declaration stands
     read_at = None if reading is None else _stamp(reading.as_of)
     source = None if reading is None else reading.source
+    if reading is None and _kind_of(database, account_id) == "ninjatrader":
+        source = "ninjatrader"                                         # no reading: the measure still says whose data is missing, so the refusal names it
     base = dict(account_id=account_id, session_key=key, session_started_at=str(row["session_started_at"]), session_ends_at=str(row["session_ends_at"]),
                 read_at=read_at, source=source)
     if reading is None or equity_now is None:
@@ -220,6 +224,22 @@ def measure(account_id: int, *, db: Database | None = None, now: datetime | None
     if start is None:
         return Measure(**base, equity_start=None, equity_live=equity_now, loss=None, drawdown=drawdown, reason=START_UNKNOWN)
     return Measure(**base, equity_start=start, equity_live=equity_now, loss=start - equity_now, drawdown=drawdown, reason=None)
+
+
+def _kind_of(database: Database, account_id: int) -> str | None:
+    """The kind of broker of an account (schwab, sim, ninjatrader...), or None when it cannot be read."""
+    try:
+        with database.read() as u:
+            return u.broker.get_broker(u.broker.get_account(account_id).broker_id).kind
+    except Exception:                                                  # noqa: BLE001  (an account that cannot be read has no kind: the generic sentence is used)
+        return None
+
+
+def _reason(m: Measure) -> str:
+    """Why a measure is unknown, as the evaluation says it: the missing data of an account of SiomTrading Futures has its own sentence."""
+    if m.reason == NO_DATA and m.source == "ninjatrader":
+        return NO_DATA_NT8
+    return m.reason or ""
 
 
 def declared_start(database: Database, account_id: int, session_key: str) -> Decimal | None:
@@ -393,7 +413,7 @@ def evaluate(rule: Rule, m: Measure, others: Mapping[int, Measure], accounts_of_
     more than one desk uses. A rule of an ACCOUNT is the account's number; a rule of a DESK is measured only where the account is that desk's alone (spec 4.2)."""
     drawdown = rule.metric == "drawdown"
     if rule.scope == "account":
-        value, why = (m.drawdown if drawdown else m.loss), (m.reason or "")
+        value, why = (m.drawdown if drawdown else m.loss), _reason(m)
         return _eval(rule, value, cap_of(rule, m.equity_start, m.equity_live, peak_of(m)), why, m.read_at)
     accounts = [m.account_id] if rule.scope == "desk_account" else accounts_of_desk
     total: Decimal | None = ZERO
@@ -408,7 +428,7 @@ def evaluate(rule: Rule, m: Measure, others: Mapping[int, Measure], accounts_of_
             why = why or SHARED
         elif mm is not None:
             piece = mm.drawdown if drawdown else mm.loss
-            why = why or (mm.reason or "")
+            why = why or _reason(mm)
         total = None if total is None or piece is None else total + piece
         bases = None if bases is None or mm is None or mm.equity_start is None else bases + mm.equity_start
         live = None if live is None or mm is None or mm.equity_live is None else live + mm.equity_live

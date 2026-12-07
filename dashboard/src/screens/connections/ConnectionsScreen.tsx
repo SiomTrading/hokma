@@ -9,6 +9,7 @@ import { ConnectedList } from "./ConnectedList";
 import "./connections.css";
 import { requestFocus, takeLogin, useFocus } from "./focus";
 import { DataSourcePicker } from "./DataSourcePicker";
+import { Nt8Card } from "./Nt8Card";
 import { SchwabAccountDialog } from "./SchwabAccount";
 import { SchwabDiagnosticDialog } from "./SchwabDiagnostic";
 import { SchwabSampleDialog } from "./SchwabSample";
@@ -123,6 +124,7 @@ export function ConnectionsScreen() {
                 {priorityError}
               </p>
             ) : null}
+            <Nt8Card />
             <DataSourcePicker cards={cards} chosen={state.dataSource} onChosen={state.setDataSource} onReload={reload} />
             <UseOrder uses={uses} cards={byId} focusUse={focusClass} onReorder={reorder} />
           </>

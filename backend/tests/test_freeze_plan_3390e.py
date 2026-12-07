@@ -173,7 +173,7 @@ def test_p8_a_partial_fill_shows_the_quantity_and_the_open_pl_the_simulator_repo
     assert (position.qty, position.open_pl) == (1.0, 40.0)                                               # 1 contract, 2 points of NQ at 20 USD
 
 
-def test_p9_ninjatrader_gives_no_data_and_a_loss_restriction_is_not_saved(ready):
+def test_p9_a_broker_with_no_reader_gives_no_data_and_a_loss_restriction_is_not_saved(ready):
     from test_live_freeze import test_a12_a_loss_restriction_is_refused_where_the_freeze_has_no_data_from_the_broker as a12
 
     a12(ready)

@@ -6,9 +6,13 @@ works out a front month, it only spells what the provider already said.
 """
 from __future__ import annotations
 
+import re
+from datetime import date
+
 from hokma.contracts.identity import MONTH_CODES, NoContract, Parsed, canonical_id, parse_canonical, parse_symbol
 
-PROVIDERS = ("schwab", "alpaca", "ibkr", "finnhub", "yahoo", "crypto")
+PROVIDERS = ("schwab", "alpaca", "ibkr", "finnhub", "yahoo", "crypto", "ninjatrader")
+_NT_FUTURE = re.compile(r"^([A-Z0-9]{1,6}) (0[1-9]|1[0-2])-(\d{2})$")
 
 
 def _occ(p: Parsed, pad: bool) -> str:
@@ -71,6 +75,11 @@ def to_provider(contract_id: str, provider: str) -> str:
     elif provider == "crypto":
         if kind == "crypto":
             return p.root.replace("-", "/")
+    elif provider == "ninjatrader":
+        if kind in ("equity", "etf"):
+            return p.root
+        if kind == "future":
+            return f"{p.root} {p.expiration:%m-%y}"          # NinjaTrader names a future by root and expiry month: "ES 03-27"
     raise NoContract(contract_id, f"{provider} does not carry this instrument")
 
 
@@ -80,6 +89,10 @@ def from_provider(provider: str, symbol: str) -> str:
     if provider not in PROVIDERS:
         raise NoContract(symbol, f"unknown provider {provider!r}")
     text = symbol.strip().upper()
+    if provider == "ninjatrader":
+        match = _NT_FUTURE.match(text)
+        if match:
+            return canonical_id(Parsed("future", root=match.group(1), expiration=date(2000 + int(match.group(3)), int(match.group(2)), 1)))
     if provider in ("schwab", "ibkr") and " " in text and not text.replace(" ", "")[-8:].isdigit():
         text = text.replace(" ", ".")             # IBKR writes a class share as "BRK B"
     if provider == "yahoo" and "-" in text and not text.endswith(("-USD", "-USDT", "-EUR", "-USDC")):

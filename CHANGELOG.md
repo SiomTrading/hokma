@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.0
+
+- New: Connections has a SiomTrading Futures card (via NinjaTrader 8): download the Hokma AddOn, sign in with your SiomTrading portal account, press Pair to get an 8 character code (valid 5 minutes, one attempt) and type it in the AddOn window after confirming the fingerprint. The card shows the activation (until which day), the pairing, the AddOn version, the accounts seen and the age of the last data, and tells you when the AddOn must be updated.
+- New: NinjaTrader 8 accounts appear in Hokma through the Hokma AddOn: after you pair the AddOn once with the 8 character code from the SiomTrading Futures card, your NinjaTrader accounts, balances, positions and orders arrive as they change, the chat can place, change and cancel orders on any of them, and a daily loss rule in restriction mode works on NinjaTrader with the net liquidation the broker reports. Hokma asks the SiomTrading portal for your membership at most once a day, and with the AddOn disconnected the accounts show no data from the broker and openings are blocked.
+- Changed: The files, folders and classes of the NinjaTrader 8 AddOn all carry the HK prefix (folder `HKHokma`, namespace `HKHokma`) so they do not clash with other AddOns and indicators in the same NinjaTrader. What you see in NinjaTrader (the New menu, the Hokma window, the messages) does not change, and neither does the protocol with Hokma. If you imported an earlier AddOn, delete the old `AddOns\Hokma` folder before importing this one.
+
 ## 1.3.3
 
 - Changed: An agent can delete the files and folders it created itself in the same chat session; deleting anything else (what already existed, what another session created, patterns and folders that reach more than that) stays refused.

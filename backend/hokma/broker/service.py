@@ -175,7 +175,9 @@ def _account(u, id: int) -> tuple[Broker, BrokerAccount]:
 def _broker_view(b: Broker) -> dict[str, Any]:
     """`commission` and `slippage_bps` are the internal broker's costs (None in a broker without them); `orders_enabled` is
     the switch of 18.2 point 13, false by default and always false in a broker that cannot take orders."""
-    return {"id": b.id, "kind": b.kind, "name": b.row.name, "commission": getattr(b, "commission", None),
+    from hokma.broker.external import PLATFORMS
+
+    return {"id": b.id, "kind": b.kind, "name": b.row.name, **({"platform": PLATFORMS[b.kind]} if b.kind in PLATFORMS else {}), "commission": getattr(b, "commission", None),
             "slippage_bps": getattr(b, "slippage_bps", None),
             "orders_enabled": b.capabilities.orders and orders_enabled(b.row),
             "capabilities": {"accounts": b.capabilities.accounts, "reset": b.capabilities.reset,
@@ -186,7 +188,9 @@ def _account_view(u, b: Broker, account: BrokerAccount) -> dict[str, Any]:
     """`cash` and `equity` are None when the broker cannot work them out: never a made-up 0."""
     bal = b.balance(account.id)
     link = u.broker.external_of(account.id)
-    return {"id": account.id, "broker_id": b.id, "broker": b.row.name, "name": account.name,
+    from hokma.broker.external import PLATFORMS
+
+    return {"id": account.id, "broker_id": b.id, "broker": b.row.name, "name": account.name, **({"platform": PLATFORMS[b.kind]} if b.kind in PLATFORMS else {}),
             "mask": link.mask if link else None, "can_reset": b.capabilities.reset,
             "initial_capital": account.initial_capital, "currency": account.currency, "status": account.status,
             "desk_ids": u.broker.desks_of_account(account.id),

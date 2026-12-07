@@ -42,6 +42,8 @@ def _why(code: str) -> str:
     """The sentence for the `why` of an unmeasured evaluation (the constants NO_DATA, START_UNKNOWN and SHARED of hokma.exec.live). One literal t(...) per message, for the catalog check."""
     if code == "no_broker_data":
         return t("live.why.no_data")
+    if code == "no_nt8_data":
+        return t("live.why.nt8_no_data")
     if code == "start_unknown":
         return t("live.why.start_unknown")
     if code == "shared_account":

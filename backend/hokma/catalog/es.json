@@ -1215,6 +1215,7 @@
   "live.loss_reached": "Orden rechazada: {what} según el bróker es {value} (lectura de las {at}) y el tope de la regla {rule} es {cap}. Las entradas quedan bloqueadas.",
   "live.data_missing": "Orden rechazada: no hay dato del bróker para revisar {what} de la regla {rule} ({why}). Sin dato las entradas quedan bloqueadas.",
   "live.why.no_data": "el bróker no respondió o su dato es viejo",
+  "live.why.nt8_no_data": "SiomTrading Futures (NinjaTrader 8): sin datos recientes",
   "live.why.start_unknown": "el bróker no da el equity de inicio de la sesión y no se declaró",
   "live.why.shared_account": "la cuenta la usan varias mesas y el bróker no separa el resultado por mesa",
   "live.why.other": "falta la base del umbral",

@@ -1215,6 +1215,7 @@
   "live.loss_reached": "Order refused: {what} according to the broker is {value} (reading of {at}) and the cap of rule {rule} is {cap}. Entries are blocked.",
   "live.data_missing": "Order refused: there is no data from the broker to check {what} of rule {rule} ({why}). Without data, entries are blocked.",
   "live.why.no_data": "the broker did not answer or its data is old",
+  "live.why.nt8_no_data": "SiomTrading Futures (NinjaTrader 8): no recent data",
   "live.why.start_unknown": "the broker does not give the equity of the start of the session and it was not declared",
   "live.why.shared_account": "the account is used by several desks and the broker does not split the result by desk",
   "live.why.other": "the base of the threshold is missing",

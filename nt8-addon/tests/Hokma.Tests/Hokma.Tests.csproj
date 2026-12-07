@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Tests of the NinjaTrader-free part of the AddOn (HKSecurity, HKTransport, HKModel, HKConnection). The files under HKHokma/ that touch
+       NinjaTrader (HKHokmaAddOn.cs, HKUI, HKBroker, HKMarket) are not part of this project: they only compile inside NinjaTrader 8. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>7.3</LangVersion>
+    <IsPackable>false</IsPackable>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <NoWarn>$(NoWarn);CA1416</NoWarn>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../HKHokma/HKSecurity/*.cs" />
+    <Compile Include="../../HKHokma/HKTransport/*.cs" />
+    <Compile Include="../../HKHokma/HKModel/*.cs" />
+    <Compile Include="../../HKHokma/HKConnection/*.cs" />
+    <Compile Include="../../HKHokma/HKVersion.cs" />
+    <Compile Include="*.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+  </ItemGroup>
+</Project>

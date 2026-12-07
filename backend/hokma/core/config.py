@@ -242,3 +242,12 @@ def requests_dir() -> Path:
     Contents are untrusted proposals; applying one needs the student (see hokma.kit.requests)."""
     data = hokma_data_dir()
     return data.parent / f"{data.name}-requests"
+
+
+PORTAL_URL_DEFAULT = "https://portal.siomtrading.com"      # the SiomTrading portal (SPEC-038): the sign-in and the pass of the NinjaTrader 8 AddOn
+
+
+def portal_url() -> str:
+    """Base URL of the SiomTrading portal: `HOKMA_PORTAL_URL`, else the production portal. Only http(s) is accepted; no trailing slash."""
+    value = (os.environ.get("HOKMA_PORTAL_URL") or "").strip().rstrip("/")
+    return value if value.startswith(("https://", "http://")) else PORTAL_URL_DEFAULT

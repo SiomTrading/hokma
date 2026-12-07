@@ -229,7 +229,7 @@ def test_a12_a_loss_restriction_is_refused_where_the_broker_gives_no_pnl(ready):
     assert len(sentences) == 2                                                                                  # one per language
     account_rules.set_rule(ready.desk_id, account.id, "daily_loss", 100, OWNER, mode="notice", db=ready.db)         # a notice needs no reader
     account_rules.set_rule(ready.desk_id, ready.account_id, "daily_loss", 100, OWNER, mode="restriction", on_trip="block_entries", db=ready.db)   # the simulator has one
-    assert pnl.has_reader("schwab") and pnl.has_reader("sim") and not pnl.has_reader("ninjatrader")
+    assert pnl.has_reader("schwab") and pnl.has_reader("sim") and pnl.has_reader("ninjatrader")        # SPEC-038: the AddOn gives the P&L of NinjaTrader
 
 
 # ---------------------------------------------------------------------------------------------------- A22: ACCT_ACTIVITY asks for one more read
