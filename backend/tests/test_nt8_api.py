@@ -1,11 +1,10 @@
-"""The NinjaTrader 8 card routes (SPEC-038 point 5): token guard, login/logout, status shape and the AddOn download,
+"""The NinjaTrader 8 card routes (SPEC-038 point 5): token guard, login/logout, status shape,
 with fake collaborators and a fake zip in a temp folder."""
 import json
 import logging
 import sys
 import threading
 import time
-import zipfile
 
 import pytest
 from fastapi import FastAPI
@@ -39,7 +38,6 @@ class FakePass:
         self.boom = False
         self.sync_login = False
         self.login_thread: int | None = None
-        self.next_at: float | None = None
 
     def has_session(self) -> bool:
         if self.boom:
@@ -70,14 +68,6 @@ class FakePass:
     def logout(self) -> None:
         self.state = "no_session"
 
-    def next_attempt_at(self):
-        return self.next_at
-
-    def retry_now(self) -> str:
-        self.calls.append("retry")
-        self.state = "active"
-        return "active"
-
     def membership(self) -> str:
         return self.state
 
@@ -91,17 +81,15 @@ class FakeBridge:
 
 
 @pytest.fixture
-def card(monkeypatch, tmp_path):
+def card(monkeypatch):
     portal, bridge = FakePass(), FakeBridge()
     monkeypatch.setattr(nt8_api, "_pass", lambda: portal)
     monkeypatch.setattr(nt8_api, "_bridge", lambda: bridge)
     monkeypatch.setattr(nt8_api, "_logins", RateLimiter(limit=10, window=60.0))
     monkeypatch.setattr(nt8_api, "_local_ips", lambda: [])
-    asset = tmp_path / "Hokma-NT8-AddOn.zip"
-    monkeypatch.setattr(nt8_api, "ASSET_PATH", asset)
     app = FastAPI()
     app.include_router(nt8_api.router)
-    return TestClient(app), portal, bridge, asset
+    return TestClient(app), portal, bridge
 
 NET = {"allow_others": False, "ips": [], "listening": False, "listen_error": None, "port": None, "local_ips": [], "rejected": 0, "last_ip": None, "blocked_ips": []}
 
@@ -111,35 +99,33 @@ def test_every_route_needs_the_session_token(card):
     assert client.get("/api/nt8/status").status_code == 401
     assert client.post("/api/nt8/portal/login", json={"email": "a@b.co", "password": "x"}).status_code == 401
     assert client.post("/api/nt8/portal/logout").status_code == 401
-    assert client.get("/api/nt8/addon.zip").status_code == 401
-    assert client.get("/api/nt8/addon.zip?token=" + "wrong").status_code == 401
 
 
 def test_status_without_session_and_without_addon(card):
     client, *_ = card
     assert client.get("/api/nt8/status", headers=AUTH).json() == {
-        "membership": "no_session", "activation_expires_at": None, "next_attempt_at": None, "addon": {"connected": False, "version": None, "outdated": False},
-        "teams": [], "network": NET, "accounts": 0, "account_masks": [], "last_data_age_s": None, "platform": "via NinjaTrader 8", "os": OS}
+        "membership": "no_session", "activation_expires_at": None, "addon": {"connected": False, "version": None, "outdated": False},
+        "teams": [], "network": NET, "accounts": 0, "last_data_age_s": None, "platform": "via NinjaTrader 8", "os": OS}
 
 
 def test_status_reports_membership_addon_accounts_and_age(card):
-    client, portal, bridge, _ = card
+    client, portal, bridge = card
     portal.state = "active"
     bridge.status = {"connected": True, "version": "1.0.0", "accounts": 3, "last_data_age_s": 2}
     portal.expires = 1_800_000_000.0
     assert client.get("/api/nt8/status", headers=AUTH).json() == {
-        "membership": "active", "activation_expires_at": "2027-01-15T08:00:00Z", "next_attempt_at": None, "addon": {"connected": True, "version": "1.0.0", "outdated": False},
-        "teams": [], "network": NET, "accounts": 3, "account_masks": [], "last_data_age_s": 2, "platform": "via NinjaTrader 8", "os": OS}
+        "membership": "active", "activation_expires_at": "2027-01-15T08:00:00Z", "addon": {"connected": True, "version": "1.0.0", "outdated": False},
+        "teams": [], "network": NET, "accounts": 3, "last_data_age_s": 2, "platform": "via NinjaTrader 8", "os": OS}
 
 
-def test_status_sends_the_accounts_masked_and_never_the_full_id(card):
-    client, portal, bridge, _ = card
+def test_status_has_the_count_of_accounts_and_never_a_list_of_them(card):
+    client, portal, bridge = card
     portal.state = "active"
-    bridge.status = {"connected": True, "version": "1.0.0", "accounts": 2, "account_masks": ["Sim101-DEMO4821", "\u2022\u2022\u2022\u20220937", 7, ""], "last_data_age_s": 1}
+    team = {"id": "k1", "name": "NinjaTrader 1", "connected": True, "accounts": 2, "account_masks": ["\u2022\u2022\u2022\u20224821"]}
+    bridge.status = {"connected": True, "version": "2.0.1", "accounts": 2, "account_masks": ["Sim101-DEMO4821", "\u2022\u2022\u2022\u20220937"], "teams": [team], "last_data_age_s": 1}
     body = client.get("/api/nt8/status", headers=AUTH).json()
-    assert body["accounts"] == 2
-    assert body["account_masks"] == ["\u2022\u2022\u2022\u20224821", "\u2022\u2022\u2022\u20220937"]
-    assert "Sim101" not in json.dumps(body)
+    assert body["accounts"] == 2 and "account_masks" not in body and body["teams"][0]["accounts"] == 2 and "account_masks" not in body["teams"][0]
+    assert "Sim101" not in json.dumps(body) and "4821" not in json.dumps(body)
 
 
 def test_a_portal_session_without_activation_is_expired(card):
@@ -149,24 +135,16 @@ def test_a_portal_session_without_activation_is_expired(card):
     assert answer["membership"] == "expired" and answer["activation_expires_at"] is None
 
 
-def test_the_status_says_when_the_portal_is_asked_again_only_while_there_is_no_membership(card):
+def test_the_status_never_says_when_the_portal_is_asked_again_and_there_is_no_retry_route(card):
     client, portal, *_ = card
-    portal.session, portal.state, portal.next_at = True, "no_membership", 1_800_000_000.0
+    portal.session, portal.state = True, "no_membership"
     answer = client.get("/api/nt8/status", headers=AUTH).json()
-    assert answer["membership"] == "no_membership" and answer["next_attempt_at"] == "2027-01-15T08:00:00Z"
-    portal.state, portal.expires = "active", 1_800_600_000.0
-    assert client.get("/api/nt8/status", headers=AUTH).json()["next_attempt_at"] is None
-
-
-def test_the_retry_route_needs_the_token_and_asks_for_the_activation_now(card):
-    client, portal, *_ = card
-    assert client.post("/api/nt8/portal/retry").status_code == 401
-    assert client.post("/api/nt8/portal/retry", headers=AUTH).json() == {"status": "active"}
-    assert portal.calls == ["retry"]
+    assert answer["membership"] == "no_membership" and "next_attempt_at" not in answer
+    assert client.post("/api/nt8/portal/retry", headers=AUTH).status_code in (404, 405)
 
 
 def test_a_blocked_or_outdated_addon_is_blocked_and_says_outdated(card):
-    client, portal, bridge, _ = card
+    client, portal, bridge = card
     portal.state = "active"
     bridge.status.update(connected=True, version="0.9.0", outdated=True)
     answer = client.get("/api/nt8/status", headers=AUTH).json()
@@ -235,29 +213,11 @@ def test_login_is_rate_limited(card):
     assert codes == [200] * 10 + [429]
 
 
-def test_addon_download_serves_the_zip_with_header_or_query_token(card):
-    client, _, _, asset = card
-    with zipfile.ZipFile(asset, "w") as archive:
-        archive.writestr("Hokma/readme.txt", "fake")
-    for answer in (client.get("/api/nt8/addon.zip", headers=AUTH), client.get("/api/nt8/addon.zip?token=" + SESSION_TOKEN)):
-        assert answer.status_code == 200
-        assert answer.headers["content-type"] == "application/zip"
-        assert "Hokma-NT8-AddOn.zip" in answer.headers["content-disposition"]
-        assert answer.content[:2] == b"PK"
-
-
-def test_addon_download_is_404_with_a_clear_code_when_not_built(card):
-    client, *_ = card
-    answer = client.get("/api/nt8/addon.zip", headers=AUTH)
-    assert answer.status_code == 404
-    assert answer.json()["detail"]["code"] == "addon_missing"
-
-
 def test_the_router_is_mounted_in_the_app():
     from hokma.core.app import create_app
 
     paths = {route.path for route in create_app().routes}
-    assert {"/api/nt8/status", "/api/nt8/portal/login", "/api/nt8/portal/logout", "/api/nt8/addon.zip"} <= paths
+    assert {"/api/nt8/status", "/api/nt8/portal/login", "/api/nt8/portal/logout"} <= paths
 
 
 def test_status_reads_the_activation_through_the_real_pass_module(monkeypatch):

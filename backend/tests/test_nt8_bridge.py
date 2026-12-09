@@ -58,7 +58,7 @@ def nt(desks_db, connections, keys, monkeypatch):
     nt8_bridge.set_bridge(None)
 
 
-def connect_addon(nt, version: str = "1.0.0", *, token: str | None = None, mid: str = MID, license: str = "licensed") -> Addon:
+def connect_addon(nt, version: str = "2.0.1", *, token: str | None = None, mid: str = MID, license: str = "licensed") -> Addon:
     """A new AddOn that proves the token, authenticates and is ready (the activation arrives right after)."""
     addon = Addon(nt.port, token or nt.token, now=nt.clock, version=version, mid=mid, license=license).connect()
     nt.addons.append(addon)
@@ -268,7 +268,7 @@ def test_an_addon_with_the_token_authenticates_and_gets_the_activation(nt):
     assert addon.got("ready")[0]["body"] == {"session_id": addon.session_id}
     assert wait_for(lambda: addon.got("snapshot"))
     (team,) = nt.bridge.teams()
-    assert team["connected"] and team["name"] == TEAM and team["ip"] == "127.0.0.1" and team["version"] == "1.0.0" and team["id"] == nt.kid
+    assert team["connected"] and team["name"] == TEAM and team["ip"] == "127.0.0.1" and team["version"] == "2.0.1" and team["id"] == nt.kid
     assert nt.passes.machine() == MID
 
 
@@ -736,7 +736,7 @@ def test_a_repeated_seq_and_a_wrong_mac_are_rejected_and_three_in_a_row_close_th
     assert wait_for(lambda: not nt.bridge.connected())
 
 
-def test_an_addon_reconnecting_in_a_loop_without_an_activation_does_not_multiply_the_posts_to_the_portal(nt):
+def test_an_addon_that_connects_without_an_activation_asks_for_it_each_time_and_the_hourly_check_keeps_the_wait(nt):
     connect_addon(nt).close()
     assert wait_for(lambda: not nt.bridge.connected())
     nt.passes._forget(nt8_pass.ACTIVATION_ENTRY + "." + MID)                                 # a session and no activation in force
@@ -747,18 +747,18 @@ def test_an_addon_reconnecting_in_a_loop_without_an_activation_does_not_multiply
         return len([c for c in nt.portal.calls if c[1] == "/api/hokma/nt8/activation"])
 
     before = posts()
-    for turn in range(6):                                                                    # the AddOn drops and comes back, again and again
+    for turn in range(3):                                                                    # Connect pressed again: an action of the user, it asks again
         addon = reconnect(nt)
-        assert wait_for(lambda: nt.bridge.connected())
-        if turn == 0:
-            assert wait_for(lambda: posts() - before == 1)                                   # the ask after auth_ok runs in the background
+        assert wait_for(lambda: posts() - before == turn + 1)
         addon.close()
         assert wait_for(lambda: not nt.bridge.connected())
-    assert posts() - before == 1                                                             # the first reconnect asked; the other five did not
-    assert nt.passes.next_attempt_at() is not None and nt.passes.membership() == "no_membership"
-    nt.clock.now = nt.passes.next_attempt_at() + 1
-    reconnect(nt)
-    assert wait_for(lambda: posts() - before == 2)                                           # when the wait is over, one more
+    assert nt.passes.next_attempt_at() is None and nt.passes.membership() == "no_membership"   # no_membership schedules no wait: nothing says "next attempt"
+    nt.portal.mode = "limited"                                                               # a portal that limits does make the automatic asks wait
+    addon = reconnect(nt)
+    assert wait_for(lambda: posts() - before == 4) and nt.passes.next_attempt_at() is not None
+    nt.loop.run(nt.bridge._activate(nt.bridge._sessions[nt.kid]))                           # what the hourly check does: it respects the wait
+    assert posts() - before == 4
+    addon.close()
 
 
 def test_an_activation_the_addon_refuses_is_logged_by_its_code_and_does_not_end_the_session(nt, caplog):
@@ -772,13 +772,13 @@ def test_an_activation_the_addon_refuses_is_logged_by_its_code_and_does_not_end_
     assert nt.bridge.connected()
 
 
-def test_status_lists_the_accounts_only_by_their_mask(nt):
+def test_status_gives_the_count_of_live_accounts_and_never_their_names_not_even_masked(nt):
     addon = connect_addon(nt)
     with_account(nt, addon)
     status = nt.bridge.status()
-    assert status["accounts"] == 1
-    assert status["account_masks"] == [nt_rows(nt.db)[0][3]] == ["\u2022\u2022\u2022\u2022" + NAME[-4:]]
-    assert NAME not in json.dumps(status["account_masks"])
+    assert status["accounts"] == 1 and [t["accounts"] for t in status["teams"]] == [1]
+    assert "account_masks" not in status and all("account_masks" not in t for t in status["teams"])
+    assert NAME not in json.dumps(status) and NAME[-4:] not in json.dumps(status["teams"])
 
 
 def test_the_activation_claims_are_read_and_the_versions_are_refused_as_the_contract_says():
@@ -1084,3 +1084,139 @@ def test_no_log_error_or_answer_has_the_full_account_name_the_activation_the_tok
     for secret in secrets:
         assert secret not in text, secret
     assert "m101" in text                                                                    # the mask is what is shown
+
+
+# ---------------------------------------------------------------------------------------------------- Hokma 1.7.1: one token, one NinjaTrader; the activation at connect
+
+OTHER = "e" * 64
+PLACE = {"instrument": "ES 03-27", "side": "buy", "type": "market", "qty": 1, "tif": "day", "client_tag": "t"}
+
+
+def test_a_token_is_tied_to_the_machine_id_of_the_first_ninjatrader_that_completes_the_handshake(nt):
+    assert "mid" not in nt.bridge.tokens.get(nt.kid)                                          # an entry without a machine (new, or from before 1.7.1)
+    connect_addon(nt)
+    entry = nt.bridge.tokens.get(nt.kid)
+    assert entry["mid"] == MID and entry["bound_at"]
+    assert MID not in json.dumps(nt.bridge.tokens.list())                                     # the card never gets it
+
+
+def test_the_same_token_in_another_ninjatrader_is_refused_with_in_use_and_the_first_one_is_not_touched(nt):                         # criterion 5
+    a = connect_addon(nt)
+    a.send("accounts", accounts_msg(NAME, "Live7788"))
+    assert wait_for(lambda: len(nt.bridge.cache.account_names()) == 2)
+    b = Addon(nt.port, nt.token, now=nt.clock, mid=OTHER).connect()                          # another machine id, the same token
+    nt.addons.append(b)
+    assert wait_for(lambda: b.close_code is not None)
+    assert b.got("token_end")[0]["body"] == {"reason": "in_use"}                              # inside its encrypted session
+    assert b.close_code == nt8_bridge.CLOSE_IN_USE == 4002 and b.close_code != nt8_bridge.CLOSE_REPLACED and b.close_reason == "in_use"
+    assert not b.got("ready") and not b.got("activation")
+    assert a.alive and a.close_code is None and nt.bridge.connected()                         # the first one was not closed
+    assert not a.got("token_end")
+    assert sorted(nt.bridge.cache.account_names()) == sorted([FULL, "NinjaTrader 1 / Live7788"])      # nor did it lose its accounts
+    assert nt.bridge.tokens.get(nt.kid)["mid"] == MID and [t["connected"] for t in nt.bridge.teams()] == [True]
+    answer = nt.bridge.command("place", {"account": FULL, **PLACE})                           # an order to A works after the attempt of B
+    assert answer["t"] == "ack" and answer["order_id"] == "ord1" and len(a.commands) == 1 and not b.commands
+
+
+def test_an_order_waiting_for_its_ack_is_not_lost_when_another_ninjatrader_tries_the_token(nt):
+    a = connect_addon(nt)
+    a.send("accounts", accounts_msg(NAME))
+    assert wait_for(lambda: nt.bridge.cache.account_names() == [FULL])
+    a.mute = True                                                                             # A takes the order and answers it later
+    result: dict = {}
+    worker = threading.Thread(target=lambda: result.update(nt.bridge.command("place", {"account": FULL, **PLACE}, wait=4.0)), daemon=True)
+    worker.start()
+    assert wait_for(lambda: len(a.commands) == 1)
+    b = Addon(nt.port, nt.token, now=nt.clock, mid=OTHER).connect()
+    nt.addons.append(b)
+    assert wait_for(lambda: b.close_code == 4002)
+    a.reply("place", a.commands[0])
+    worker.join(5)
+    assert result.get("t") == "ack" and a.alive
+
+
+def test_the_same_machine_reconnecting_comes_back_by_itself_without_a_refusal(nt):                                                    # criterion 6
+    first = connect_addon(nt)
+    first.close()                                                                             # NinjaTrader closed and opened again
+    assert wait_for(lambda: not nt.bridge.connected())
+    again = connect_addon(nt)
+    assert again.alive and again.close_code is None and not again.got("token_end") and nt.bridge.connected()
+    third = connect_addon(nt)                                                                 # the same machine while the old session is still there: it replaces it
+    assert wait_for(lambda: again.close_code == 4000) and third.alive and not third.got("token_end")
+    assert again.got("token_end")[0]["body"] == {"reason": "replaced"} and nt.bridge.tokens.get(nt.kid)["mid"] == MID
+
+
+def test_revoking_frees_the_machine_and_a_new_token_connects_the_other_ninjatrader(nt):                                             # criterion 7
+    a = connect_addon(nt)
+    started = time.monotonic()
+    assert nt.loop.run(nt.bridge.revoke(nt.kid)) is True
+    assert wait_for(lambda: a.close_code == 4001, 2) and time.monotonic() - started < 2
+    assert a.got("token_end")[0]["body"] == {"reason": "revoked"} and not nt.bridge.connected()
+    assert nt.bridge.tokens.get(nt.kid) is None and MID not in (nt.keys.get(nt8_bridge.TOKENS_ENTRY) or "")      # the entry went with its machine id
+    _kid2, token2 = new_team(nt, "Second")
+    b = connect_addon(nt, token=token2, mid=OTHER)
+    assert b.alive and nt.bridge.connected()
+    _kid3, token3 = new_team(nt, "Third")                                                      # a new token is tied to the first NinjaTrader that uses it, whichever it is
+    c = connect_addon(nt, token=token3, mid=MID)
+    assert c.alive and nt.bridge.tokens.get(_kid3)["mid"] == MID
+
+
+def test_an_addon_older_than_2_0_1_is_closed_with_actualiza_once_and_nothing_is_tied_or_asked(nt):                                  # criterion 11
+    asks = nt.portal.asks
+    old = Addon(nt.port, nt.token, now=nt.clock, version="2.0.0").connect()                  # the AddOn of Hokma 1.7.0
+    nt.addons.append(old)
+    assert wait_for(lambda: old.close_code == 4412) and old.close_reason == "actualiza"
+    assert not old.got("ready") and not nt.bridge.connected()                                  # one close: Hokma does not answer anything else
+    assert nt.bridge.status()["outdated"] is True and nt.portal.asks == asks
+    assert "mid" not in nt.bridge.tokens.get(nt.kid)                                          # an AddOn that must update does not take the token
+    fresh = connect_addon(nt)                                                                 # after updating, it connects and the card stops saying "update"
+    assert fresh.alive and nt.bridge.status()["outdated"] is False
+    for version in ("1.0.0", "2.0.0", "1.9.9"):
+        assert nt8_bridge.version_tuple(version) < nt8_bridge.MIN_ADDON_VERSION
+    assert nt8_bridge.version_tuple("2.0.1") >= nt8_bridge.MIN_ADDON_VERSION and nt8_bridge.version_tuple("2.1.0") >= nt8_bridge.MIN_ADDON_VERSION
+
+
+def test_the_activation_is_asked_when_the_handshake_completes_even_in_a_wait_and_never_without_a_machine_id(nt, caplog):         # criterion 8
+    caplog.set_level(logging.DEBUG)
+    nt.passes._forget(nt8_pass.ACTIVATION_ENTRY + "." + MID)                                 # Hokma just opened: a session, a membership, no activation saved
+    nt.portal.mode = "limited"
+    with pytest.raises(nt8_pass.PortalError):
+        nt.passes.ensure_activation(force=True)                                              # an earlier failed ask left a wait
+    nt.portal.mode = "ok"
+    assert nt.passes.next_attempt_at() is not None and nt.passes.current_activation(MID) is None
+    nt.passes._machine, nt.passes._mid = None, None                                          # no AddOn has said its machine id
+    asks = nt.portal.asks
+    with pytest.raises(nt8_pass.PortalError) as raised:
+        nt.passes.ensure_activation(force=True)
+    assert raised.value.code == "machine_id_unavailable" and nt.portal.asks == asks          # nothing is asked without a machine id
+    started = time.monotonic()
+    addon = connect_addon(nt)                                                                 # Connect is pressed
+    assert wait_for(lambda: len(addon.got("activation")) == 1, 10) and time.monotonic() - started < 10
+    assert nt.portal.asks == asks + 1 and nt.passes.current_activation(MID) is not None      # asked at that moment, handed over in the same session
+    assert addon.got("activation")[0]["body"]["token"] == VECTORS["activation"]["valid"]
+    assert nt.passes.membership() == "active" and nt.passes.next_attempt_at() is None
+    assert all(call[3]["machineId"] == MID for call in nt.portal.calls if call[1] == "/api/hokma/nt8/activation")
+    assert "machine_id_unavailable" not in caplog.text and "next_attempt" not in caplog.text
+
+
+def test_the_live_accounts_of_a_session_follow_the_accounts_message_and_the_status_counts_them(nt):                                 # criterion 4, Hokma side
+    a = connect_addon(nt)
+    base = ["Sim101", "Demo1", "Fund1"]
+    a.send("accounts", accounts_msg(*base))
+    assert wait_for(lambda: nt.bridge.status()["accounts"] == 3)
+    a.send("accounts", accounts_msg(*base, "Apex1", "Apex2"))                                 # a connection went to Connected: its accounts join
+    assert wait_for(lambda: nt.bridge.status()["accounts"] == 5, 5)
+    assert nt.bridge.teams()[0]["accounts"] == 5
+    a.send("accounts", accounts_msg(*base))                                                   # and it left Connected: back to 3
+    assert wait_for(lambda: nt.bridge.status()["accounts"] == 3, 5)
+    assert sorted(nt.bridge.cache.account_names()) == sorted(f"{TEAM} / {n}" for n in base)
+
+
+def test_the_count_of_the_card_is_the_sum_of_the_connected_pcs_only(nt):
+    _kid2, token2 = new_team(nt, "Parallels")
+    a, b = connect_addon(nt), connect_addon(nt, token=token2, mid=OTHER)
+    a.send("accounts", accounts_msg("Sim101", "Demo1", "Fund1"))
+    b.send("accounts", accounts_msg("Sim101", "Live1"))
+    assert wait_for(lambda: nt.bridge.status()["accounts"] == 5)
+    b.close()
+    assert wait_for(lambda: nt.bridge.status()["accounts"] == 3)

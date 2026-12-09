@@ -150,7 +150,7 @@ class Addon:
     """An AddOn of NinjaTrader 8 in Python, the client. connect() does the whole handshake (hello, challenge, auth, auth_ok, and reads ready); after it a thread
     reads what Hokma sends, checks it, answers the commands and keeps the heartbeat. Everything Hokma sent is in inbox."""
 
-    def __init__(self, port: int, token: str, *, host: str = "127.0.0.1", mid: str = MID, version: str = "1.0.0", now: Any = None, license: str = "licensed") -> None:
+    def __init__(self, port: int, token: str, *, host: str = "127.0.0.1", mid: str = MID, version: str = "2.0.1", now: Any = None, license: str = "licensed") -> None:
         self.url = f"ws://{host}:{port}/api/nt8/ws"
         self.token, self.mid, self.version, self.license = token, mid, version, license
         self.now = now or (lambda: NOW)

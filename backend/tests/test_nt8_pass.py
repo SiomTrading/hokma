@@ -100,17 +100,19 @@ def test_a_portal_that_cannot_give_an_activation_leaves_the_one_in_force_and_rai
     assert raised.value.code == "no_session"
 
 
-def signed_in_without_membership(setup):
-    """A portal session whose account has no Hokma membership: the sign in already made the first ask."""
+def signed_in_waiting(setup, mode: str = "limited"):
+    """A portal session, no activation in force, and one failed ask because the portal limits or does not answer: Hokma is in its first wait (5 minutes)."""
     clock, portal, keys, passes = setup
-    portal.mode = "no_membership"
     passes.login("member@example.com", "secret-pw")
-    assert portal.asks == 1 and passes.current_activation() is None
-    return clock, portal, passes
+    keys.delete(ACT)
+    portal.mode, asks = mode, portal.asks
+    with pytest.raises(PortalError):
+        passes.ensure_activation(force=True)
+    assert passes.next_attempt_at() - clock.now == 300 and passes.current_activation() is None
+    return clock, portal, passes, asks
 
 
-@pytest.mark.parametrize("mode,code", [("no_membership", "no_membership"), ("limited", "rate_limited"), ("unavailable", "activation_unavailable"),
-                                       ("down", "portal_unreachable")])
+@pytest.mark.parametrize("mode,code", [("limited", "rate_limited"), ("down", "portal_unreachable")])
 def test_without_an_activation_many_calls_make_one_post_per_window_and_the_wait_grows_to_six_hours(setup, mode, code):
     clock, portal, keys, passes = setup
     passes.login("member@example.com", "secret-pw")
@@ -123,7 +125,7 @@ def test_without_an_activation_many_calls_make_one_post_per_window_and_the_wait_
     seen = []
     for expected_wait in (300, 900, 3600, 21600, 21600):
         before = posts()
-        for _ in range(25):                                                                  # reconnects, the hourly check, the start of Hokma
+        for _ in range(25):                                                                  # the hourly check, the start of Hokma
             with pytest.raises(PortalError) as raised:
                 passes.ensure_activation()
             assert raised.value.code == code
@@ -138,8 +140,21 @@ def test_without_an_activation_many_calls_make_one_post_per_window_and_the_wait_
     assert seen == [300, 900, 3600, 21600, 21600]
 
 
+@pytest.mark.parametrize("mode,code", [("no_membership", "no_membership"), ("unavailable", "activation_unavailable"), ("version_blocked", "version_blocked")])
+def test_only_a_portal_that_does_not_answer_or_limits_makes_hokma_wait(setup, mode, code):
+    clock, portal, keys, passes = setup
+    passes.login("member@example.com", "secret-pw")
+    keys.delete(ACT)
+    portal.mode = mode
+    for _ in range(3):
+        asks = portal.asks
+        with pytest.raises(PortalError) as raised:
+            passes.ensure_activation()
+        assert raised.value.code == code and passes.next_attempt_at() is None and portal.asks == asks + 1      # no wait is scheduled: no "next attempt"
+
+
 def test_a_success_starts_the_wait_again(setup):
-    clock, portal, passes = signed_in_without_membership(setup)
+    clock, portal, passes, _ = signed_in_waiting(setup)
     for _ in range(2):
         clock.now = passes.next_attempt_at()
         with pytest.raises(PortalError):
@@ -149,33 +164,35 @@ def test_a_success_starts_the_wait_again(setup):
     clock.now = passes.next_attempt_at()
     assert passes.ensure_activation().token == VECTORS["activation"]["valid"]
     assert passes.next_attempt_at() is None
-    portal.mode = "no_membership"
-    clock.now += 25 * 3600
+    portal.mode = "limited"
+    passes.store().delete(ACT)
     with pytest.raises(PortalError):
         passes.ensure_activation()
     assert passes.next_attempt_at() - clock.now == 300                                       # not 6 hours: the counter was reset
 
 
-def test_only_the_owner_skips_the_wait_and_that_does_not_make_it_longer(setup):
-    clock, portal, passes = signed_in_without_membership(setup)
-    asks = portal.asks
-    assert passes.retry_now() == "no_membership" and portal.asks == asks + 1                  # the retry button
-    assert passes.retry_now() == "no_membership" and portal.asks == asks + 2
+def test_a_forced_ask_skips_the_wait_and_does_not_make_it_longer(setup):
+    clock, portal, passes, asks = signed_in_waiting(setup)
+    with pytest.raises(PortalError):
+        passes.ensure_activation(force=True)                                                 # an AddOn that connects, or Connect pressed again
+    with pytest.raises(PortalError):
+        passes.ensure_activation(force=True)
+    assert portal.asks == asks + 3
     assert passes.next_attempt_at() - clock.now == 300                                       # still the first step
     with pytest.raises(PortalError):
         passes.ensure_activation()
-    assert portal.asks == asks + 2                                                           # the AddOn reconnecting does not skip it
+    assert portal.asks == asks + 3                                                           # the hourly check does not skip it
     portal.mode = "ok"
-    assert passes.retry_now() == "active" and passes.membership() == "active"
+    assert passes.ensure_activation(force=True).token == VECTORS["activation"]["valid"] and passes.membership() == "active"
     passes.logout()
-    portal.mode = "no_membership"
+    portal.mode = "limited"
     passes.login("member@example.com", "secret-pw")                                          # signing in is an action of the owner too
-    assert portal.asks == asks + 4
+    assert portal.asks == asks + 5
 
 
 def test_retry_after_of_the_portal_is_respected_and_capped(setup):
-    clock, portal, passes = signed_in_without_membership(setup)
-    portal.mode, portal.retry_after = "limited", "1200"
+    clock, portal, passes, _ = signed_in_waiting(setup)
+    portal.retry_after = "1200"
     clock.now = passes.next_attempt_at()
     with pytest.raises(PortalError):
         passes.ensure_activation()
@@ -192,16 +209,18 @@ def test_retry_after_of_the_portal_is_respected_and_capped(setup):
     assert passes.next_attempt_at() - clock.now == 21600
 
 
-def test_the_wait_remembers_a_refusal_that_switched_the_addon_off(setup):
-    clock, portal, passes = signed_in_without_membership(setup)
-    portal.mode = "version_blocked"
-    clock.now = passes.next_attempt_at()
-    with pytest.raises(PortalError):
-        passes.ensure_activation()
+def test_without_a_machine_id_nothing_is_asked_and_no_wait_is_scheduled(setup):
+    clock, portal, keys, _ = setup
+    bare = PassService(transport=portal, store=keys, clock=clock)
+    bare.login("member@example.com", "secret-pw")                                            # the sign in finds no machine id: nothing is asked
     asks = portal.asks
-    with pytest.raises(PortalError) as raised:
-        passes.ensure_activation()                                                           # served from memory, so the AddOn still gets its revoke
-    assert raised.value.code == "version_blocked" and raised.value.min_version == "1.2.0" and portal.asks == asks
+    for force in (False, True, False):
+        with pytest.raises(PortalError) as raised:
+            bare.ensure_activation(force)
+        assert raised.value.code == "machine_id_unavailable"
+    assert portal.asks == asks == 0 and bare.next_attempt_at() is None
+    bare.use_machine(MID)
+    assert bare.ensure_activation().token == VECTORS["activation"]["valid"]                  # the first AddOn that says its machine id gets it at once
 
 
 def test_the_portal_url_defaults_to_production_and_the_variable_changes_it(monkeypatch):

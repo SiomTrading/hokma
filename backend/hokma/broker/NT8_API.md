@@ -22,15 +22,20 @@ An account is named "<team> / <account>" everywhere in Hokma ("NinjaTrader 1 / S
 {membership: "active" | "expired" | "no_session" | "blocked",
  activation_expires_at: ISO UTC | null,
  addon: {connected, version, outdated},   (connected: at least one PC)
- teams: [{id, name, last4, created_at, connected, ip, version, outdated, accounts, account_masks, last_seen}],
+ teams: [{id, name, last4, created_at, connected, ip, version, outdated, accounts, last_seen}],   (one per token; accounts = live accounts of that PC, a count)
  network: {allow_others, ips, listening, listen_error, port, local_ips, rejected, last_ip, blocked_ips},
- accounts: int, account_masks, last_data_age_s: int | null, platform, os}
+ accounts: int,   (the live accounts of the connected PCs, summed; never a list, not even masked)
+ last_data_age_s: int | null, platform, os}
 ```
 
-What `Nt8Bridge.status()` gives (already consumed by `nt8_api.status`): `connected, version, accounts, account_masks, last_data_age_s, license, outdated, blocked (version_blocked|revoked|None), snapshot_complete, platform ("via NinjaTrader 8"), name ("SiomTrading Futures"), teams, listening, listen_error, allow_others, ips, port, rejected, last_ip, blocked_ips`.
+What `Nt8Bridge.status()` gives (already consumed by `nt8_api.status`): `connected, version, accounts, last_data_age_s, license, outdated, blocked (version_blocked|revoked|None), snapshot_complete, platform ("via NinjaTrader 8"), name ("SiomTrading Futures"), teams, listening, listen_error, allow_others, ips, port, rejected, last_ip, blocked_ips`.
 Membership comes from `nt8_pass`: `membership()` (active | no_membership | no_session), `current_activation().exp` (activation_expires_at), `blocked()`, `has_session()`.
 
 Lists: `service.list_brokers` and `service.list_accounts` (the broker and account views of the Mesas screens) carry `platform: "via NinjaTrader 8"` for `ninjatrader` accounts and brokers only; other kinds have no such key. Names: broker `SiomTrading Futures`, accounts `SiomTrading Futures ••••m101`.
+
+There is no `next_attempt_at` in the status and no `POST /api/nt8/portal/retry`: Hokma asks the portal for the activation when an AddOn completes its handshake (it never asks without the machine id the AddOn said), and again every time the owner presses Connect in the AddOn. Only a portal that does not answer or limits (`portal_unreachable`, `rate_limited`) makes the automatic asks wait (5 min, 15 min, 1 h, 6 h).
+
+One token, one NinjaTrader: the entry of the token in `hokma.nt8.tokens` gets `mid` and `bound_at` from the first NinjaTrader that completes the handshake with it. Another machine id gets `token_end {"reason":"in_use"}` inside its encrypted session and close code 4002; the session in force is not touched. Revoking the token deletes the entry, and the machine id with it. Hokma 1.7.1 closes with 4412 "actualiza" any AddOn older than 2.0.1.
 
 ## `nt8_pass`: sync and async
 

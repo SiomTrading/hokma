@@ -11,8 +11,9 @@ only for the IPs of the list: any other IP is closed when it connects, before a 
   before the session is encrypted;
 * the encrypted envelopes of both directions, each direction with its own keys (AES-256-CBC and an HMAC-SHA256 over the ciphertext, seq exactly the last one plus
   one; three rejections in a row close the session);
-* one live session per token (a new one with the same token replaces the old: an encrypted token_end and then close code 4000) and as many tokens as the owner
-  made, all at once;
+* one token, one NinjaTrader: the token is tied to the machine id of the first NinjaTrader that completes the handshake with it. The same machine id that
+  connects again replaces its old session (an encrypted token_end and then close code 4000); another machine id gets an encrypted token_end "in_use" and its own
+  close code (4002), and the session in force is not touched. As many tokens as the owner made, all at once;
   a heartbeat every 5 seconds (15 seconds of silence is "disconnected"), a check once an hour of whether the activation of each machine is a day old;
 * the cache that the broker reads: one Cache per team, and the view of all of them (`Caches`) that names an account "<team> / <account>";
 * the commands to the AddOn that owns the account (place, modify, cancel, flatten), each waiting at most 5 seconds for its ack or reject. An order for a team that
@@ -44,13 +45,13 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from hokma.broker import external, nt8_ws
 from hokma.broker.external import ConnectorError
-
+from hokma.broker.nt8_pass import version_tuple
 log = logging.getLogger("hokma.nt8")
 
 PROTO = 3
 PORT = 47651
 KEY_ENTRY = "hokma.fp.ninjatrader"          # the key of the fingerprints of the accounts (not a token)
-TOKENS_ENTRY = "hokma.nt8.tokens"           # JSON list: id (the kid), name, tk, last4, created
+TOKENS_ENTRY = "hokma.nt8.tokens"           # JSON list: id (the kid), name, tk, last4, created, mid and bound_at (the machine the token is tied to)
 NET_ENTRY = "hokma.nt8.net"                 # JSON: allow_others, ips
 TOKEN_PREFIX = "hk3_"
 MAX_TOKENS = 20
@@ -75,12 +76,15 @@ SEPARATOR = " / "
 # Close codes the AddOn can read. The reason is always one of these words, never a text of the portal or of a message.
 CLOSE_REPLACED = 4000
 CLOSE_REVOKED = 4001
+CLOSE_IN_USE = 4002
 CLOSE_NOT_ALLOWED = 4003
 CLOSE_BAD_HANDSHAKE = 4400
 CLOSE_BAD_TOKEN = 4401
 CLOSE_OUTDATED = 4412
 CLOSE_TIMEOUT = 4408
 CLOSE_BAD_MESSAGES = 4409
+
+MIN_ADDON_VERSION = (2, 0, 1)        # Hokma 1.7.1: an older AddOn (2.0.0 overflows its queue on a long account list) is told to update
 
 ACCOUNT_FIELDS = ("net_liq", "cash", "realized_pl", "unrealized_pl", "buying_power")
 _HEX = re.compile(r"^[0-9a-f]+$")
@@ -448,8 +452,23 @@ class TokenBook:
             self._save(entries)
             return self.public(entry), token
 
+    def bind(self, kid: str, mid: str) -> bool | None:
+        """Tie the token to the machine id of the first NinjaTrader that completes the handshake with it (an old entry without one is tied by its next
+        connection). True when the token is tied to `mid` (now or before), False when it is tied to another machine, None when there is no such token."""
+        with self._lock:
+            entries = self._load()
+            entry = next((e for e in entries if e["id"] == kid), None)
+            if entry is None:
+                return None
+            if isinstance(entry.get("mid"), str) and entry["mid"]:
+                return same(entry["mid"], mid)
+            entry["mid"] = mid
+            entry["bound_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self._clock()))
+            self._save(entries)
+            return True
+
     def revoke(self, kid: str) -> dict[str, Any] | None:
-        """Delete a token. Returns its public entry, or None when there is none with that id."""
+        """Delete a token (and with it the machine id it was tied to). Returns its public entry, or None when there is none with that id."""
         with self._lock:
             entries = self._load()
             kept = [e for e in entries if e["id"] != kid]
@@ -749,8 +768,7 @@ class Nt8Bridge:
             names = cache.account_names() if cache is not None else []
             last = seen.get(token["id"]) or {}
             rows.append({**token, "connected": live, "ip": session.ip if live else last.get("ip"), "version": session.version if live else last.get("version"),
-                         "outdated": token["id"] in self.outdated, "accounts": len(names), "account_masks": [mask_of(f"{token['name']}{SEPARATOR}{n}") for n in names],
-                         "last_seen": last.get("at")})
+                         "outdated": token["id"] in self.outdated, "accounts": len(names), "last_seen": last.get("at")})
         return rows
 
     def status(self) -> dict[str, Any]:
@@ -763,7 +781,7 @@ class Nt8Bridge:
             licenses = [s.license for s in self._sessions.values() if not s.closed]
         license_state = "licensed" if "licensed" in licenses else (licenses[0] if licenses else None)
         return {"connected": bool(live), "version": live[0]["version"] if live else None, "accounts": sum(t["accounts"] for t in live),
-                "account_masks": [m for t in live for m in t["account_masks"]], "last_data_age_s": None if last is None else max(0, int(self._clock() - last)),
+                "last_data_age_s": None if last is None else max(0, int(self._clock() - last)),
                 "license": license_state, "outdated": bool(self.outdated), "blocked": self.passes().blocked(),
                 "snapshot_complete": bool(live) and self.cache.snapshot_complete(), "platform": external.PLATFORMS["ninjatrader"],
                 "name": external.BROKER_NAMES["ninjatrader"], "teams": teams, "listening": self._server is not None, "listen_error": self.listen_error,
@@ -964,7 +982,8 @@ class Nt8Bridge:
         # ---- the AddOn is who it says: from here its version and its state count ----
         passes = self.passes()
         current = await asyncio.to_thread(passes.current_activation, mid)
-        if current is not None and current.refuses(version):
+        seen = version_tuple(version)
+        if (seen is not None and seen < MIN_ADDON_VERSION) or (current is not None and current.refuses(version)):
             self.outdated.add(kid)
             log.info("the AddOn %s is older than the activation allows", version[:32])
             await ws.close(CLOSE_OUTDATED, "actualiza")
@@ -978,10 +997,13 @@ class Nt8Bridge:
         with self._lock:
             refused = None
             old = None
-            if not self.tokens_has(kid):
+            bound = self._bind(kid, mid)
+            if bound is None:
                 refused = "revoked"
             elif not self.net.allows(ip):
                 refused = "not_allowed"
+            elif bound is False:
+                refused = "in_use"
             else:
                 old = self._sessions.get(kid)
                 self._sessions[kid] = session
@@ -990,6 +1012,12 @@ class Nt8Bridge:
         if refused == "revoked":
             await self._token_end(session, "revoked")
             await ws.close(CLOSE_REVOKED, "token_revoked")
+            return None
+        if refused == "in_use":
+            # Another NinjaTrader owns this token: only this connection ends. The session in force is not touched (nothing was installed, nothing is closed).
+            await self._token_end(session, "in_use")
+            await ws.close(CLOSE_IN_USE, "in_use")
+            log.info("a second NinjaTrader tried to use a token that is in use")
             return None
         if refused is not None:
             await ws.close(CLOSE_NOT_ALLOWED, "not_allowed")
@@ -1000,7 +1028,7 @@ class Nt8Bridge:
         if old is not None:
             await self._replaced(old)
         await self._send(session, "ready", {"session_id": session.id})
-        task = asyncio.ensure_future(self._activate(session))
+        task = asyncio.ensure_future(self._activate(session, at_connect=True))
         self._background.add(task)
         task.add_done_callback(self._background.discard)
         await self._send(session, "snapshot", {})
@@ -1042,6 +1070,13 @@ class Nt8Bridge:
         if was_current:
             log.info("a SiomTrading Futures AddOn is disconnected")
             await asyncio.to_thread(self._after_loss)
+
+    def _bind(self, kid: str, mid: str) -> bool | None:
+        """TokenBook.bind that never raises: None (no token, or the store is not available), True (tied to this machine), False (tied to another one)."""
+        try:
+            return self.tokens.bind(kid, mid)
+        except Exception:                                                  # noqa: BLE001
+            return None
 
     def tokens_has(self, kid: str) -> bool:
         try:
@@ -1119,11 +1154,13 @@ class Nt8Bridge:
             except Exception as error:                                     # noqa: BLE001
                 log.info("the daily check of the activation failed: %s", type(error).__name__)
 
-    async def _activate(self, session: _Session) -> None:
+    async def _activate(self, session: _Session, at_connect: bool = False) -> None:
         """Give the AddOn the activation in force (asking the portal when it is a day old). A portal that switched the AddOn off makes the AddOn stop."""
         passes = self.passes()
         try:
-            found = await asyncio.to_thread(passes.ensure_activation, False, session.mid)
+            # The AddOn just said its machine id: when this machine has no activation in force it is asked for NOW, whatever wait a failed ask left (R3).
+            force = at_connect and await asyncio.to_thread(passes.current_activation, session.mid) is None
+            found = await asyncio.to_thread(passes.ensure_activation, force, session.mid)
         except Exception as error:                                         # noqa: BLE001  (PortalError: only its code is kept)
             code = str(getattr(error, "code", "") or type(error).__name__)
             log.info("the AddOn got no activation: %s", code[:32])

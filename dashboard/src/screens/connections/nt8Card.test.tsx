@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearToken, setToken } from "@/api";
 import { setLocale, t } from "@/i18n";
 import { TEST_TOKEN, renderWithApp } from "@/test/utils";
-import { FAST_MS, Nt8Card, SLOW_MS, ageText, parseIps } from "./Nt8Card";
+import { FAST_MS, Nt8Card, SLOW_MS, parseIps } from "./Nt8Card";
 import type { Nt8Network, Nt8Status, Nt8Team } from "./Nt8Card";
 
 const PASSWORD = "portal-pass-123";
@@ -22,7 +22,6 @@ const team = (over: Partial<Nt8Team> = {}): Nt8Team => ({
   version: null,
   outdated: false,
   accounts: 0,
-  account_masks: [],
   last_seen: null,
   ...over,
 });
@@ -45,10 +44,6 @@ const handle = async (input: RequestInfo | URL, init?: RequestInit): Promise<Res
   if (url.endsWith("/api/nt8/portal/logout")) {
     status = { ...status, membership: "no_session" };
     return reply({ status: "ok" });
-  }
-  if (url.endsWith("/api/nt8/portal/retry")) {
-    status = { ...status, membership: "active", next_attempt_at: null };
-    return reply({ status: "active" });
   }
   if (url.endsWith("/api/nt8/tokens") && method === "POST") {
     if (createAnswer) return createAnswer.clone();
@@ -99,16 +94,16 @@ afterEach(() => {
 });
 
 describe("SPEC-041: SiomTrading Futures card (via NinjaTrader 8)", () => {
-  it("without a session: title, subtitle, the download with its steps, the teams and the network, and the sign-in form; no status lines", async () => {
+  it("without a session: title, subtitle, the AddOn card with its steps, the teams and the network, and the sign-in form; the two lines say so", async () => {
     renderWithApp(<Nt8Card />);
     const card = await screen.findByTestId("nt8-card");
     expect(within(card).getByText("SiomTrading Futures")).toBeInTheDocument();
     expect(screen.getByTestId("nt8-subtitle")).toHaveTextContent("via NinjaTrader 8");
-    expect(screen.queryByTestId("nt8-status")).toBeNull();
+    expect(screen.getByTestId("nt8-connection")).toHaveTextContent("NinjaTrader desconectado");
+    expect(screen.getByTestId("nt8-activation")).toHaveTextContent("Inicia sesión en SiomTrading");
     expect(card.querySelector("details")).not.toBeNull();
     expect(within(card).getByText(t("nt8.install.step3"))).toBeInTheDocument();
-    const link = within(card).getByRole("link", { name: "Descargar AddOn Hokma" });
-    expect(link.getAttribute("href")).toBe("/api/nt8/addon.zip?token=" + TEST_TOKEN);
+    expect(within(card).queryByRole("link", { name: /Descargar AddOn/ })).toBeNull();
     expect(within(card).getByRole("button", { name: t("nt8.login") })).toBeDisabled();
     expect(screen.getByTestId("nt8-add")).toHaveTextContent("Agregar NinjaTrader");
     expect(screen.getByTestId("nt8-teams-empty")).toBeInTheDocument();
@@ -117,7 +112,7 @@ describe("SPEC-041: SiomTrading Futures card (via NinjaTrader 8)", () => {
     expect(card.textContent).not.toMatch(/Emparejar|huella|c\u00f3digo/i);
   });
 
-  it("active and connected: the date, the version, the accounts, the age and the Conectado pill", async () => {
+  it("criterion 9: with 3 live accounts it says NinjaTrader conectado · 3 cuentas and lists no account name anywhere", async () => {
     status = {
       ...status,
       membership: "active",
@@ -128,34 +123,39 @@ describe("SPEC-041: SiomTrading Futures card (via NinjaTrader 8)", () => {
       last_data_age_s: 4,
     };
     renderWithApp(<Nt8Card />);
-    expect(await screen.findByText("Conectado v2.0.0")).toBeInTheDocument();
+    expect(await screen.findByText("NinjaTrader conectado · 3 cuentas")).toBeInTheDocument();
     expect(screen.getByTestId("nt8-activation").textContent).toMatch(/^Activa hasta /);
-    expect(screen.getByTestId("nt8-accounts")).toHaveTextContent("3");
-    expect(screen.getByTestId("nt8-last-data")).toHaveTextContent("hace 4 s");
+    const card = screen.getByTestId("nt8-card");
+    expect(card.textContent).not.toMatch(/Sim101|Demo|APEX|Fund/i); // no account names (the only mask is the one of the token)
+    expect(card.querySelector(".nt8-chip")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Reintentar/ })).toBeNull();
+    expect(card.textContent).not.toMatch(/pr\u00f3ximo intento|Reintentar/i);
+    expect(screen.getByTestId("nt8-team-0123456789abcdef")).toHaveTextContent("Revocar"); // the list of computers with its token and Revocar stays
+    expect(screen.getByTestId("nt8-team-state-0123456789abcdef")).toHaveTextContent("Conectado desde 127.0.0.1, 3 cuentas");
     expect(screen.getByTestId("nt8-state")).toHaveTextContent(t("connections.state.connected"));
     expect(screen.getByTestId("nt8-card")).toHaveAttribute("data-nt8", "linked");
   });
 
-  it("two computers connected at once: the line says how many and each one is in the list with its own state", async () => {
+  it("two computers connected at once: the line sums their accounts and each one is in the list with its own state", async () => {
     status = {
       ...status,
       membership: "active",
       addon: { connected: true, version: "2.0.0", outdated: false },
       teams: [
-        team({ id: "aaaaaaaaaaaaaaaa", name: "Windows", connected: true, ip: "127.0.0.1", version: "2.0.0", accounts: 1, account_masks: ["••••m101"], last4: "aaaa" }),
+        team({ id: "aaaaaaaaaaaaaaaa", name: "Windows", connected: true, ip: "127.0.0.1", version: "2.0.0", accounts: 1, last4: "aaaa" }),
         team({ id: "bbbbbbbbbbbbbbbb", name: "Parallels", connected: true, ip: "192.168.1.40", version: "2.0.0", accounts: 2, last4: "bbbb" }),
         team({ id: "cccccccccccccccc", name: "Port\u00e1til", last_seen: "2026-12-08T09:00:00Z", last4: "cccc" }),
         team({ id: "dddddddddddddddd", name: "Nuevo", last4: "dddd" }),
       ],
+      accounts: 3,
     };
     renderWithApp(<Nt8Card />);
-    expect(await screen.findByTestId("nt8-addon")).toHaveTextContent("2 equipos conectados");
+    expect(await screen.findByTestId("nt8-connection")).toHaveTextContent("NinjaTrader conectado · 3 cuentas");
     expect(screen.getByTestId("nt8-team-state-aaaaaaaaaaaaaaaa")).toHaveTextContent("Conectado desde 127.0.0.1, 1 cuentas");
     expect(screen.getByTestId("nt8-team-state-bbbbbbbbbbbbbbbb")).toHaveTextContent("Conectado desde 192.168.1.40, 2 cuentas");
     expect(screen.getByTestId("nt8-team-state-cccccccccccccccc")).toHaveTextContent("Desconectado");
     expect(screen.getByTestId("nt8-team-state-dddddddddddddddd")).toHaveTextContent("Nunca conectado");
     expect(screen.getByTestId("nt8-team-aaaaaaaaaaaaaaaa")).toHaveTextContent("Token hk3_••••aaaa");
-    expect(screen.getByTestId("nt8-team-aaaaaaaaaaaaaaaa")).toHaveTextContent("•••• m101");
     expect(screen.getByTestId("nt8-team-cccccccccccccccc").getAttribute("data-connected")).toBe("no");
   });
 
@@ -166,7 +166,7 @@ describe("SPEC-041: SiomTrading Futures card (via NinjaTrader 8)", () => {
   });
 
   it.each([
-    ["expired", "Vencida"],
+    ["expired", t("nt8.activation.expired")],
     ["no_membership", t("nt8.activation.no_membership")],
   ] as const)("%s is said as such and the sign out stays available", async (membership, text) => {
     status = { ...status, membership };
@@ -176,24 +176,19 @@ describe("SPEC-041: SiomTrading Futures card (via NinjaTrader 8)", () => {
     expect(screen.getByRole("button", { name: t("nt8.logout") })).toBeInTheDocument();
   });
 
-  it("without a membership it says when the next attempt is and the button tries again now", async () => {
-    const next = new Date(Date.now() + 5 * 60_000);
-    const hhmm = next.toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit" });
-    status = { ...status, membership: "no_membership", next_attempt_at: next.toISOString() };
-    const user = userEvent.setup();
+  it("a signed in account without membership says so and there is no next attempt and no retry button", async () => {
+    status = { ...status, membership: "no_membership" };
     renderWithApp(<Nt8Card />);
-    expect(await screen.findByTestId("nt8-activation")).toHaveTextContent(t("nt8.activation.no_membership_retry", { time: hhmm }));
-    await user.click(screen.getByRole("button", { name: t("nt8.retry") }));
-    expect(calls.some((call) => call.url.endsWith("/api/nt8/portal/retry") && call.method === "POST")).toBe(true);
-    expect(await screen.findByText(/Activa hasta|Active until/)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: t("nt8.retry") })).toBeNull();
+    expect(await screen.findByTestId("nt8-activation")).toHaveTextContent("Sin membresía activa");
+    expect(screen.queryByTestId("nt8-retry")).toBeNull();
+    expect(screen.getByTestId("nt8-card").textContent).not.toMatch(/pr\u00f3ximo intento|Reintentar/i);
+    expect(calls.some((call) => call.url.endsWith("/api/nt8/portal/retry"))).toBe(false);
   });
 
   it("blocked with an outdated AddOn tells the owner to update it from Hokma > Conexiones", async () => {
     status = { ...status, membership: "blocked", addon: { connected: true, version: "0.9.0", outdated: true } };
     renderWithApp(<Nt8Card />);
-    expect(await screen.findByTestId("nt8-activation")).toHaveTextContent("Actualiza el AddOn Hokma desde Hokma > Conexiones");
-    expect(screen.getByTestId("nt8-addon")).toHaveTextContent("Desactualizado");
+    expect(await screen.findByTestId("nt8-activation")).toHaveTextContent("Actualiza el AddOn");
     expect(screen.getByTestId("nt8-card")).toHaveAttribute("data-nt8", "off");
   });
 
@@ -413,47 +408,31 @@ describe("SPEC-041: SiomTrading Futures card (via NinjaTrader 8)", () => {
       last_data_age_s: 130,
     };
     renderWithApp(<Nt8Card />);
-    expect(await screen.findByText("Connected v2.0.0")).toBeInTheDocument();
-    expect(screen.getByTestId("nt8-last-data")).toHaveTextContent("2 min ago");
+    expect(await screen.findByText("NinjaTrader connected · 1 accounts")).toBeInTheDocument();
     expect(screen.getByTestId("nt8-activation").textContent).toMatch(/^Active until /);
     expect(screen.getByTestId("nt8-add")).toHaveTextContent("Add NinjaTrader");
     expect(screen.getByTestId("nt8-team-state-0123456789abcdef")).toHaveTextContent("Connected from 127.0.0.1, 1 accounts");
     expect(screen.getByTestId("nt8-listening")).toHaveTextContent("Waiting for NinjaTrader on 127.0.0.1:47651");
   });
 
-  it("signed out in English: the download link and the steps speak English", async () => {
+  it("signed out in English: the steps speak English", async () => {
     setLocale("en");
     renderWithApp(<Nt8Card />);
-    expect(await screen.findByRole("link", { name: "Download Hokma AddOn" })).toBeInTheDocument();
+    expect(await screen.findByText(t("nt8.install.title"))).toBeInTheDocument();
     expect(screen.getByText(t("nt8.install.step1"))).toBeInTheDocument();
     expect(screen.getByText("The password is not stored.")).toBeInTheDocument();
   });
 
-  it("connected: the accounts show as chips with the last four characters only", async () => {
-    status = {
-      ...status,
-      membership: "active",
-      activation_expires_at: "2026-12-13T12:00:00Z",
-      addon: { connected: true, version: "2.0.0", outdated: false },
-      accounts: 2,
-      account_masks: ["••••4821", "••••0937"],
-      last_data_age_s: 3,
-    };
+  it("disconnected: one line says so and the activation line is the only other line", async () => {
+    status = { ...status, membership: "active", activation_expires_at: "2026-12-13T12:00:00Z" };
     renderWithApp(<Nt8Card />);
-    const accounts = await screen.findByTestId("nt8-accounts");
-    expect(accounts.querySelectorAll(".nt8-chip")).toHaveLength(2);
-    expect(accounts).toHaveTextContent("•••• 4821");
-    expect(accounts.textContent).not.toMatch(/Sim|DEMO/);
+    expect(await screen.findByText("NinjaTrader desconectado")).toBeInTheDocument();
+    expect(screen.getByTestId("nt8-status").querySelectorAll("p")).toHaveLength(2);
+    expect(screen.getByTestId("nt8-card")).toHaveAttribute("data-nt8", "off");
   });
 });
 
 describe("helpers", () => {
-  it("ageText: seconds under a minute and minutes after that", () => {
-    expect(ageText(null, t)).toBe("Sin datos");
-    expect(ageText(5, t)).toBe("hace 5 s");
-    expect(ageText(130, t)).toBe("hace 2 min");
-  });
-
   it("parseIps splits on commas, spaces and semicolons and drops the empty ones", () => {
     expect(parseIps("192.168.1.20, 10.0.0.5;1.1.1.1  ,")).toEqual(["192.168.1.20", "10.0.0.5", "1.1.1.1"]);
     expect(parseIps("")).toEqual([]);

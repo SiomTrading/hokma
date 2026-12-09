@@ -41,6 +41,7 @@ ACCESS_LIFETIME = 50 * 60.0          # the portal gives an access token of one h
 ACTIVATION_EVERY = 24 * 3600.0       # a new activation is asked for at most once a day
 RETRY_STEPS = (300.0, 900.0, 3600.0, 21600.0)   # the wait after the 1st, 2nd, 3rd and later failed asks: 5 min, 15 min, 1 h, and 6 h as the ceiling
 RETRY_MAX = RETRY_STEPS[-1]
+WAITING_CODES = ("portal_unreachable", "rate_limited")   # the only failed asks that make Hokma wait
 HTTP_TIMEOUT = 10.0
 MAX_BODY = 1 << 20
 DEFAULT_ADDON_VERSION = "1.0.0"      # asked with this until an AddOn has said its own
@@ -318,7 +319,8 @@ class PassService:
         try:
             self.ensure_activation(force=True)
         except PortalError as error:
-            log.info("the first activation after sign-in was not given: %s", error.code)
+            if error.code != "machine_id_unavailable":                      # no AddOn has said its machine id yet: nothing is asked and nothing is said
+                log.info("the first activation after sign-in was not given: %s", error.code)
 
     def logout(self) -> None:
         with self._lock:
@@ -409,35 +411,36 @@ class PassService:
         self._failures, self._next_try, self._last_error, self._retry_hint = 0, None, None, None
 
     def _note_failure(self, error: PortalError, escalate: bool) -> None:
-        """A failed ask: no new ask until 5 min, then 15 min, 1 h and at most 6 h have passed (more when the portal sent Retry-After). The ask the owner
-        makes by hand does not make the wait longer: it only sets it again."""
+        """A failed ask. Only a portal that does not answer or that limits (portal_unreachable, rate_limited) makes Hokma wait: no new automatic ask until 5 min,
+        then 15 min, 1 h and at most 6 h have passed (more when the portal sent Retry-After). Any other answer ends the wait, and having no machine id yet
+        (machine_id_unavailable) is not a failed ask at all: nothing was asked and nothing is scheduled. A forced ask (an AddOn that connects, the owner signing
+        in) does not make the wait longer: it only sets it again."""
+        if error.code == "machine_id_unavailable":
+            return
+        if error.code not in WAITING_CODES:
+            self._reset_wait()
+            return
         self._failures = self._failures + 1 if escalate else max(self._failures, 1)
         step = RETRY_STEPS[min(self._failures, len(RETRY_STEPS)) - 1]
         self._next_try = self._clock() + min(max(step, self._retry_hint or 0.0), RETRY_MAX)
         self._last_error = error
 
     def next_attempt_at(self) -> float | None:
-        """Epoch seconds of the next ask the portal may get, while a wait after a failed ask lasts; None otherwise. Makes no call."""
+        """Epoch seconds until which the portal is not asked on its own after it did not answer or limited; None when there is no wait. Makes no call. Internal:
+        nothing shows it to the owner."""
         with self._lock:
             return self._next_try if self._next_try is not None and self._clock() < self._next_try else None
-
-    def retry_now(self, mid: str | None = None) -> str:
-        """The owner asked to try again now (the button of the card): the only way, besides signing in, to skip the wait. Returns `active` or the code of
-        the refusal (no_membership, no_session, portal_unreachable...)."""
-        try:
-            self.ensure_activation(force=True, mid=mid)
-        except PortalError as error:
-            return error.code
-        return ACTIVE
 
     def ensure_activation(self, force: bool = False, mid: str | None = None) -> Activation:
         """The activation to give the AddOn: the one in force when it is less than a day old, else a new one. When the portal cannot be reached (or has
         no session, or is resting), the one in force keeps serving. A refusal of the portal (no_membership, version_blocked, revoked) always raises.
         With no activation in force the error of the portal is raised.
 
-        After a failed ask the portal is not asked again until the wait is over (5 min, 15 min, 1 h, 6 h at most; see `_note_failure`), with or without an
+        After the portal did not answer or limited (portal_unreachable, rate_limited) it is not asked again until the wait is over (5 min, 15 min, 1 h, 6 h at most;
+        see `_note_failure`), with or without an
         activation in force: while it lasts the one in force is returned, or the last error is raised again without a call. Reconnecting the AddOn, the
-        hourly check and the start of Hokma all come here and do not skip it. Only `force` does, and only the owner sets it (signing in, the retry button)."""
+        hourly check and the start of Hokma all come here and do not skip it. Only `force` does: the AddOn that connects without an activation in force
+        (it says its machine id first: nothing is asked without one) and the owner signing in. Pressing Connect again asks again."""
         with self._lock:
             current = self.current_activation(mid)
             if current is not None and not force and self._clock() - current.iat < ACTIVATION_EVERY:
@@ -530,10 +533,3 @@ async def ensure_activation_async(force: bool = False) -> Activation:
     return await service().ensure_activation_async(force)
 
 
-def retry_now() -> str:
-    """The owner pressed "try again now": skips the wait. Blocking."""
-    return service().retry_now()
-
-
-def next_attempt_at() -> float | None:
-    return service().next_attempt_at()

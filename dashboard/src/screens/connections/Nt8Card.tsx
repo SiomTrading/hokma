@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { api, ApiError, getToken } from "@/api";
+import { api, ApiError } from "@/api";
 import { Button, Dot, Field, Input, Pill, Toggle } from "@/design";
 import { useI18n } from "@/i18n";
 
@@ -16,9 +16,8 @@ export interface Nt8Team {
   ip: string | null;
   version: string | null;
   outdated: boolean;
+  /** How many live accounts this PC has now. The engine never sends their names. */
   accounts: number;
-  /** The accounts of this PC, already masked by the engine (four dots and the last four characters). */
-  account_masks: string[];
   last_seen: string | null;
 }
 
@@ -41,15 +40,12 @@ export interface Nt8Network {
 export interface Nt8Status {
   membership: "active" | "expired" | "no_membership" | "no_session" | "blocked";
   activation_expires_at: string | null;
-  /** When the engine may ask the portal again after a failed ask (membership "no_membership" or "expired"); the owner can skip the wait with the retry button. */
-  next_attempt_at?: string | null;
   /** connected: at least one NinjaTrader PC is connected now. */
   addon: { connected: boolean; version: string | null; outdated: boolean };
   teams: Nt8Team[];
   network: Nt8Network;
+  /** The live accounts of the connected NinjaTrader PCs, summed. */
   accounts: number;
-  /** The accounts the AddOns see, already masked by the engine (four dots and the last four characters). */
-  account_masks?: string[];
   last_data_age_s: number | null;
   /** The subtitle the engine sends ("via NinjaTrader 8"); the operating system of this machine is `os`. */
   platform: string;
@@ -78,10 +74,6 @@ export const nt8Api = {
   applyNetwork: (allowOthers: boolean, ips: string[]) => api.put<Nt8Network>(BASE + "/network", { allow_others: allowOthers, ips }),
   login: (email: string, password: string) => api.post<{ status: string }>(BASE + "/portal/login", { email, password }, { timeoutMs: 30_000 }),
   logout: () => api.post<{ status: string }>(BASE + "/portal/logout", {}),
-  /** The owner asks for a new activation now: the only way, besides signing in, to skip the wait. */
-  retry: () => api.post<{ status: string }>(BASE + "/portal/retry", {}, { timeoutMs: 30_000 }),
-  /** The browser downloads the zip from the local engine; the session token travels in the address like the other local downloads. */
-  downloadUrl: () => BASE + "/addon.zip?token=" + encodeURIComponent(getToken() ?? ""),
 };
 
 const KNOWN_ERRORS = ["invalid_credentials", "portal_unreachable", "rate_limited", "bad_request", "bad_ips", "name_taken", "bad_name", "too_many", "store_unavailable"];
@@ -91,21 +83,9 @@ function errorText(cause: unknown, t: Translate): string {
   return t("nt8.err.unreachable");
 }
 
-/** Last data age as text: seconds under a minute, minutes after that. */
-export function ageText(seconds: number | null, t: Translate): string {
-  if (seconds === null) return t("nt8.lastData.none");
-  if (seconds < 60) return t("nt8.lastData.seconds", { seconds });
-  return t("nt8.lastData.minutes", { minutes: Math.floor(seconds / 60) });
-}
-
 /** The IPs the owner typed: separated by commas, spaces or semicolons. The engine checks them again. */
 export function parseIps(text: string): string[] {
   return text.split(/[\s,;]+/).filter(Boolean);
-}
-
-/** "••••4821" -> "•••• 4821". */
-function maskText(mask: string): string {
-  return mask.replace(/^([^A-Za-z0-9]+)/, "$1 ");
 }
 
 function activationText(status: Nt8Status | null, t: Translate, locale: string): string {
@@ -116,20 +96,13 @@ function activationText(status: Nt8Status | null, t: Translate, locale: string):
     return t("nt8.activation.active", { date: day });
   }
   if (status.membership === "blocked") return t(status.addon.outdated ? "nt8.activation.outdated" : "nt8.activation.blocked");
-  const next = status.next_attempt_at ? new Date(status.next_attempt_at) : null;
-  if ((status.membership === "no_membership" || status.membership === "expired") && next && !Number.isNaN(next.getTime())) {
-    const time = next.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" });
-    return t("nt8.activation." + status.membership + "_retry", { time });
-  }
   return t("nt8.activation." + status.membership);
 }
 
-function addonText(status: Nt8Status | null, t: Translate): string {
+/** One line: how many live accounts the connected NinjaTrader PCs have, or that none is connected. */
+function connectionText(status: Nt8Status | null, t: Translate): string {
   if (status === null) return "…";
-  if (status.addon.outdated) return t("nt8.addon.outdated");
-  const live = status.teams.filter((team) => team.connected).length;
-  if (live > 1) return t("nt8.addon.many", { count: live });
-  return status.addon.connected ? t("nt8.addon.connected", { version: status.addon.version ?? "?" }) : t("nt8.addon.off");
+  return status.addon.connected ? t("nt8.connection.on", { count: status.accounts }) : t("nt8.connection.off");
 }
 
 function teamText(team: Nt8Team, t: Translate): string {
@@ -150,7 +123,7 @@ function attemptsText(network: Nt8Network, t: Translate): string | null {
   return null;
 }
 
-/** SiomTrading Futures (via NinjaTrader 8): download of the Hokma AddOn, sign-in with the portal account, the NinjaTrader PCs (one token each), who may connect and the state of the link. */
+/** SiomTrading Futures (via NinjaTrader 8): sign-in with the portal account, the NinjaTrader PCs (one token each), who may connect and the state of the link. */
 export function Nt8Card() {
   const { t, locale } = useI18n();
   const formId = useId();
@@ -276,39 +249,16 @@ export function Nt8Card() {
       {t("nt8.logout")}
     </Button>
   );
-  const retry =
-    signedIn && (status?.membership === "no_membership" || status?.membership === "expired") ? (
-      <Button size="sm" variant="primary" disabled={busy} onClick={() => void act(nt8Api.retry)} data-testid="nt8-retry">
-        {t("nt8.retry")}
-      </Button>
-    ) : null;
-  const masks = status?.account_masks ?? [];
 
   const statusList = (
-    <dl className="nt8-status" data-testid="nt8-status">
-      <dt>{t("nt8.line.activation")}</dt>
-      <dd data-testid="nt8-activation" data-value={status?.membership ?? ""}>
+    <div className="nt8-lines" data-testid="nt8-status">
+      <p data-testid="nt8-connection" data-connected={status?.addon.connected ? "yes" : "no"}>
+        {connectionText(status, t)}
+      </p>
+      <p data-testid="nt8-activation" data-value={status?.membership ?? ""}>
         {activationText(status, t, locale)}
-      </dd>
-      <dt>{t("nt8.line.addon")}</dt>
-      <dd data-testid="nt8-addon">{addonText(status, t)}</dd>
-      <dt>{t("nt8.line.accounts")}</dt>
-      <dd data-testid="nt8-accounts">
-        {masks.length > 0 ? (
-          <span className="nt8-chips">
-            {masks.map((mask, index) => (
-              <span className="nt8-chip" key={mask + index}>
-                {maskText(mask)}
-              </span>
-            ))}
-          </span>
-        ) : (
-          (status?.accounts ?? 0)
-        )}
-      </dd>
-      <dt>{t("nt8.line.lastData")}</dt>
-      <dd data-testid="nt8-last-data">{ageText(status?.last_data_age_s ?? null, t)}</dd>
-    </dl>
+      </p>
+    </div>
   );
 
   const errorLine = error ? (
@@ -317,7 +267,7 @@ export function Nt8Card() {
     </p>
   ) : null;
 
-  const downloadBlock = (
+  const addonBlock = (
     <div className="nt8-block">
       <div className="nt8-line">
         <span>
@@ -325,9 +275,6 @@ export function Nt8Card() {
           <br />
           <span className="nt8-small">{t("nt8.addon.once")}</span>
         </span>
-        <a className="btn sm" href={nt8Api.downloadUrl()} download="Hokma-NT8-AddOn.zip" data-testid="nt8-download">
-          {t("nt8.download")}
-        </a>
       </div>
       <details>
         <summary>{t("nt8.install.title")}</summary>
@@ -404,15 +351,6 @@ export function Nt8Card() {
                   {teamText(team, t)}
                 </span>
                 <span className="nt8-small">{t("nt8.team.token", { last4: team.last4 })}</span>
-                {team.connected && team.account_masks.length > 0 ? (
-                  <span className="nt8-chips">
-                    {team.account_masks.map((mask, index) => (
-                      <span className="nt8-chip" key={mask + index}>
-                        {maskText(mask)}
-                      </span>
-                    ))}
-                  </span>
-                ) : null}
               </span>
               {revoking === team.id ? (
                 <span className="nt8-actions" data-testid={"nt8-revoke-confirm-" + team.id}>
@@ -516,9 +454,9 @@ export function Nt8Card() {
           {linked ? t("connections.state.connected") : t("connections.state.notConnected")}
         </Pill>
       </header>
-      {signedIn ? statusList : <p className="p">{t("nt8.help")}</p>}
+      {statusList}
       <div className="nt8-body">
-        {downloadBlock}
+        {addonBlock}
         <hr className="nt8-split" />
         {teamsBlock}
         <hr className="nt8-split" />
@@ -533,7 +471,7 @@ export function Nt8Card() {
       </div>
       {signedIn ? (
         <div className="nt8-foot">
-          {retry ?? <span />}
+          <span />
           {signOut}
         </div>
       ) : null}
