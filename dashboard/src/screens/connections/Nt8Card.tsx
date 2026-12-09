@@ -456,25 +456,21 @@ export function Nt8Card() {
       </header>
       {statusList}
       <div className="nt8-body">
-        {addonBlock}
+        {!signedIn ? (
+          loginForm
+        ) : (
+          <div className="nt8-actions" data-testid="nt8-session">
+            {signOut}
+          </div>
+        )}
+        {errorLine}
         <hr className="nt8-split" />
         {teamsBlock}
         <hr className="nt8-split" />
+        {addonBlock}
+        <hr className="nt8-split" />
         {networkBlock}
-        {!signedIn ? (
-          <>
-            <hr className="nt8-split" />
-            {loginForm}
-          </>
-        ) : null}
-        {errorLine}
       </div>
-      {signedIn ? (
-        <div className="nt8-foot">
-          <span />
-          {signOut}
-        </div>
-      ) : null}
     </article>
   );
 }

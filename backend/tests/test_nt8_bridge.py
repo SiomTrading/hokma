@@ -1220,3 +1220,72 @@ def test_the_count_of_the_card_is_the_sum_of_the_connected_pcs_only(nt):
     assert wait_for(lambda: nt.bridge.status()["accounts"] == 5)
     b.close()
     assert wait_for(lambda: nt.bridge.status()["accounts"] == 3)
+
+
+# ---------------------------------------------------------------------------------------------------- Hokma 1.7.2: one notice, only when NinjaTrader FALLS
+
+
+def _notices(nt) -> list[str]:
+    notes: list[str] = []
+    nt.reader._notify = notes.append
+    return notes
+
+
+def _grace_passes(nt) -> None:
+    now = nt.reader._clock()
+    nt.reader._clock = lambda: now + pnl.NT8_GRACE + 1
+    nt.reader._nt8_check()
+
+
+def test_hokma_starts_without_ninjatrader_and_it_never_connects_is_zero_notices(nt):
+    notes = _notices(nt)
+    for _ in range(3):
+        nt.reader._nt8_check()
+    _grace_passes(nt)
+    assert notes == [] and nt.reader._nt8_down is None
+
+
+def test_a_clean_close_of_the_addon_arms_nothing(nt):
+    notes = _notices(nt)
+    addon = connect_addon(nt)
+    addon.close()                                                          # the close frame, as the Desconectar button or NinjaTrader closing send it
+    assert wait_for(lambda: not nt.bridge.connected(), 5)
+    assert wait_for(lambda: nt.reader._nt8_down is None, 1) and not nt.reader._nt8_told
+    _grace_passes(nt)
+    assert notes == []
+
+
+@pytest.mark.parametrize("code, abrupt", [(1006, True), (1000, False), (1005, False), (1001, False), (4001, False)])
+def test_only_a_close_with_no_frame_marks_the_session_as_fallen(nt, code, abrupt):
+    """The socket of the AddOn ends: WsClosed(1006) is "it just went away"; any close frame (1000 Desconectar, 1005 empty frame of NinjaTrader closing) is on purpose."""
+    class Gone:
+        async def recv(self):
+            raise nt8_bridge.nt8_ws.WsClosed(code, "")
+
+    session = SimpleNamespace(ws=Gone(), closed=False, abrupt=False, last_rx=0.0, last_tx=0.0, kid="k")
+    nt.loop.run(nt.bridge._run(session))
+    assert session.abrupt is abrupt
+
+
+def test_an_abrupt_fall_arms_the_one_notice_and_a_clean_one_does_not(nt):
+    notes = _notices(nt)
+    pnl.lose_kind("ninjatrader", nt.db, notify=False)
+    _grace_passes(nt)
+    assert notes == [] and nt.reader._nt8_down is None
+    pnl.lose_kind("ninjatrader", nt.db, notify=True)
+    nt.reader._nt8_check()
+    assert notes == []                                                     # inside the grace
+    _grace_passes(nt)
+    _grace_passes(nt)
+    assert len(notes) == 1
+
+
+def test_an_addon_that_goes_silent_is_a_fall_and_a_revoked_token_is_not(nt):
+    notes = _notices(nt)
+    nt.bridge.silence = 1.0
+    addon = connect_addon(nt)
+    addon.silent = True
+    assert wait_for(lambda: not nt.bridge.connected(), 5)
+    assert wait_for(lambda: nt.reader._nt8_down is not None, 5)
+    _grace_passes(nt)
+    assert len(notes) == 1

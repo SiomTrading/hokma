@@ -76,7 +76,6 @@
 .nt8-line { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
 .nt8-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
 .nt8-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.nt8-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 14px; border-top: 1px solid var(--border); max-width: 560px; }
 .nt8-quiet { color: var(--t3); }
 .nt8-created { display: flex; flex-direction: column; gap: 14px; padding: 18px 20px; border-radius: 12px; border: 1px solid var(--border); background: var(--glass-subtle); }
 .nt8-split { height: 1px; background: var(--border); border: 0; margin: 0; }

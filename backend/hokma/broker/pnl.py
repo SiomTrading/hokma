@@ -44,6 +44,7 @@ log = logging.getLogger("hokma.broker.pnl")
 
 READ_SECONDS = 5.0              # one read of the accounts every 5 seconds (12 calls a minute for all the accounts of Schwab)
 STALE_AFTER = 3                 # reads in a row without a good answer: from then on there is "no data from the broker"
+NT8_GRACE = 30.0                # seconds NinjaTrader may be down before the owner is told (a shorter blink tells nothing, neither the loss nor the return)
 MAX_AGE = READ_SECONDS * (STALE_AFTER + 1)      # a reading older than this is not data either (the reader stopped)
 YIELD_ALERT = 60.0              # seconds of reads that keep giving way to the orders, after their pause ended, before the owner is told
 EXTRA_GAP = 1.0                 # seconds between the reads that a message of the account stream asks for
@@ -322,6 +323,12 @@ def alpaca_pnl(account_id: int, raw_account: Any, raw_positions: Any, as_of: str
     return BrokerPnl(account_id, now, start, _day(now, start), alpaca_positions(raw_positions), as_of, "alpaca")
 
 
+def _nt8_connected() -> bool:
+    from hokma.broker import nt8_bridge
+
+    return nt8_bridge.get_bridge().connected()
+
+
 def ninjatrader_links_of(db: Database) -> dict[str, int]:
     """{fingerprint: local account id} of the active accounts of NinjaTrader that are linked."""
     out: dict[str, int] = {}
@@ -520,6 +527,8 @@ class PnlBoard:
         with self._lock:
             e = self._items.setdefault(account_id, _Entry())
             was_ok = not self._stale(e)
+            if e.good is None and e.fails == 0:
+                return False                                               # never had data: nothing was lost, and nothing can "come back" later
             e.fails = max(e.fails, STALE_AFTER)
             e.first_fail = e.first_fail or at
             return was_ok
@@ -554,6 +563,11 @@ def views(db: Database | None = None) -> dict[int, dict[str, Any]]:
 # ------------------------------------------------------------------------------------------------------------------ the reader
 
 
+def _local_hms(stamp: str) -> str:
+    """HH:MM:SS of an ISO UTC stamp on the clock of this computer (Hokma runs on the PC of its owner)."""
+    return datetime.fromisoformat(stamp.replace("Z", "+00:00")).astimezone().strftime("%H:%M:%S")
+
+
 def _hms(stamp: str | None) -> str:
     """HH:MM:SS (UTC) of an ISO stamp, for the notices."""
     return (stamp or "")[11:19] or "-"
@@ -564,7 +578,7 @@ def _tell(db: Database, text: str) -> None:
 
     try:
         with db.write() as u:
-            telegram_approval.notice(u, text)
+            telegram_approval.notice(u, text, "broker_data")                # expires in the outbox: old news is dropped, never retried
     except Exception:                                                      # noqa: BLE001  (the notice is queued or lost, it never blocks a read)
         log.warning("the notice about the data of the broker could not be queued")
 
@@ -597,7 +611,7 @@ class PnlReader:
                  notify: Callable[[str], None] | None = None, schwab: Callable[..., dict[int, BrokerPnl]] | None = None,
                  sim: Callable[..., dict[int, BrokerPnl]] | None = None, alpaca: Callable[..., dict[int, BrokerPnl]] | None = None,
                  ninjatrader: Callable[..., dict[int, BrokerPnl]] | None = None, spawn: Callable[[Callable[[], None]], None] | None = None,
-                 later: Callable[[float, Callable[[], None]], None] | None = None) -> None:
+                 later: Callable[[float, Callable[[], None]], None] | None = None, nt8_connected: Callable[[], bool] | None = None) -> None:
         self._db = db
         self.board = board or _board
         self._clock = clock
@@ -616,6 +630,9 @@ class PnlReader:
         self._yield_since: dict[str, float] = {}                              # kind -> when its reads started to give way with no pause left
         self._yield_told: set[str] = set()
         self.stream_on = False
+        self._nt8_down: tuple[float, str] | None = None                    # (clock, ISO stamp) of the disconnection of the AddOn, while it is not told
+        self._nt8_told = False                                             # this disconnection was told: no more messages until it reconnects
+        self._nt8_connected = nt8_connected or _nt8_connected
 
     @property
     def database(self) -> Database:
@@ -640,6 +657,7 @@ class PnlReader:
     # ---- one read ----
 
     def read_all(self) -> None:
+        self._nt8_check()
         for kind in READERS:
             self.read_kind(kind)
 
@@ -673,16 +691,40 @@ class PnlReader:
             for account_id in ids:
                 reading = found.get(account_id)
                 if reading is not None and reading.usable:
-                    if self.board.good(reading):
+                    if self.board.good(reading) and kind != "ninjatrader":         # NinjaTrader tells once for the connection, never per account
                         self.tell(t("pnl.back", account=self._name(account_id)))
                     _evaluate(account_id)                                  # the freeze measures this account in the same event as the reading (SPEC-026 v2, 4.2)
                 elif account_id in skipped:
                     continue
                 elif periodic:
                     # NinjaTrader pushes: an account with no fresh reading has no data NOW (no three reads of grace), the loss rules fail closed at once
-                    lost = self.board.lose(account_id, at) if kind == "ninjatrader" else self.board.bad(account_id, at)
-                    if lost:
+                    if kind == "ninjatrader":
+                        self.board.lose(account_id, at)                    # the board says it at once; Telegram hears only of the disconnection (_nt8_check)
+                    elif self.board.bad(account_id, at):
                         self.tell(t("pnl.lost", account=self._name(account_id), since=_hms(self.board.since(account_id))))
+
+    def _nt8_check(self) -> None:
+        """The one notice of NinjaTrader: it told the owner when the AddOn disconnected from Hokma and did not come back within NT8_GRACE seconds. One
+        disconnection is one message, however long it lasts; the next one only after a reconnection. No data while the AddOn is connected tells nothing
+        (the accounts still fail closed on the board). There is no notice of the return."""
+        text = None
+        with self._lock:
+            if self._nt8_down is None and not self._nt8_told:
+                return
+            if self._nt8_connected():
+                self._nt8_down, self._nt8_told = None, False               # it came back: a blink tells nothing, and the next fall tells again
+                return
+            if self._nt8_down is not None and not self._nt8_told and self._clock() - self._nt8_down[0] >= NT8_GRACE:
+                self._nt8_told = True
+                text = t("pnl.nt8.lost", since=_local_hms(self._nt8_down[1]))
+        if text is not None:
+            self.tell(text)
+
+    def nt8_dropped(self, at: str) -> None:
+        """The last AddOn disconnected from Hokma: the grace starts now (the notice comes with a read after NT8_GRACE seconds, if it is still gone)."""
+        with self._lock:
+            if self._nt8_down is None and not self._nt8_told:
+                self._nt8_down = (self._clock(), at)
 
     def _yielding(self, kind: str, ids: list[int], yielding: bool) -> None:
         """Reads that keep giving way to the orders for more than YIELD_ALERT seconds AFTER their pause ended tell the owner once (the data is going stale and
@@ -762,8 +804,9 @@ def on_account_activity(kind: str, message_type: str) -> None:
         _reader.request_extra(kind)
 
 
-def lose_kind(kind: str, db: Database | None = None) -> None:
-    """The source of every account of a kind is gone: they have "no data from the broker" now, and the owner is told once per account."""
+def lose_kind(kind: str, db: Database | None = None, notify: bool = False) -> None:
+    """The source of every account of a kind is gone: they have "no data from the broker" now, with no message per account. `notify`: the AddOn fell (no close frame, or silent), so the one notice is
+    armed (after the grace, once per disconnection, none when it returns). A deliberate close (Desconectar, NinjaTrader closing, a revoked token) arms nothing."""
     database = db or get_database()
     if kind == "ninjatrader":
         ids = ninjatrader_accounts_of(database)
@@ -771,8 +814,9 @@ def lose_kind(kind: str, db: Database | None = None) -> None:
         return
     at = iso_now()
     for account_id in ids:
-        if _board.lose(account_id, at) and _reader is not None:
-            _reader.tell(t("pnl.lost", account=_reader._name(account_id), since=_hms(at)))
+        _board.lose(account_id, at)
+    if notify and _reader is not None:
+        _reader.nt8_dropped(at)
 
 
 def on_fill() -> None:

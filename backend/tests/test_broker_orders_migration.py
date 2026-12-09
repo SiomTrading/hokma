@@ -50,7 +50,7 @@ def test_a_1_0_8_base_migrates_by_adding_three_tables_and_loses_nothing(env):
     con = raw()
     after_sql = _tables_sql(con)
     changed_by_0024 = {"desk_accounts"}                                                 # 0024 replaces it with the links
-    rebuilt_later = {"bugs"}                                                            # 0039 (1.2.9, published) rebuilds bugs without the check on fixed_by_task_id: test_0039_keeps_every_bug_row proves the rows survive
+    rebuilt_later = {"bugs", "telegram_outbox"}                                                            # 0039 (1.2.9, published) rebuilds bugs without the check on fixed_by_task_id: test_0039_keeps_every_bug_row proves the rows survive
     assert {n: s for n, s in after_sql.items() if n in before_sql and n not in {"desks"} | rebuilt_later} == {n: s for n, s in before_sql.items() if n not in changed_by_0024 | {"desks"} | rebuilt_later}        # no other table was altered
     no_mode = lambda sql: re.sub(r"mode\s+TEXT\s+NOT NULL\s+DEFAULT\s+'simulation'\s+CHECK\s*\(mode\s*=\s*'simulation'\),\s*", "", sql)     # 0045 (SPEC-037) drops desks.mode
     squash = lambda sql: re.sub(r"\s+", "", sql)                                        # ADD COLUMN writes its text at the end of the table

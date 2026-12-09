@@ -592,6 +592,7 @@ class _Session:
         self.pending: dict[str, asyncio.Future] = {}
         self.send_lock = asyncio.Lock()
         self.closed = False
+        self.abrupt = False                      # it ended without a close frame (the PC or the network went away) or with no sign of life: the only end that is told
 
 
 class Caches:
@@ -876,7 +877,10 @@ class Nt8Bridge:
             counted = False
             if session is not None:
                 await self._run(session)
-        except (nt8_ws.WsClosed, asyncio.CancelledError):
+        except nt8_ws.WsClosed as gone:
+            if session is not None and gone.code == 1006:                  # a write to a dead socket: it fell
+                session.abrupt = True
+        except asyncio.CancelledError:
             pass
         except Exception as error:                                         # noqa: BLE001  (never the text: it may quote a frame)
             log.warning("the NinjaTrader socket ended with an error: %s", type(error).__name__)
@@ -1069,7 +1073,7 @@ class Nt8Bridge:
         self._fail_pending(session)
         if was_current:
             log.info("a SiomTrading Futures AddOn is disconnected")
-            await asyncio.to_thread(self._after_loss)
+            await asyncio.to_thread(self._after_loss, session.abrupt)
 
     def _bind(self, kid: str, mid: str) -> bool | None:
         """TokenBook.bind that never raises: None (no token, or the store is not available), True (tied to this machine), False (tied to another one)."""
@@ -1084,8 +1088,9 @@ class Nt8Bridge:
         except Exception:                                                  # noqa: BLE001
             return False
 
-    def _after_loss(self) -> None:
-        """An AddOn is gone: when it was the last one, the accounts have no data from the broker from now on (the board says so at once, not after three reads)."""
+    def _after_loss(self, abrupt: bool = False) -> None:
+        """An AddOn is gone: when it was the last one, the accounts have no data from the broker from now on (the board says so at once, not after three reads).
+        The owner is told (after a grace) only when it fell: ended without a close frame, or went silent. A revoked token, Desconectar or NinjaTrader closing tell nothing."""
         with self._lock:
             any_left = any(not s.closed for s in self._sessions.values())
         if any_left:
@@ -1093,7 +1098,7 @@ class Nt8Bridge:
         try:
             from hokma.broker import pnl
 
-            pnl.lose_kind("ninjatrader", self.database())
+            pnl.lose_kind("ninjatrader", self.database(), notify=abrupt)
         except Exception:                                                  # noqa: BLE001  (the reader finds out by itself in a few seconds)
             log.info("the readings of SiomTrading Futures could not be marked as lost")
 
@@ -1110,6 +1115,7 @@ class Nt8Bridge:
                 try:
                     raw = await session.ws.recv()
                 except nt8_ws.WsClosed as gone:
+                    session.abrupt = gone.code == 1006                  # a close frame (the Desconectar button, NinjaTrader closing) is deliberate; none is a fall
                     log.info("the AddOn closed the connection (code %s%s)%s", gone.code, f", {gone.reason[:24]}" if gone.reason else "",
                              ": Hokma has no valid state until the next snapshot" if gone.reason == "overflow" else "")
                     return
@@ -1139,6 +1145,7 @@ class Nt8Bridge:
             await asyncio.sleep(self.tick)
             if self._mono() - session.last_rx > self.silence:
                 log.info("the SiomTrading Futures AddOn sent nothing for %d seconds", int(self.silence))
+                session.abrupt = True
                 await session.ws.close(CLOSE_TIMEOUT, "silence")
                 return
             if self._mono() - session.last_tx >= self.heartbeat:

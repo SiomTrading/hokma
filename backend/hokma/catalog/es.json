@@ -1210,6 +1210,7 @@
   "pnl.err.alpaca_sample_none": "Todavía no hay una cuenta de Alpaca conectada: guarda las llaves de Alpaca Trading en Conexiones y vuelve a intentar.",
   "pnl.err.alpaca_sample_wait": "Hokma ya usó sus lecturas de Alpaca de este minuto, o Alpaca pidió esperar. Intenta de nuevo en unos segundos.",
   "pnl.back": "Volvió el dato del bróker en la cuenta {account}: la pérdida y ganancia del día está al día otra vez.",
+  "pnl.nt8.lost": "NinjaTrader se desconectó de Hokma a las {since}.",
   "risk.stop_unpriced": "Orden rechazada: {contract} no tiene precio (ni límite ni cotización en vivo) para revisar de qué lado de la entrada está el stop.",
   "risk.stop_shape": "Orden rechazada: una combinación de varias patas ({contract}) no lleva un solo stop. Envía cada pata como orden propia con su stop, o un spread vertical.",
   "live.loss_reached": "Orden rechazada: {what} según el bróker es {value} (lectura de las {at}) y el tope de la regla {rule} es {cap}. Las entradas quedan bloqueadas.",

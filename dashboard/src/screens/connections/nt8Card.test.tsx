@@ -227,6 +227,25 @@ describe("SPEC-041: SiomTrading Futures card (via NinjaTrader 8)", () => {
     expect(document.body.textContent).not.toContain(PASSWORD);
   });
 
+  it("order, top to bottom: status, sign-in with its button together, teams, AddOn, network; signed in, Cerrar sesion takes the place of the form", async () => {
+    const before = (a: HTMLElement, b: HTMLElement) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const { unmount } = renderWithApp(<Nt8Card />);
+    const card = await screen.findByTestId("nt8-card");
+    const form = within(card).getByRole("form", { name: t("nt8.login") });
+    const login = screen.getByTestId("nt8-login");
+    expect(form.contains(login)).toBe(true);
+    expect(before(screen.getByTestId("nt8-status"), form)).toBe(true);
+    expect(before(form, screen.getByTestId("nt8-teams"))).toBe(true);
+    expect(before(screen.getByTestId("nt8-teams"), card.querySelector("details") as HTMLElement)).toBe(true);
+    expect(before(card.querySelector("details") as HTMLElement, screen.getByTestId("nt8-network"))).toBe(true);
+    unmount();
+    status = { ...status, membership: "active" };
+    renderWithApp(<Nt8Card />);
+    const out = await screen.findByTestId("nt8-logout");
+    expect(before(screen.getByTestId("nt8-status"), out)).toBe(true);
+    expect(before(out, screen.getByTestId("nt8-teams"))).toBe(true);
+  });
+
   it("sign out returns to the form", async () => {
     status = { ...status, membership: "active" };
     renderWithApp(<Nt8Card />);

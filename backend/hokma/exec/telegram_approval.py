@@ -67,21 +67,21 @@ def set_button_sender(sender: Callable[[int, str, str], Any] | None) -> None:
     _button_sender = sender
 
 
-def notice(u: Any, text: str) -> None:
+def notice(u: Any, text: str, kind: str = "order") -> None:
     """Queue a message for the owner. Only queued: the link delivers it when Telegram accepts it. A failure never blocks the record."""
     try:
-        notice_queued(u, text)
+        notice_queued(u, text, kind)
     except Exception:
         log.warning("the notice of an order could not be queued")
 
 
-def notice_queued(u: Any, text: str) -> bool | None:
+def notice_queued(u: Any, text: str, kind: str = "order") -> bool | None:
     """`notice` that says what happened and does not swallow: True queued, None when there is no Telegram link (nothing to queue to), and it raises when the queue fails."""
     from hokma.telegram.glue import order_notice
 
     if u.session.one("SELECT 1 AS x FROM telegram_link WHERE id = 1") is None:
         return None
-    order_notice(u, "order", text)
+    order_notice(u, kind, text)
     return True
 
 

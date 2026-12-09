@@ -8,7 +8,7 @@ import logging
 import os
 import re
 import ssl
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Callable
 from urllib.parse import urlparse
 
@@ -496,10 +496,24 @@ def fit(text: str) -> str:
     return text[:TELEGRAM_LIMIT - len(tail)].rstrip() + tail
 
 
-def enqueue(unit, text: str, thread_id: int | None = None) -> int:
+BROKER_DATA_KIND = "broker_data"
+BROKER_DATA_TTL = 600.0                 # seconds: a notice about the data of the broker that did not go out in 10 minutes is not news any more
+
+
+def enqueue(unit, text: str, thread_id: int | None = None, kind: str | None = None) -> int:
     """Put a message for the owner in the outbox (inside an open write unit). The sender delivers it.
-    `thread_id`: a topic of the group, 0 for the private chat, None for Avisos."""
-    return unit.session.insert("telegram_outbox", {"text": fit(text), "thread_id": thread_id})
+    `thread_id`: a topic of the group, 0 for the private chat, None for Avisos. `kind`: "broker_data" expires, any other (or none) is retried until it goes."""
+    return unit.session.insert("telegram_outbox", {"text": fit(text), "thread_id": thread_id, "kind": kind})
+
+
+def expired(kind: str | None, created: Any, now: datetime | None = None) -> bool:
+    """A notice about the data of the broker older than BROKER_DATA_TTL. Any other message never expires."""
+    if kind != BROKER_DATA_KIND or created is None:
+        return False
+    moment = datetime.fromisoformat(created.replace("Z", "+00:00")) if isinstance(created, str) else created
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return ((now or datetime.now(UTC)) - moment).total_seconds() > BROKER_DATA_TTL
 
 
 def order_ticket_ui() -> type:
@@ -513,7 +527,7 @@ def order_notice(unit, kind: str, text: str) -> int:
     """A notice about an order (a fill, a rejection, an expiry) for the owner, through the outbox: the sender retries it until Telegram takes
     it, and one that fails does not hold back the next ones (`flush` goes on with the rest). `kind` is only for the log."""
     log.info("order notice queued: %s", kind)
-    return enqueue(unit, text)
+    return enqueue(unit, text, kind=kind)
 
 
 class TelegramGlue:
@@ -775,8 +789,12 @@ class TelegramGlue:
             if not self.link.connected or self.link.linked_chat_id() is None:
                 return 0
             with self._db().read() as u:
-                rows = u.session.query("SELECT id, text, thread_id, attempts FROM telegram_outbox WHERE sent_at IS NULL ORDER BY id")
+                rows = u.session.query("SELECT id, text, thread_id, attempts, kind, created_at FROM telegram_outbox WHERE sent_at IS NULL ORDER BY id")
             for row in rows:
+                if expired(row["kind"], row["created_at"]):                # old news about the data of the broker: dropped, never retried
+                    with self._db().write() as u:
+                        u.session.execute("DELETE FROM telegram_outbox WHERE id = :i", {"i": row["id"]})
+                    continue
                 result = await self.link.send_text(row["text"], row["thread_id"])
                 if not result.success and not row["attempts"]:      # first failure only: a retry never mails it again
                     await asyncio.to_thread(mail_notify.fallback, row["text"])

@@ -55,4 +55,4 @@ def test_0045_drops_mode_and_keeps_every_row_of_desks_and_of_what_references_it(
     d3 = _desk(con, _desk_project(con, "c"))                                                  # a new desk is created without the column
     assert con.execute("SELECT name FROM desks WHERE id = ?", (d3,)).fetchone() == ("NQ",)
     con.close()
-    assert current_version() >= 45 and migrate().applied == []                                # the second run is a no-op
+    assert current_version() >= 45 and (migrate(), migrate().applied == [])[1]                          # the later ones apply once, then the next run is a no-op

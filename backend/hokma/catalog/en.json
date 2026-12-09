@@ -1210,6 +1210,7 @@
   "pnl.err.alpaca_sample_none": "No Alpaca account is connected yet: save the Alpaca Trading keys in Connections and try again.",
   "pnl.err.alpaca_sample_wait": "Hokma has used its Alpaca reads of this minute, or Alpaca asked it to wait. Try again in a few seconds.",
   "pnl.back": "The broker's data is back for account {account}: the profit and loss of the day is up to date again.",
+  "pnl.nt8.lost": "NinjaTrader disconnected from Hokma at {since}.",
   "risk.stop_unpriced": "Order refused: {contract} has no price (no limit and no live quote) to check which side of the entry the stop is on.",
   "risk.stop_shape": "Order refused: a combination of several legs ({contract}) does not carry a single stop. Send each leg as its own order with its stop, or a vertical spread.",
   "live.loss_reached": "Order refused: {what} according to the broker is {value} (reading of {at}) and the cap of rule {rule} is {cap}. Entries are blocked.",
