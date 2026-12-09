@@ -31,7 +31,6 @@ from hokma.library import model_download as library_model
 from hokma.library.api import router as library_router
 from hokma.broker.api import router as broker_router
 from hokma.broker import nt8_bridge
-from hokma.broker.nt8_pair_api import router as nt8_pair_router
 from hokma.broker.nt8_api import router as nt8_router
 from hokma.desks.api import router as desks_router
 from hokma.projects.api import router as projects_router
@@ -95,7 +94,7 @@ def create_app(port: int | None = None, *, lifecycle: Lifecycle | None = None,
                 vectors.prepare(app.state.db)      # picks and creates the vector store; a problem shows in the Library
                 folder_worker.start_worker(get_db=lambda: app.state.db)   # the Library's single reading thread
                 library_model.downloader().start()  # search model: background, resumable, nothing for the student to do
-                await nt8_bridge.startup()          # NinjaTrader 8 AddOn: finds out the state of the membership in the background
+                await nt8_bridge.startup()          # NinjaTrader 8 AddOns: opens their own port (47651) and finds out the state of the membership in the background
             try:
                 yield
             finally:
@@ -103,7 +102,7 @@ def create_app(port: int | None = None, *, lifecycle: Lifecycle | None = None,
                     checker.cancel()
                     folder_worker.stop_worker()
                     library_model.downloader().stop()
-                await nt8_bridge.shutdown()         # the AddOn socket is closed with the reason before the connections
+                await nt8_bridge.shutdown()         # the AddOn sockets are closed with the reason before the connections
                 await connections_shutdown()
 
     app = FastAPI(title="Hokma", version=__version__, lifespan=lifespan)  # opens app.state.db
@@ -139,8 +138,6 @@ def create_app(port: int | None = None, *, lifecycle: Lifecycle | None = None,
     app.include_router(desks_router)
     app.include_router(broker_router)
     app.include_router(nt8_router)
-    app.include_router(nt8_pair_router)
-    app.include_router(nt8_bridge.router)   # WS /api/nt8/ws: the AddOn of NinjaTrader 8 (local only, like the rest of the app)
     app.include_router(today_router)
     app.include_router(library_router)
     app.include_router(docs_router)

@@ -1,27 +1,42 @@
-import { screen, within } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearToken, setToken } from "@/api";
 import { setLocale, t } from "@/i18n";
 import { TEST_TOKEN, renderWithApp } from "@/test/utils";
-import { FAST_MS, Nt8Card, SLOW_MS, ageText, clock } from "./Nt8Card";
-import type { Nt8Pair, Nt8Status } from "./Nt8Card";
+import { FAST_MS, Nt8Card, SLOW_MS, ageText, parseIps } from "./Nt8Card";
+import type { Nt8Network, Nt8Status, Nt8Team } from "./Nt8Card";
 
 const PASSWORD = "portal-pass-123";
-const CODE = "ABCD2345";
+const TOKEN = "hk3_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCd";
 const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
-const IDLE: Nt8Pair = { state: "idle", code: null, fingerprint: null, expires_in: null, reason: null, detail: null, hint: null };
-const FP = "AB12-CD34-EF56";
+const NET: Nt8Network = { allow_others: false, ips: [], listening: true, listen_error: null, port: 47651, local_ips: ["192.168.1.30"], rejected: 0, last_ip: null, blocked_ips: [] };
+const team = (over: Partial<Nt8Team> = {}): Nt8Team => ({
+  id: "0123456789abcdef",
+  name: "NinjaTrader 1",
+  last4: "zA9k",
+  created_at: "2026-12-08T10:00:00Z",
+  connected: false,
+  ip: null,
+  version: null,
+  outdated: false,
+  accounts: 0,
+  account_masks: [],
+  last_seen: null,
+  ...over,
+});
 let status: Nt8Status;
-let pairState: Nt8Pair;
 let loginAnswer: Response | null;
+let createAnswer: Response | null;
+let networkAnswer: Response | null;
 let calls: Array<{ url: string; method: string; body: unknown }>;
 
 const handle = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
   const url = String(input);
   const method = init?.method ?? "GET";
-  calls.push({ url, method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+  const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+  calls.push({ url, method, body });
   if (url.endsWith("/api/nt8/portal/login")) {
     if (loginAnswer) return loginAnswer.clone();
     status = { ...status, membership: "active" };
@@ -35,24 +50,22 @@ const handle = async (input: RequestInfo | URL, init?: RequestInit): Promise<Res
     status = { ...status, membership: "active", next_attempt_at: null };
     return reply({ status: "active" });
   }
-  if (url.endsWith("/api/nt8/pair/start")) {
-    pairState = { ...IDLE, state: "waiting_addon", code: CODE, expires_in: 300 };
-    return reply({ state: "waiting_addon", code: CODE, expires_in: 300 });
+  if (url.endsWith("/api/nt8/tokens") && method === "POST") {
+    if (createAnswer) return createAnswer.clone();
+    const made = team({ id: "fedcba9876543210", name: body?.name || "NinjaTrader 1", last4: TOKEN.slice(-4) });
+    status = { ...status, teams: [...status.teams, made] };
+    return reply({ id: made.id, name: made.name, last4: made.last4, created_at: made.created_at, token: TOKEN });
   }
-  if (url.endsWith("/api/nt8/pair/confirm")) {
-    // The engine ties the answer to the AddOn that waits: no fingerprint, or another one, is refused.
-    const sent = (init?.body ? JSON.parse(String(init.body)) : {}) as { fingerprint?: string };
-    if (typeof sent.fingerprint !== "string") return reply({ detail: { code: "bad_request", message: "x" } }, 400);
-    if (pairState.state !== "confirm" || sent.fingerprint !== pairState.fingerprint) return reply({ detail: { code: "fingerprint_mismatch", message: "x" } }, 409);
-    pairState = { ...pairState, state: "waiting_proof" };
+  if (url.includes("/api/nt8/tokens/") && method === "DELETE") {
+    const id = decodeURIComponent(url.split("/api/nt8/tokens/")[1]);
+    status = { ...status, teams: status.teams.filter((item) => item.id !== id) };
     return reply({ status: "ok" });
   }
-  if (url.endsWith("/api/nt8/pair/reject")) {
-    pairState = { ...IDLE, state: "failed", reason: "rejected" };
-    return reply({ status: "ok" });
+  if (url.endsWith("/api/nt8/network") && method === "PUT") {
+    if (networkAnswer) return networkAnswer.clone();
+    status = { ...status, network: { ...status.network, allow_others: body.allow_others, ips: body.ips } };
+    return reply(status.network);
   }
-  if (url.endsWith("/api/nt8/pair/cancel")) return reply({ status: "ok" });
-  if (url.endsWith("/api/nt8/pair/state")) return reply(pairState);
   return reply(status);
 };
 
@@ -61,14 +74,16 @@ beforeEach(() => {
     membership: "no_session",
     activation_expires_at: null,
     addon: { connected: false, version: null, outdated: false },
-    paired: false,
+    teams: [],
+    network: NET,
     accounts: 0,
     last_data_age_s: null,
     platform: "via NinjaTrader 8",
     os: "windows",
   };
-  pairState = IDLE;
   loginAnswer = null;
+  createAnswer = null;
+  networkAnswer = null;
   calls = [];
   clearToken();
   setToken(TEST_TOKEN);
@@ -83,47 +98,71 @@ afterEach(() => {
   setLocale("es");
 });
 
-describe("SPEC-038: SiomTrading Futures card (via NinjaTrader 8)", () => {
-  it("without a session: title, subtitle, five status lines, the download link, the sign-in form and Pair", async () => {
+describe("SPEC-041: SiomTrading Futures card (via NinjaTrader 8)", () => {
+  it("without a session: title, subtitle, the download with its steps, the teams and the network, and the sign-in form; no status lines", async () => {
     renderWithApp(<Nt8Card />);
     const card = await screen.findByTestId("nt8-card");
     expect(within(card).getByText("SiomTrading Futures")).toBeInTheDocument();
     expect(screen.getByTestId("nt8-subtitle")).toHaveTextContent("via NinjaTrader 8");
-    expect(await screen.findByTestId("nt8-activation")).toHaveTextContent(t("nt8.activation.no_session"));
-    expect(screen.getByTestId("nt8-pairing")).toHaveTextContent(t("nt8.pairing.unpaired"));
-    expect(screen.getByTestId("nt8-addon")).toHaveTextContent(t("nt8.addon.off"));
-    expect(screen.getByTestId("nt8-accounts")).toHaveTextContent("0");
-    expect(screen.getByTestId("nt8-last-data")).toHaveTextContent(t("nt8.lastData.none"));
+    expect(screen.queryByTestId("nt8-status")).toBeNull();
+    expect(card.querySelector("details")).not.toBeNull();
+    expect(within(card).getByText(t("nt8.install.step3"))).toBeInTheDocument();
     const link = within(card).getByRole("link", { name: "Descargar AddOn Hokma" });
     expect(link.getAttribute("href")).toBe("/api/nt8/addon.zip?token=" + TEST_TOKEN);
     expect(within(card).getByRole("button", { name: t("nt8.login") })).toBeDisabled();
-    expect(within(card).getByRole("button", { name: "Emparejar" })).toBeInTheDocument();
+    expect(screen.getByTestId("nt8-add")).toHaveTextContent("Agregar NinjaTrader");
+    expect(screen.getByTestId("nt8-teams-empty")).toBeInTheDocument();
+    expect(screen.getByTestId("nt8-network")).toBeInTheDocument();
     expect(within(card).queryByRole("button", { name: t("nt8.logout") })).toBeNull();
-    expect(screen.queryByTestId("nt8-platform")).toBeNull();
+    expect(card.textContent).not.toMatch(/Emparejar|huella|c\u00f3digo/i);
   });
 
-  it("active, paired and connected: the date, the version, the accounts, the age; no Pair button", async () => {
+  it("active and connected: the date, the version, the accounts, the age and the Conectado pill", async () => {
     status = {
+      ...status,
       membership: "active",
       activation_expires_at: "2026-12-13T12:00:00Z",
-      addon: { connected: true, version: "1.0.2", outdated: false },
-      paired: true,
+      addon: { connected: true, version: "2.0.0", outdated: false },
+      teams: [team({ connected: true, ip: "127.0.0.1", version: "2.0.0", accounts: 3 })],
       accounts: 3,
       last_data_age_s: 4,
-      platform: "via NinjaTrader 8",
-    os: "windows",
     };
     renderWithApp(<Nt8Card />);
-    expect(await screen.findByText(t("nt8.addon.connected", { version: "1.0.2" }))).toBeInTheDocument();
-    expect(screen.getByTestId("nt8-activation").textContent).toMatch(/^Activa hasta .*2026/);
-    expect(screen.getByTestId("nt8-pairing")).toHaveTextContent("Emparejado");
-    expect(screen.getByTestId("nt8-paired")).toHaveTextContent("Emparejado");
+    expect(await screen.findByText("Conectado v2.0.0")).toBeInTheDocument();
+    expect(screen.getByTestId("nt8-activation").textContent).toMatch(/^Activa hasta /);
     expect(screen.getByTestId("nt8-accounts")).toHaveTextContent("3");
     expect(screen.getByTestId("nt8-last-data")).toHaveTextContent("hace 4 s");
+    expect(screen.getByTestId("nt8-state")).toHaveTextContent(t("connections.state.connected"));
     expect(screen.getByTestId("nt8-card")).toHaveAttribute("data-nt8", "linked");
-    expect(screen.queryByRole("button", { name: "Emparejar" })).toBeNull();
-    expect(screen.queryByRole("button", { name: t("nt8.pair.new") })).toBeNull();
-    expect(screen.getByRole("button", { name: t("nt8.logout") })).toBeInTheDocument();
+  });
+
+  it("two computers connected at once: the line says how many and each one is in the list with its own state", async () => {
+    status = {
+      ...status,
+      membership: "active",
+      addon: { connected: true, version: "2.0.0", outdated: false },
+      teams: [
+        team({ id: "aaaaaaaaaaaaaaaa", name: "Windows", connected: true, ip: "127.0.0.1", version: "2.0.0", accounts: 1, account_masks: ["••••m101"], last4: "aaaa" }),
+        team({ id: "bbbbbbbbbbbbbbbb", name: "Parallels", connected: true, ip: "192.168.1.40", version: "2.0.0", accounts: 2, last4: "bbbb" }),
+        team({ id: "cccccccccccccccc", name: "Port\u00e1til", last_seen: "2026-12-08T09:00:00Z", last4: "cccc" }),
+        team({ id: "dddddddddddddddd", name: "Nuevo", last4: "dddd" }),
+      ],
+    };
+    renderWithApp(<Nt8Card />);
+    expect(await screen.findByTestId("nt8-addon")).toHaveTextContent("2 equipos conectados");
+    expect(screen.getByTestId("nt8-team-state-aaaaaaaaaaaaaaaa")).toHaveTextContent("Conectado desde 127.0.0.1, 1 cuentas");
+    expect(screen.getByTestId("nt8-team-state-bbbbbbbbbbbbbbbb")).toHaveTextContent("Conectado desde 192.168.1.40, 2 cuentas");
+    expect(screen.getByTestId("nt8-team-state-cccccccccccccccc")).toHaveTextContent("Desconectado");
+    expect(screen.getByTestId("nt8-team-state-dddddddddddddddd")).toHaveTextContent("Nunca conectado");
+    expect(screen.getByTestId("nt8-team-aaaaaaaaaaaaaaaa")).toHaveTextContent("Token hk3_••••aaaa");
+    expect(screen.getByTestId("nt8-team-aaaaaaaaaaaaaaaa")).toHaveTextContent("•••• m101");
+    expect(screen.getByTestId("nt8-team-cccccccccccccccc").getAttribute("data-connected")).toBe("no");
+  });
+
+  it("an outdated AddOn of a computer says to download the new one", async () => {
+    status = { ...status, membership: "active", teams: [team({ outdated: true })] };
+    renderWithApp(<Nt8Card />);
+    expect(await screen.findByTestId("nt8-team-state-0123456789abcdef")).toHaveTextContent("AddOn desactualizado. Descarga el AddOn nuevo.");
   });
 
   it.each([
@@ -144,18 +183,10 @@ describe("SPEC-038: SiomTrading Futures card (via NinjaTrader 8)", () => {
     const user = userEvent.setup();
     renderWithApp(<Nt8Card />);
     expect(await screen.findByTestId("nt8-activation")).toHaveTextContent(t("nt8.activation.no_membership_retry", { time: hhmm }));
-    expect(screen.getByTestId("nt8-activation").textContent).toMatch(/^Sin membresía activa\. Próximo intento: /);
     await user.click(screen.getByRole("button", { name: t("nt8.retry") }));
     expect(calls.some((call) => call.url.endsWith("/api/nt8/portal/retry") && call.method === "POST")).toBe(true);
     expect(await screen.findByText(/Activa hasta|Active until/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: t("nt8.retry") })).toBeNull();
-  });
-
-  it("an active membership and a missing session show no retry button", async () => {
-    status = { ...status, membership: "active" };
-    renderWithApp(<Nt8Card />);
-    await screen.findByTestId("nt8-activation");
-    expect(screen.queryByTestId("nt8-retry")).toBeNull();
   });
 
   it("blocked with an outdated AddOn tells the owner to update it from Hokma > Conexiones", async () => {
@@ -166,17 +197,12 @@ describe("SPEC-038: SiomTrading Futures card (via NinjaTrader 8)", () => {
     expect(screen.getByTestId("nt8-card")).toHaveAttribute("data-nt8", "off");
   });
 
-  it("a plain block says Bloqueada", async () => {
-    status = { ...status, membership: "blocked" };
+  it("does not warn about the operating system: Hokma may run on a Mac and NinjaTrader on another PC", async () => {
+    status = { ...status, os: "macos" };
     renderWithApp(<Nt8Card />);
-    expect(await screen.findByTestId("nt8-activation")).toHaveTextContent("Bloqueada");
-    expect(screen.getByTestId("nt8-activation")).not.toHaveTextContent("Actualiza");
-  });
-
-  it("warns when the computer is not Windows", async () => {
-    status = { ...status, os: "linux" };
-    renderWithApp(<Nt8Card />);
-    expect(await screen.findByTestId("nt8-platform")).toHaveTextContent(t("nt8.platform"));
+    await screen.findByTestId("nt8-card");
+    expect(screen.queryByTestId("nt8-platform")).toBeNull();
+    expect(screen.getByTestId("nt8-add")).toBeInTheDocument();
   });
 
   it("signs in, clears the password from the page and sends it once", async () => {
@@ -214,129 +240,222 @@ describe("SPEC-038: SiomTrading Futures card (via NinjaTrader 8)", () => {
     expect(calls.some((c) => c.url.endsWith("/portal/logout") && c.method === "POST")).toBe(true);
   });
 
-  it("Pair shows the 8 character code big, the countdown and the instruction, with New code available", async () => {
-    renderWithApp(<Nt8Card />);
-    await userEvent.click(await screen.findByRole("button", { name: "Emparejar" }));
-    const code = await screen.findByTestId("nt8-code");
-    expect(code).toHaveTextContent("ABCD 2345");
-    expect(code.textContent!.replace(/\s/g, "")).toBe(CODE);
-    expect(screen.getByTestId("nt8-countdown")).toHaveTextContent(/Vence en [45]:\d\d/);
-    expect(screen.getByTestId("nt8-instruction")).toHaveTextContent(t("nt8.code.instruction"));
-    expect(calls.filter((c) => c.url.endsWith("/pair/start") && c.method === "POST")).toHaveLength(1);
-    expect(screen.getByTestId("nt8-pairing")).toHaveTextContent(t("nt8.pairing.under_way"));
-    await userEvent.click(screen.getByRole("button", { name: t("nt8.pair.new") }));
-    expect(calls.filter((c) => c.url.endsWith("/pair/start"))).toHaveLength(2);
+  describe("tokens: one per NinjaTrader computer", () => {
+    it("Agregar NinjaTrader asks for a name, makes the token and shows it once with Copiar", async () => {
+      const user = userEvent.setup(); // it installs its own clipboard: the one of the test goes after it
+      const writeText = vi.fn(async () => undefined);
+      Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+      renderWithApp(<Nt8Card />);
+      await user.click(await screen.findByTestId("nt8-add"));
+      const form = screen.getByTestId("nt8-add-form");
+      expect(within(form).getByPlaceholderText("NinjaTrader 1")).toBeInTheDocument();
+      await user.type(form.querySelector('[data-field="team"]')!, "Mi VM");
+      await user.click(screen.getByTestId("nt8-add-create"));
+      expect(await screen.findByTestId("nt8-token")).toHaveTextContent(TOKEN);
+      expect(calls.filter((c) => c.url.endsWith("/api/nt8/tokens") && c.method === "POST")).toEqual([expect.objectContaining({ body: { name: "Mi VM" } })]);
+      expect(screen.getByTestId("nt8-created")).toHaveTextContent(t("nt8.token.created"));
+      expect(screen.queryByTestId("nt8-add-form")).toBeNull();
+      await user.click(screen.getByTestId("nt8-token-copy"));
+      expect(writeText).toHaveBeenCalledWith(TOKEN);
+      expect(await screen.findByTestId("nt8-token-copied")).toHaveTextContent("Token copiado.");
+      expect(screen.getByTestId("nt8-team-fedcba9876543210")).toHaveTextContent("Mi VM");
+      // once it is dismissed the token is gone from the page and no later answer carries it
+      await user.click(screen.getByTestId("nt8-token-done"));
+      expect(screen.queryByTestId("nt8-token")).toBeNull();
+      expect(document.body.textContent).not.toContain(TOKEN);
+      expect(JSON.stringify(Object.entries(window.localStorage)) + JSON.stringify(Object.entries(window.sessionStorage))).not.toContain(TOKEN);
+    });
+
+    it("an empty name lets the engine choose the default one", async () => {
+      const user = userEvent.setup();
+      renderWithApp(<Nt8Card />);
+      await user.click(await screen.findByTestId("nt8-add"));
+      await user.click(screen.getByTestId("nt8-add-create"));
+      expect(await screen.findByTestId("nt8-token")).toBeInTheDocument();
+      expect(calls.filter((c) => c.url.endsWith("/api/nt8/tokens") && c.method === "POST")[0].body).toEqual({});
+    });
+
+    it("when the clipboard is not available the token stays on screen to copy by hand and no 'copied' is said", async () => {
+      const user = userEvent.setup();
+      Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+      renderWithApp(<Nt8Card />);
+      await user.click(await screen.findByTestId("nt8-add"));
+      await user.click(screen.getByTestId("nt8-add-create"));
+      await screen.findByTestId("nt8-token");
+      await user.click(screen.getByTestId("nt8-token-copy"));
+      expect(screen.queryByTestId("nt8-token-copied")).toBeNull();
+      expect(screen.getByTestId("nt8-token")).toHaveTextContent(TOKEN);
+    });
+
+    it("a name that is taken shows its message and no token", async () => {
+      createAnswer = reply({ detail: { code: "name_taken", message: "x" } }, 409);
+      const user = userEvent.setup();
+      renderWithApp(<Nt8Card />);
+      await user.click(await screen.findByTestId("nt8-add"));
+      await user.click(screen.getByTestId("nt8-add-create"));
+      expect(await screen.findByTestId("nt8-error")).toHaveTextContent(t("nt8.err.name_taken"));
+      expect(screen.queryByTestId("nt8-token")).toBeNull();
+    });
+
+    it("Cancelar closes the form without asking for anything", async () => {
+      const user = userEvent.setup();
+      renderWithApp(<Nt8Card />);
+      await user.click(await screen.findByTestId("nt8-add"));
+      await user.click(screen.getByTestId("nt8-add-cancel"));
+      expect(screen.queryByTestId("nt8-add-form")).toBeNull();
+      expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/api/nt8/tokens"))).toBe(false);
+    });
+
+    it("Revocar asks first and then removes only that computer", async () => {
+      status = { ...status, teams: [team({ id: "aaaaaaaaaaaaaaaa", name: "Windows", last4: "aaaa" }), team({ id: "bbbbbbbbbbbbbbbb", name: "Parallels", last4: "bbbb" })] };
+      const user = userEvent.setup();
+      renderWithApp(<Nt8Card />);
+      await user.click(await screen.findByTestId("nt8-revoke-bbbbbbbbbbbbbbbb"));
+      expect(screen.getByTestId("nt8-revoke-confirm-bbbbbbbbbbbbbbbb")).toHaveTextContent(t("nt8.revoke.confirm", { name: "Parallels" }));
+      await user.click(screen.getByTestId("nt8-revoke-no-bbbbbbbbbbbbbbbb"));
+      expect(calls.some((c) => c.method === "DELETE")).toBe(false);
+      await user.click(screen.getByTestId("nt8-revoke-bbbbbbbbbbbbbbbb"));
+      await user.click(screen.getByTestId("nt8-revoke-yes-bbbbbbbbbbbbbbbb"));
+      await act(async () => undefined);
+      expect(calls.filter((c) => c.method === "DELETE").map((c) => c.url)).toEqual(["/api/nt8/tokens/bbbbbbbbbbbbbbbb"]);
+      expect(await screen.findByTestId("nt8-team-aaaaaaaaaaaaaaaa")).toBeInTheDocument();
+      await vi.waitFor(() => expect(screen.queryByTestId("nt8-team-bbbbbbbbbbbbbbbb")).toBeNull());
+    });
   });
 
-  it("when the AddOn asks to pair it shows the fingerprint with Confirm and Reject; Confirm and Reject call the engine", async () => {
-    pairState = { ...IDLE, state: "confirm", code: CODE, fingerprint: FP, expires_in: 200 };
-    renderWithApp(<Nt8Card />);
-    const box = await screen.findByTestId("nt8-confirm");
-    expect(box).toHaveTextContent(t("nt8.confirm.text", { fingerprint: "AB12-CD34-EF56" }));
-    expect(screen.getByRole("button", { name: t("nt8.pair.new") })).toBeInTheDocument();
-    await userEvent.click(within(box).getByRole("button", { name: "Confirmar" }));
-    const confirms = calls.filter((c) => c.url.endsWith("/pair/confirm") && c.method === "POST");
-    expect(confirms).toEqual([expect.objectContaining({ body: { fingerprint: FP } })]); // the fingerprint on screen travels with the answer
-    expect(await screen.findByTestId("nt8-code")).toBeInTheDocument();
-    expect(screen.queryByTestId("nt8-confirm")).toBeNull();
+  describe("network: who may connect", () => {
+    it("the switch is off at first: only this computer, the port is said and there is no list of IPs", async () => {
+      renderWithApp(<Nt8Card />);
+      expect(await screen.findByTestId("nt8-listening")).toHaveTextContent("Esperando NinjaTrader en 127.0.0.1:47651");
+      expect(screen.getByTestId("nt8-net-others")).toHaveAttribute("aria-checked", "false");
+      expect(screen.queryByTestId("nt8-localip")).toBeNull();
+      expect(screen.getByTestId("nt8-net-apply")).toBeDisabled();
+    });
+
+    it("turning it on shows the IPs, the IP of this computer and the firewall hint; Aplicar sends the list", async () => {
+      const user = userEvent.setup();
+      renderWithApp(<Nt8Card />);
+      await user.click(await screen.findByTestId("nt8-net-others"));
+      expect(screen.getByTestId("nt8-localip")).toHaveTextContent("IP de este equipo: 192.168.1.30");
+      expect(screen.getByText(t("nt8.net.firewall"))).toBeInTheDocument();
+      expect(screen.getByTestId("nt8-net-apply")).toBeEnabled();
+      await user.type(screen.getByTestId("nt8-network").querySelector('[data-field="ips"]')!, "192.168.1.20, 10.0.0.5");
+      await user.click(screen.getByTestId("nt8-net-apply"));
+      expect(await screen.findByTestId("nt8-net-note")).toHaveTextContent("Aplicado.");
+      expect(calls.filter((c) => c.method === "PUT")).toEqual([expect.objectContaining({ url: "/api/nt8/network", body: { allow_others: true, ips: ["192.168.1.20", "10.0.0.5"] } })]);
+    });
+
+    it("wrong IPs show the message of the engine", async () => {
+      networkAnswer = reply({ detail: { code: "bad_ips", message: "x" } }, 400);
+      const user = userEvent.setup();
+      renderWithApp(<Nt8Card />);
+      await user.click(await screen.findByTestId("nt8-net-others"));
+      await user.type(screen.getByTestId("nt8-network").querySelector('[data-field="ips"]')!, "banana");
+      await user.click(screen.getByTestId("nt8-net-apply"));
+      expect(await screen.findByTestId("nt8-error")).toHaveTextContent(t("nt8.err.bad_ips"));
+    });
+
+    it("what the engine has is shown and what the owner types is not overwritten by a refresh", async () => {
+      status = { ...status, network: { ...NET, allow_others: true, ips: ["192.168.1.20"], listening: true } };
+      renderWithApp(<Nt8Card />);
+      expect(await screen.findByTestId("nt8-listening")).toHaveTextContent(t("nt8.net.listening.network", { port: 47651 }));
+      const field = screen.getByTestId("nt8-network").querySelector('[data-field="ips"]') as HTMLInputElement;
+      expect(field.value).toBe("192.168.1.20");
+      await userEvent.type(field, ", 10.0.0.9");
+      status = { ...status, network: { ...status.network, ips: ["something else"] } };
+      await vi.waitFor(() => expect(field.value).toBe("192.168.1.20, 10.0.0.9"));
+    });
+
+    it("a busy port says so", async () => {
+      status = { ...status, network: { ...NET, listening: false, listen_error: "port_busy" } };
+      renderWithApp(<Nt8Card />);
+      expect(await screen.findByTestId("nt8-listening")).toHaveTextContent(t("nt8.net.busy", { port: 47651 }));
+    });
+
+    it("rejected attempts and a blocked IP are shown", async () => {
+      status = { ...status, network: { ...NET, rejected: 3, last_ip: "192.168.1.77" } };
+      const view = renderWithApp(<Nt8Card />);
+      expect(await screen.findByTestId("nt8-attempts")).toHaveTextContent(t("nt8.net.attempts", { count: 3, ip: "192.168.1.77" }));
+      view.unmount();
+      status = { ...status, network: { ...NET, rejected: 5, last_ip: "192.168.1.77", blocked_ips: ["192.168.1.77"] } };
+      renderWithApp(<Nt8Card />);
+      expect(await screen.findByTestId("nt8-attempts")).toHaveTextContent("IP 192.168.1.77 bloqueada 15 minutos");
+    });
+
+    it("nothing about attempts when there were none", async () => {
+      renderWithApp(<Nt8Card />);
+      await screen.findByTestId("nt8-listening");
+      expect(screen.queryByTestId("nt8-attempts")).toBeNull();
+    });
   });
 
-  it("Reject sends the rejection and the card tells the code is spent", async () => {
-    pairState = { ...IDLE, state: "confirm", code: CODE, fingerprint: FP, expires_in: 200 };
-    renderWithApp(<Nt8Card />);
-    await userEvent.click(await screen.findByRole("button", { name: "Rechazar" }));
-    expect(calls.filter((c) => c.url.endsWith("/pair/reject") && c.method === "POST")).toEqual([expect.objectContaining({ body: { fingerprint: FP } })]);
-    expect(await screen.findByTestId("nt8-pair-failed")).toHaveTextContent(t("nt8.pair.failed"));
-    expect(screen.queryByTestId("nt8-code")).toBeNull();
-  });
-
-  it("one attempt per code: a failed pairing says so and offers a new code", async () => {
-    pairState = { ...IDLE, state: "failed", reason: "bad_code" };
-    renderWithApp(<Nt8Card />);
-    expect(await screen.findByTestId("nt8-pair-failed")).toHaveTextContent(t("nt8.pair.failed"));
-    expect(screen.getByRole("button", { name: t("nt8.pair.new") })).toBeInTheDocument();
-    expect(screen.queryByTestId("nt8-code")).toBeNull();
-  });
-
-  it("a cancelled or finished pairing is not an error", async () => {
-    pairState = { ...IDLE, state: "failed", reason: "cancelled" };
-    renderWithApp(<Nt8Card />);
-    await screen.findByRole("button", { name: "Emparejar" });
-    expect(screen.queryByTestId("nt8-pair-failed")).toBeNull();
-  });
-
-  it("end to end with the real contract: Pair, the AddOn asks, fingerprint, Confirm with it, the owner types the code, paired", async () => {
-    renderWithApp(<Nt8Card />);
-    await userEvent.click(await screen.findByRole("button", { name: "Emparejar" }));
-    expect(await screen.findByTestId("nt8-code")).toHaveTextContent("ABCD 2345");
-    expect(calls.some((c) => c.url.endsWith("/api/nt8/pair/state"))).toBe(true);
-    expect(calls.some((c) => c.url.endsWith("/api/nt8/pair") && c.method === "GET")).toBe(false); // the old route is gone
-    pairState = { ...pairState, state: "confirm", fingerprint: FP }; // an AddOn asked to pair
-    const box = await screen.findByTestId("nt8-confirm", undefined, { timeout: 4000 });
-    expect(box).toHaveTextContent(FP);
-    expect(screen.queryByTestId("nt8-code")).toBeNull(); // the code is typed only after the fingerprint is confirmed
-    await userEvent.click(within(box).getByRole("button", { name: "Confirmar" }));
-    expect(await screen.findByTestId("nt8-code")).toBeInTheDocument(); // waiting_proof: the owner types the code in NinjaTrader
-    expect(screen.queryByTestId("nt8-error")).toBeNull();
-    pairState = { ...IDLE, state: "paired" };
-    status = { ...status, membership: "active", paired: true, addon: { connected: true, version: "1.0.0", outdated: false } };
-    expect(await screen.findByTestId("nt8-paired", undefined, { timeout: 4000 })).toHaveTextContent("Emparejado");
-    expect(screen.queryByTestId("nt8-code")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Emparejar" })).toBeNull();
-  });
-
-  it("a refused client leaves the code waiting and the card shows the hint", async () => {
-    pairState = { ...IDLE, state: "waiting_addon", code: CODE, expires_in: 100, reason: "peer_refused", detail: "not_ninjatrader", hint: "The program is not NinjaTrader." };
-    renderWithApp(<Nt8Card />);
-    expect(await screen.findByTestId("nt8-code")).toBeInTheDocument();
-    expect(screen.getByTestId("nt8-refused")).toHaveTextContent("The program is not NinjaTrader.");
-  });
-
-  it("peer_refused as a failed end says so", async () => {
-    pairState = { ...IDLE, state: "failed", reason: "peer_refused" };
-    renderWithApp(<Nt8Card />);
-    expect(await screen.findByTestId("nt8-pair-failed")).toHaveTextContent(t("nt8.pair.peer_refused"));
-  });
-
-  it("polls every 10 s at rest and every 2 s while the pairing is under way", async () => {
+  it("polls every 10 s at rest and every 2 s while a new token is on screen", async () => {
     const spy = vi.spyOn(window, "setInterval");
+    const user = userEvent.setup();
     renderWithApp(<Nt8Card />);
-    await screen.findByRole("button", { name: "Emparejar" });
+    await user.click(await screen.findByTestId("nt8-add"));
     expect(spy.mock.calls.map((c) => c[1])).toContain(SLOW_MS);
     expect(spy.mock.calls.map((c) => c[1])).not.toContain(FAST_MS);
-    await userEvent.click(screen.getByRole("button", { name: "Emparejar" }));
-    await screen.findByTestId("nt8-code");
+    await user.click(screen.getByTestId("nt8-add-create"));
+    await screen.findByTestId("nt8-token");
     expect(spy.mock.calls.map((c) => c[1])).toContain(FAST_MS);
   });
 
   it("speaks English when the language is English", async () => {
     setLocale("en");
     status = {
+      ...status,
       membership: "active",
       activation_expires_at: "2026-12-13T12:00:00Z",
-      addon: { connected: true, version: "1.0.0", outdated: false },
-      paired: true,
+      addon: { connected: true, version: "2.0.0", outdated: false },
+      teams: [team({ connected: true, ip: "127.0.0.1", version: "2.0.0", accounts: 1 })],
       accounts: 1,
       last_data_age_s: 130,
-      platform: "via NinjaTrader 8",
-    os: "windows",
     };
     renderWithApp(<Nt8Card />);
-    expect(await screen.findByText("Connected v1.0.0")).toBeInTheDocument();
+    expect(await screen.findByText("Connected v2.0.0")).toBeInTheDocument();
     expect(screen.getByTestId("nt8-last-data")).toHaveTextContent("2 min ago");
     expect(screen.getByTestId("nt8-activation").textContent).toMatch(/^Active until /);
-    expect(screen.getByTestId("nt8-subtitle")).toHaveTextContent("via NinjaTrader 8");
-    expect(screen.getByRole("link", { name: "Download Hokma AddOn" })).toBeInTheDocument();
-    expect(screen.getByTestId("nt8-paired")).toHaveTextContent("Paired");
+    expect(screen.getByTestId("nt8-add")).toHaveTextContent("Add NinjaTrader");
+    expect(screen.getByTestId("nt8-team-state-0123456789abcdef")).toHaveTextContent("Connected from 127.0.0.1, 1 accounts");
+    expect(screen.getByTestId("nt8-listening")).toHaveTextContent("Waiting for NinjaTrader on 127.0.0.1:47651");
   });
 
-  it("ageText and clock", () => {
-    const tr = (key: string, v?: Record<string, string | number>) => key + JSON.stringify(v ?? {});
-    expect(ageText(null, tr)).toBe("nt8.lastData.none{}");
-    expect(ageText(59, tr)).toBe('nt8.lastData.seconds{"seconds":59}');
-    expect(ageText(61, tr)).toBe('nt8.lastData.minutes{"minutes":1}');
-    expect(clock(299)).toBe("4:59");
-    expect(clock(300)).toBe("5:00");
-    expect(clock(-3)).toBe("0:00");
+  it("signed out in English: the download link and the steps speak English", async () => {
+    setLocale("en");
+    renderWithApp(<Nt8Card />);
+    expect(await screen.findByRole("link", { name: "Download Hokma AddOn" })).toBeInTheDocument();
+    expect(screen.getByText(t("nt8.install.step1"))).toBeInTheDocument();
+    expect(screen.getByText("The password is not stored.")).toBeInTheDocument();
+  });
+
+  it("connected: the accounts show as chips with the last four characters only", async () => {
+    status = {
+      ...status,
+      membership: "active",
+      activation_expires_at: "2026-12-13T12:00:00Z",
+      addon: { connected: true, version: "2.0.0", outdated: false },
+      accounts: 2,
+      account_masks: ["••••4821", "••••0937"],
+      last_data_age_s: 3,
+    };
+    renderWithApp(<Nt8Card />);
+    const accounts = await screen.findByTestId("nt8-accounts");
+    expect(accounts.querySelectorAll(".nt8-chip")).toHaveLength(2);
+    expect(accounts).toHaveTextContent("•••• 4821");
+    expect(accounts.textContent).not.toMatch(/Sim|DEMO/);
+  });
+});
+
+describe("helpers", () => {
+  it("ageText: seconds under a minute and minutes after that", () => {
+    expect(ageText(null, t)).toBe("Sin datos");
+    expect(ageText(5, t)).toBe("hace 5 s");
+    expect(ageText(130, t)).toBe("hace 2 min");
+  });
+
+  it("parseIps splits on commas, spaces and semicolons and drops the empty ones", () => {
+    expect(parseIps("192.168.1.20, 10.0.0.5;1.1.1.1  ,")).toEqual(["192.168.1.20", "10.0.0.5", "1.1.1.1"]);
+    expect(parseIps("")).toEqual([]);
   });
 });

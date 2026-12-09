@@ -5,9 +5,9 @@ every read of this class is a read of the cache of the bridge: zero calls. An or
 `cancel_order`, called only by `hokma.exec.submit.dispatch`; each sends one signed command to the AddOn and waits at most 5 seconds for its `ack` or
 `reject`. The connector never turns the orders switch of its broker on and never decides whether an order may go out.
 
-The identifier of an account is its name in NinjaTrader ("Sim101"); in Hokma it is its fingerprint and its mask (the last four characters).
-With the AddOn not connected every read and every order raises ConnectorError(UNAVAILABLE, "SiomTrading Futures is not connected"): nothing is answered from a cache
-that nobody keeps fresh. Blocking: call it from a thread."""
+The identifier of an account is "<team> / <its name in NinjaTrader>" ("NinjaTrader 1 / Sim101"): the team is the token of the PC, so two PCs can both have a Sim101. In Hokma it is its fingerprint and its mask (the last four characters).
+With no AddOn connected every read and every order raises ConnectorError(UNAVAILABLE, "SiomTrading Futures is not connected") whose word is ninjatrader_desconectado: nothing is answered from a cache
+that nobody keeps fresh. An order for a team that is not connected is refused at once and never queued. Blocking: call it from a thread."""
 from __future__ import annotations
 
 import logging
@@ -56,7 +56,7 @@ class NinjaTraderBroker(ExternalBroker):
     def bridge() -> nt8_bridge.Nt8Bridge:
         bridge = nt8_bridge.get_bridge()
         if not bridge.connected():
-            raise ConnectorError(external.UNAVAILABLE, "SiomTrading Futures is not connected")
+            raise nt8_bridge.disconnected()
         return bridge
 
     def live_identifiers(self) -> list[str]:

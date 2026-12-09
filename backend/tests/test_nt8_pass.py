@@ -13,6 +13,8 @@ from hokma.broker import nt8_pass
 from hokma.broker.nt8_pass import PassService, PortalError
 from hokma.core import config
 
+ACT = nt8_pass.ACTIVATION_ENTRY + "." + MID                  # the activation of a machine is kept under its machine id
+
 
 @pytest.fixture
 def setup(keys):
@@ -25,7 +27,7 @@ def test_signing_in_keeps_the_refresh_token_in_the_store_asks_for_the_activation
     clock, portal, keys, passes = setup
     assert passes.membership() == "no_session"
     passes.login("member@example.com", "secret-pw")
-    assert keys.get(nt8_pass.REFRESH_ENTRY) == "refresh-1" and keys.get(nt8_pass.ACTIVATION_ENTRY) == VECTORS["activation"]["valid"]
+    assert keys.get(nt8_pass.REFRESH_ENTRY) == "refresh-1" and keys.get(ACT) == VECTORS["activation"]["valid"]
     assert passes.membership() == "active"
     assert "secret-pw" not in "\n".join(str(v) for v in keys.items.values()) and "secret-pw" not in caplog.text and "member@example.com" not in caplog.text
     login, ask = portal.calls[0], portal.calls[1]
@@ -73,12 +75,12 @@ def test_a_refresh_the_portal_refuses_ends_the_session(setup):
 def test_a_refusal_of_the_portal_deletes_the_activation(setup, mode, code, state):
     clock, portal, keys, passes = setup
     passes.login("member@example.com", "secret-pw")
-    assert keys.get(nt8_pass.ACTIVATION_ENTRY)
+    assert keys.get(ACT)
     portal.mode = mode
     clock.now += 25 * 3600
     with pytest.raises(PortalError) as raised:
         passes.ensure_activation()
-    assert raised.value.code == code and keys.get(nt8_pass.ACTIVATION_ENTRY) is None and passes.current_activation() is None
+    assert raised.value.code == code and keys.get(ACT) is None and passes.current_activation() is None
     if code == "version_blocked":
         assert raised.value.min_version == "1.2.0" and passes.blocked() == "version_blocked"
     if code == "no_membership":
@@ -92,7 +94,7 @@ def test_a_portal_that_cannot_give_an_activation_leaves_the_one_in_force_and_rai
     clock.now += 25 * 3600
     assert passes.ensure_activation().token == VECTORS["activation"]["valid"]
     passes.logout()
-    assert keys.get(nt8_pass.REFRESH_ENTRY) is None and keys.get(nt8_pass.ACTIVATION_ENTRY) is None and passes.membership() == "no_session"
+    assert keys.get(nt8_pass.REFRESH_ENTRY) is None and keys.get(ACT) is None and passes.membership() == "no_session"
     with pytest.raises(PortalError) as raised:
         passes.ensure_activation()
     assert raised.value.code == "no_session"
@@ -112,7 +114,7 @@ def signed_in_without_membership(setup):
 def test_without_an_activation_many_calls_make_one_post_per_window_and_the_wait_grows_to_six_hours(setup, mode, code):
     clock, portal, keys, passes = setup
     passes.login("member@example.com", "secret-pw")
-    keys.delete(nt8_pass.ACTIVATION_ENTRY)                                                   # a session and no activation in force
+    keys.delete(ACT)                                                   # a session and no activation in force
     portal.mode, portal.calls[:] = mode, []
 
     def posts() -> int:
@@ -202,18 +204,6 @@ def test_the_wait_remembers_a_refusal_that_switched_the_addon_off(setup):
     assert raised.value.code == "version_blocked" and raised.value.min_version == "1.2.0" and portal.asks == asks
 
 
-def test_the_pair_is_kept_in_the_store_per_machine_and_never_as_a_file(setup, tmp_path):
-    _clock, _portal, keys, passes = setup
-    assert passes.pair_get(MID) is None
-    passes.pair_set(MID, "pair-1", b"k" * 32)
-    assert passes.pair_get(MID) == ("pair-1", b"k" * 32) and passes.pair_get("e" * 64) is None
-    assert list(keys.items) == [nt8_pass.PAIR_ENTRY + MID]
-    passes.pair_forget(MID)
-    assert passes.pair_get(MID) is None
-    keys.items[nt8_pass.PAIR_ENTRY + MID] = "not json"
-    assert passes.pair_get(MID) is None
-
-
 def test_the_portal_url_defaults_to_production_and_the_variable_changes_it(monkeypatch):
     monkeypatch.delenv("HOKMA_PORTAL_URL", raising=False)
     assert config.portal_url() == "https://portal.siomtrading.com"
@@ -223,12 +213,23 @@ def test_the_portal_url_defaults_to_production_and_the_variable_changes_it(monke
     assert config.portal_url() == "https://portal.siomtrading.com"
 
 
-def test_the_machine_id_is_computed_only_on_windows():
-    import sys
+def test_the_machine_id_is_the_one_an_addon_said_and_each_machine_has_its_own_activation(setup):
+    clock, portal, keys, passes = setup
+    passes.login("member@example.com", "secret-pw")
+    assert keys.get(ACT) == VECTORS["activation"]["valid"]
+    other = "e" * 64
+    passes.use_machine(other)
+    assert passes.machine() == other and passes.machine("a" * 64) == "a" * 64
+    assert passes.current_activation() is None and passes.current_activation(MID) is not None        # the activation of another PC is not this one's
+    passes.ensure_activation(mid=other)
+    assert keys.get(nt8_pass.ACTIVATION_ENTRY + "." + other) and keys.get(ACT)
+    passes.logout()
+    assert keys.get(ACT) is None and keys.get(nt8_pass.ACTIVATION_ENTRY + "." + other) is None
 
-    if sys.platform == "win32":
-        assert len(nt8_pass.machine_id()) == 64
-    else:
-        with pytest.raises(PortalError) as raised:
-            nt8_pass.machine_id()
-        assert raised.value.code == "machine_id_unavailable"
+
+def test_without_a_machine_nothing_can_be_asked(setup):
+    clock, portal, keys, _ = setup
+    bare = PassService(transport=portal, store=keys, clock=clock)
+    with pytest.raises(PortalError) as raised:
+        bare.machine()
+    assert raised.value.code == "machine_id_unavailable" and bare.current_activation() is None

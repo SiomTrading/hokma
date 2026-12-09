@@ -1,29 +1,26 @@
-"""The portal side of the NinjaTrader 8 AddOn (SPEC-038, wire contract v2 in nt8-addon/PROTOCOL.md): who this computer is, the session of the SiomTrading
-portal, the activation that proves a Hokma membership, and the pair that ties this Hokma to its AddOn.
+"""The portal side of the NinjaTrader 8 AddOn (SPEC-041, wire contract v3 in nt8-addon/PROTOCOL.md): the session of the SiomTrading portal and the
+activation that proves a Hokma membership.
 
-* `machine_id`: hex SHA-256 of the MachineGuid of Windows followed by the SID of the current user. `machine_id_from` is the pure part.
+* The machine id is the one the AddOn says in its handshake (hex SHA-256 of the MachineGuid of Windows followed by the SID of the user, computed by the AddOn on
+  its PC): Hokma never computes it, because the AddOn can be on another PC. `use_machine` remembers the last one; every call that depends on it also takes it.
 * The portal session: `POST /api/auth/login` with the email and password of the portal (the password is never saved). The portal answers with an access
   token (JSON) and a refresh token (cookie `refreshToken`). The refresh token is kept in the credential store (entry `hokma.nt8.portal_refresh`) and is
   replaced at every `POST /api/auth/refresh`, which rotates it.
 * The activation: `POST /api/hokma/nt8/activation` with the access token and `{machineId, addonVersion}`. A member gets a JWT (RS256, signed by the portal,
-  valid up to 7 days) that the AddOn checks with the public key it carries. Hokma asks for it at most ONCE A DAY and keeps the current one in the
-  credential store (entry `hokma.nt8.activation`): if the portal does not answer, the one in force keeps serving. The portal can refuse with
+  valid up to 7 days) that the AddOn checks with the public key it carries. Hokma asks for it at most ONCE A DAY for each machine and keeps the current one in
+  the credential store (entry `hokma.nt8.activation.<machine id>`): if the portal does not answer, the one in force keeps serving. The portal can refuse with
   `version_blocked` or `revoked`: then the saved activation is deleted and the AddOn is told to stop (`revoke`).
-* The pair: the secret that only this Hokma and its AddOn share, made once by `pair` in the bridge and kept in the credential store (entry
-  `hokma.nt8.pair.<machine id>`, JSON).
 
-Nothing here logs a token, an activation, a pair key, a password or an email. Blocking: call it from a thread, or use the `*_async` versions from the event loop (they run the
+Nothing here logs a token, an activation, a password or an email. Blocking: call it from a thread, or use the `*_async` versions from the event loop (they run the
 same code in a worker thread). The HTTP client is injectable (`transport`)."""
 from __future__ import annotations
 
 import asyncio
 import base64
 import email.utils
-import hashlib
 import json
 import logging
 import re
-import sys
 import threading
 import time
 import urllib.error
@@ -39,7 +36,6 @@ log = logging.getLogger("hokma.nt8")
 
 REFRESH_ENTRY = "hokma.nt8.portal_refresh"
 ACTIVATION_ENTRY = "hokma.nt8.activation"
-PAIR_ENTRY = "hokma.nt8.pair."
 REFRESH_COOKIE = "refreshToken"
 ACCESS_LIFETIME = 50 * 60.0          # the portal gives an access token of one hour; it is renewed before that
 ACTIVATION_EVERY = 24 * 3600.0       # a new activation is asked for at most once a day
@@ -63,40 +59,6 @@ class PortalError(Exception):
     def __init__(self, code: str, detail: str | None = None, min_version: str | None = None) -> None:
         super().__init__(code)
         self.code, self.detail, self.min_version = code, detail or code.replace("_", " "), min_version
-
-
-# --------------------------------------------------------------------------------------------------------------- machine id
-
-
-def machine_id_from(machine_guid: str, sid: str) -> str:
-    """hex(SHA-256(MachineGuid + SID)), lower case, the two strings joined with nothing between them (the AddOn computes the same)."""
-    return hashlib.sha256((machine_guid + sid).encode("utf-8")).hexdigest()
-
-
-def _windows_machine_guid() -> str:
-    import winreg
-
-    flags = winreg.KEY_READ | getattr(winreg, "KEY_WOW64_64KEY", 0)
-    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Cryptography", 0, flags) as key:
-        value, _kind = winreg.QueryValueEx(key, "MachineGuid")
-    return str(value)
-
-
-def _windows_user_sid() -> str:
-    """The SID of the user this process runs as ("S-1-5-21-..."), read from the process token with ctypes (the same code that reads the SID of the AddOn's process)."""
-    from hokma.broker import nt8_peer
-
-    return nt8_peer.current_user_sid()
-
-
-def machine_id() -> str:
-    """The id of this computer and user. Windows only: the AddOn exists only there. Raises PortalError(machine_id_unavailable) anywhere else."""
-    if sys.platform != "win32":
-        raise PortalError("machine_id_unavailable", "the machine id is computed on Windows")
-    try:
-        return machine_id_from(_windows_machine_guid(), _windows_user_sid())
-    except (OSError, ImportError, ValueError):
-        raise PortalError("machine_id_unavailable", "the machine id could not be read") from None
 
 
 # -------------------------------------------------------------------------------------------------------- tokens and versions
@@ -237,7 +199,9 @@ class PassService:
                  base_url: Callable[[], str] | None = None, clock: Callable[[], float] = time.time) -> None:
         self._transport = transport or urllib_transport
         self._store = store
-        self._machine = machine or machine_id
+        self._machine = machine                         # test hook: the machine id when no AddOn has said its own
+        self._mid: str | None = None                    # the last machine id an AddOn said
+        self._known: set[str] = set()                   # every machine id with a saved activation in this run
         self._base = base_url or config.portal_url
         self._clock = clock
         self._lock = threading.RLock()
@@ -274,35 +238,32 @@ class PassService:
         except Exception:                                                   # noqa: BLE001  (nothing saved or no store: it is gone either way)
             log.info("a saved NinjaTrader entry could not be deleted")
 
-    def machine(self) -> str:
-        return self._machine()
+    def use_machine(self, mid: str) -> None:
+        """An AddOn said its machine id: the calls that do not name one use it from now on."""
+        self._mid = mid
 
-    # ---- the pair with the AddOn ----
+    def machine(self, mid: str | None = None) -> str:
+        found = mid or self._mid or (self._machine() if self._machine is not None else None)
+        if not found:
+            raise PortalError("machine_id_unavailable", "no AddOn has said its machine id yet")
+        return found
 
-    def pair_get(self, mid: str) -> tuple[str, bytes] | None:
-        """(pair_id, pair_key) saved for this machine id, or None."""
-        saved = self.store().get(PAIR_ENTRY + mid)
+    def _entry(self, mid: str | None) -> str | None:
+        """The store entry of the activation of a machine, or None when there is no machine to speak of."""
         try:
-            data = json.loads(saved) if saved else None
-            key = bytes.fromhex(data["key"])
-            return (str(data["pair_id"]), key) if len(key) == 32 and data["pair_id"] else None
-        except (ValueError, KeyError, TypeError):
+            return ACTIVATION_ENTRY + "." + self.machine(mid)
+        except PortalError:
             return None
-
-    def pair_set(self, mid: str, pair_id: str, key: bytes) -> None:
-        self._save(PAIR_ENTRY + mid, json.dumps({"pair_id": pair_id, "key": key.hex()}, separators=(",", ":")))
-
-    def pair_forget(self, mid: str) -> None:
-        self._forget(PAIR_ENTRY + mid)
 
     # ---- the session ----
 
     def has_session(self) -> bool:
         return bool(self.store().get(REFRESH_ENTRY))
 
-    def current_activation(self) -> Activation | None:
-        """The saved activation while it has not ended, else None. Makes no call."""
-        saved = self.store().get(ACTIVATION_ENTRY)
+    def current_activation(self, mid: str | None = None) -> Activation | None:
+        """The saved activation of a machine (the last one that spoke by default) while it has not ended, else None. Makes no call."""
+        entry = self._entry(mid)
+        saved = self.store().get(entry) if entry else None
         found = activation_of(saved) if saved else None
         return found if found is not None and found.exp > self._clock() else None
 
@@ -364,7 +325,8 @@ class PassService:
             self._access, self._access_until, self._state = None, 0.0, None
             self._reset_wait()
             self._forget(REFRESH_ENTRY)
-            self._forget(ACTIVATION_ENTRY)
+            for known in list(self._known):
+                self._forget(ACTIVATION_ENTRY + "." + known)
 
     def _refresh(self) -> None:
         """Trade the saved refresh token for a new access token and a new refresh token (the portal rotates it)."""
@@ -390,12 +352,12 @@ class PassService:
 
     # ---- the activation ----
 
-    def activation_due(self) -> bool:
+    def activation_due(self, mid: str | None = None) -> bool:
         """True when there is no activation in force or the one in force is a day old: time to ask for a new one."""
-        current = self.current_activation()
+        current = self.current_activation(mid)
         return current is None or self._clock() - current.iat >= ACTIVATION_EVERY
 
-    def fetch_activation(self) -> Activation:
+    def fetch_activation(self, mid: str | None = None) -> Activation:
         """Ask the portal for an activation now. Raises PortalError: no_session, no_membership, version_blocked, revoked, activation_unavailable,
         portal_unreachable, rate_limited, bad_answer, machine_id_unavailable, store_unavailable. A refusal of the portal (no_membership, version_blocked,
         revoked) deletes the saved activation: it no longer holds."""
@@ -403,7 +365,8 @@ class PassService:
             self._retry_hint = None
             if not self.has_session():
                 raise PortalError("no_session", "there is no portal session")
-            body = {"machineId": self._machine(), "addonVersion": self.addon_version}
+            machine = self.machine(mid)
+            body = {"machineId": machine, "addonVersion": self.addon_version}
             for attempt in (1, 2):
                 status, _headers, raw = self._post("/api/hokma/nt8/activation", body, {"Authorization": f"Bearer {self._bearer()}"})
                 if status == 401 and attempt == 1:
@@ -415,7 +378,8 @@ class PassService:
                 found = activation_of(token) if isinstance(token, str) else None
                 if found is None:
                     raise PortalError("bad_answer", "the portal gave no activation")
-                self._save(ACTIVATION_ENTRY, token)
+                self._save(ACTIVATION_ENTRY + "." + machine, token)
+                self._known.add(machine)
                 self._state, self._block = ACTIVE, None
                 self._reset_wait()
                 return found
@@ -425,7 +389,7 @@ class PassService:
                 except PortalError:
                     answer = {}
                 code = answer.get("error")
-                self._forget(ACTIVATION_ENTRY)
+                self._forget(ACTIVATION_ENTRY + "." + machine)
                 if code in ("version_blocked", "revoked"):
                     self._block = code
                     minimum = answer.get("minAddonVersion")
@@ -457,16 +421,16 @@ class PassService:
         with self._lock:
             return self._next_try if self._next_try is not None and self._clock() < self._next_try else None
 
-    def retry_now(self) -> str:
+    def retry_now(self, mid: str | None = None) -> str:
         """The owner asked to try again now (the button of the card): the only way, besides signing in, to skip the wait. Returns `active` or the code of
         the refusal (no_membership, no_session, portal_unreachable...)."""
         try:
-            self.ensure_activation(force=True)
+            self.ensure_activation(force=True, mid=mid)
         except PortalError as error:
             return error.code
         return ACTIVE
 
-    def ensure_activation(self, force: bool = False) -> Activation:
+    def ensure_activation(self, force: bool = False, mid: str | None = None) -> Activation:
         """The activation to give the AddOn: the one in force when it is less than a day old, else a new one. When the portal cannot be reached (or has
         no session, or is resting), the one in force keeps serving. A refusal of the portal (no_membership, version_blocked, revoked) always raises.
         With no activation in force the error of the portal is raised.
@@ -475,7 +439,7 @@ class PassService:
         activation in force: while it lasts the one in force is returned, or the last error is raised again without a call. Reconnecting the AddOn, the
         hourly check and the start of Hokma all come here and do not skip it. Only `force` does, and only the owner sets it (signing in, the retry button)."""
         with self._lock:
-            current = self.current_activation()
+            current = self.current_activation(mid)
             if current is not None and not force and self._clock() - current.iat < ACTIVATION_EVERY:
                 return current
             if not force and self._next_try is not None and self._clock() < self._next_try:
@@ -484,7 +448,7 @@ class PassService:
                 last = self._last_error
                 raise PortalError(last.code, last.detail, last.min_version) if last is not None else PortalError("portal_unreachable")
             try:
-                return self.fetch_activation()
+                return self.fetch_activation(mid)
             except PortalError as error:
                 self._note_failure(error, escalate=not force)
                 if current is not None and error.code in ("no_session", "portal_unreachable", "rate_limited", "activation_unavailable", "bad_answer"):
@@ -503,11 +467,11 @@ class PassService:
     async def membership_async(self) -> str:
         return await asyncio.to_thread(self.membership)
 
-    async def ensure_activation_async(self, force: bool = False) -> Activation:
-        return await asyncio.to_thread(self.ensure_activation, force)
+    async def ensure_activation_async(self, force: bool = False, mid: str | None = None) -> Activation:
+        return await asyncio.to_thread(self.ensure_activation, force, mid)
 
-    async def fetch_activation_async(self) -> Activation:
-        return await asyncio.to_thread(self.fetch_activation)
+    async def fetch_activation_async(self, mid: str | None = None) -> Activation:
+        return await asyncio.to_thread(self.fetch_activation, mid)
 
     async def refresh_async(self) -> None:
         """A new access token from the saved refresh token (the portal rotates the refresh token)."""

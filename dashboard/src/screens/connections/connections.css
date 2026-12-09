@@ -63,11 +63,37 @@
 .conn-table { width: 100%; border-collapse: collapse; font: 500 12px Montserrat, sans-serif; color: var(--t1); }
 .conn-table th, .conn-table td { padding: 4px 8px; text-align: left; white-space: nowrap; border-bottom: 1px solid var(--border); }
 
-.nt8-status { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0; font: 500 13px Montserrat, sans-serif; }
-.nt8-status dt { color: var(--t2); }
-.nt8-status dd { margin: 0; color: var(--t1); }
-.nt8-sub { display: block; margin-top: 2px; color: var(--t2); font: 500 11px Montserrat, sans-serif; }
-.nt8-pair { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--border); background: var(--glass-subtle); }
-.nt8-code { align-self: flex-start; font: 700 32px var(--font-mono, "JetBrains Mono", ui-monospace, monospace); letter-spacing: 0.12em; color: var(--t1); user-select: all; }
-.nt8-countdown { margin: 0; color: var(--t2); font: 500 12px var(--font-mono, "JetBrains Mono", ui-monospace, monospace); }
-.nt8-paired { margin: 0; color: var(--ok); font: 600 14px Montserrat, sans-serif; }
+.conn-card { display: flex; flex-direction: column; gap: 20px; padding: 20px 22px; }
+.conn-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.conn-head .h2 { display: block; }
+
+.nt8-card .btn.sm { padding: 0 14px; }
+.nt8-sub { display: block; margin-top: 2px; color: var(--t3); font: 500 11px Montserrat, sans-serif; }
+.nt8-small { margin: 0; color: var(--t3); font: 400 12px/1.5 Montserrat, sans-serif; }
+.nt8-strong { font: 600 13px/1.55 Montserrat, sans-serif; }
+.nt8-body { display: flex; flex-direction: column; gap: 20px; max-width: 560px; }
+.nt8-block { display: flex; flex-direction: column; gap: 12px; }
+.nt8-line { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.nt8-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+.nt8-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.nt8-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 14px; border-top: 1px solid var(--border); max-width: 560px; }
+.nt8-quiet { color: var(--t3); }
+.nt8-created { display: flex; flex-direction: column; gap: 14px; padding: 18px 20px; border-radius: 12px; border: 1px solid var(--border); background: var(--glass-subtle); }
+.nt8-split { height: 1px; background: var(--border); border: 0; margin: 0; }
+.nt8-status { display: grid; grid-template-columns: 140px 1fr; margin: 0; max-width: 560px; }
+.nt8-status dt, .nt8-status dd { margin: 0; padding: 11px 0; border-bottom: 1px solid var(--border); font: 500 13px Montserrat, sans-serif; }
+.nt8-status dt { color: var(--t3); }
+.nt8-status dd { color: var(--t1); }
+.nt8-status dt:last-of-type, .nt8-status dd:last-of-type { border-bottom: 0; }
+.nt8-token { padding: 12px 14px; border-radius: 10px; border: 1px solid var(--border); background: var(--glass-subtle); color: var(--t1); font: 600 13px/1.4 var(--font-mono, "JetBrains Mono", ui-monospace, monospace); word-break: break-all; user-select: all; }
+.nt8-teams { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.nt8-team { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 11px 0; border-bottom: 1px solid var(--border); }
+.nt8-team:last-child { border-bottom: 0; }
+.nt8-team-main { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.nt8-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.nt8-chip { padding: 2px 9px; border-radius: 999px; border: 1px solid var(--border); background: var(--glass-subtle); color: var(--t1); font: 500 12px var(--font-mono, "JetBrains Mono", ui-monospace, monospace); }
+.nt8-card details summary { cursor: pointer; color: var(--t3); font: 500 12px Montserrat, sans-serif; list-style: none; }
+.nt8-card details summary::-webkit-details-marker { display: none; }
+.nt8-card details summary::before { content: "+ "; color: var(--acc); }
+.nt8-card details[open] summary::before { content: "- "; }
+.nt8-card details ol { margin: 8px 0 0; padding-left: 18px; color: var(--t2); font: 400 12px/1.7 Montserrat, sans-serif; }
