@@ -58,7 +58,7 @@ def nt(desks_db, connections, keys, monkeypatch):
     nt8_bridge.set_bridge(None)
 
 
-def connect_addon(nt, version: str = "2.0.1", *, token: str | None = None, mid: str = MID, license: str = "licensed") -> Addon:
+def connect_addon(nt, version: str = "2.0.2", *, token: str | None = None, mid: str = MID, license: str = "licensed") -> Addon:
     """A new AddOn that proves the token, authenticates and is ready (the activation arrives right after)."""
     addon = Addon(nt.port, token or nt.token, now=nt.clock, version=version, mid=mid, license=license).connect()
     nt.addons.append(addon)
@@ -268,7 +268,7 @@ def test_an_addon_with_the_token_authenticates_and_gets_the_activation(nt):
     assert addon.got("ready")[0]["body"] == {"session_id": addon.session_id}
     assert wait_for(lambda: addon.got("snapshot"))
     (team,) = nt.bridge.teams()
-    assert team["connected"] and team["name"] == TEAM and team["ip"] == "127.0.0.1" and team["version"] == "2.0.1" and team["id"] == nt.kid
+    assert team["connected"] and team["name"] == TEAM and team["ip"] == "127.0.0.1" and team["version"] == "2.0.2" and team["id"] == nt.kid
     assert nt.passes.machine() == MID
 
 
@@ -840,13 +840,13 @@ def test_the_accounts_are_created_once_and_a_reconnection_does_not_duplicate_the
     assert wait_for(lambda: nt.bridge.cache.account_names() == [FULL, f"{TEAM} / Live7788"])
     rows = nt_rows(nt.db)
     assert sorted(r[0] for r in rows) == sorted(r[0] for r in first.values()) and len(rows) == 2
-    assert sorted(r[3] for r in rows) == ["••••7788", "••••m101"]                              # the mask is the last four characters
-    assert all(NAME not in row[1] and "Live7788" not in row[1] for row in rows)             # the full name is nowhere in Hokma
+    assert sorted(r[3] for r in rows) == ["Live7788", "Sim101"]                              # the mask of a short name is the name itself (the column holds 16 characters)
+    assert sorted(row[1] for row in rows) == ["Live7788", NAME]                              # the account is shown with its name in NinjaTrader (1.7.3: a name is not a secret)
     again.send("accounts", accounts_msg(NAME))                                               # the list changes: the other one is archived, not deleted
 
     def statuses():
         with nt.db.read() as u:
-            return sorted(r["status"] for r in u.session.query("SELECT status FROM broker_accounts WHERE name LIKE :n", {"n": "SiomTrading Futures%"}))
+            return sorted(r["status"] for r in u.session.query("SELECT status FROM broker_accounts WHERE name IN (:a, :b)", {"a": NAME, "b": "Live7788"}))
 
     assert wait_for(lambda: statuses() == ["active", "archived"])
 
@@ -1058,7 +1058,7 @@ def test_a_new_activation_is_given_to_the_addon_when_the_one_in_force_is_a_day_o
     assert nt.bridge.connected() and addon.alive
 
 
-def test_no_log_error_or_answer_has_the_full_account_name_the_activation_the_token_or_the_session_key(nt, caplog):
+def test_no_log_error_or_answer_has_the_activation_the_token_or_the_session_key(nt, caplog):
     caplog.set_level(logging.DEBUG)
     addon = connect_addon(nt)
     local = with_account(nt, addon)
@@ -1079,11 +1079,11 @@ def test_no_log_error_or_answer_has_the_full_account_name_the_activation_the_tok
         with pytest.raises(ConnectorError) as raised:
             connector.positions(local)
         shown.append(str(raised.value.detail))
-    secrets = [NAME, VECTORS["activation"]["valid"], nt.token, addon.tk.hex(), addon.enc.hex(), addon.mac_key.hex(), addon.enc_in.hex(), addon.mac_in.hex(), SECRET_PASSWORD, "member@example.com", "access-", "refresh-"]
+    secrets = [VECTORS["activation"]["valid"], nt.token, addon.tk.hex(), addon.enc.hex(), addon.mac_key.hex(), addon.enc_in.hex(), addon.mac_in.hex(), SECRET_PASSWORD, "member@example.com", "access-", "refresh-"]
     text = "\n".join(r.getMessage() for r in caplog.records) + "\n" + "\n".join(shown)
     for secret in secrets:
         assert secret not in text, secret
-    assert "m101" in text                                                                    # the mask is what is shown
+    assert NAME in text                                                                      # the name of the account is shown as NinjaTrader names it (1.7.3)
 
 
 # ---------------------------------------------------------------------------------------------------- Hokma 1.7.1: one token, one NinjaTrader; the activation at connect
@@ -1161,7 +1161,7 @@ def test_revoking_frees_the_machine_and_a_new_token_connects_the_other_ninjatrad
     assert c.alive and nt.bridge.tokens.get(_kid3)["mid"] == MID
 
 
-def test_an_addon_older_than_2_0_1_is_closed_with_actualiza_once_and_nothing_is_tied_or_asked(nt):                                  # criterion 11
+def test_an_addon_older_than_2_0_2_is_closed_with_actualiza_once_and_nothing_is_tied_or_asked(nt):                                  # criterion 11
     asks = nt.portal.asks
     old = Addon(nt.port, nt.token, now=nt.clock, version="2.0.0").connect()                  # the AddOn of Hokma 1.7.0
     nt.addons.append(old)
@@ -1171,9 +1171,9 @@ def test_an_addon_older_than_2_0_1_is_closed_with_actualiza_once_and_nothing_is_
     assert "mid" not in nt.bridge.tokens.get(nt.kid)                                          # an AddOn that must update does not take the token
     fresh = connect_addon(nt)                                                                 # after updating, it connects and the card stops saying "update"
     assert fresh.alive and nt.bridge.status()["outdated"] is False
-    for version in ("1.0.0", "2.0.0", "1.9.9"):
+    for version in ("1.0.0", "2.0.0", "2.0.1", "1.9.9"):
         assert nt8_bridge.version_tuple(version) < nt8_bridge.MIN_ADDON_VERSION
-    assert nt8_bridge.version_tuple("2.0.1") >= nt8_bridge.MIN_ADDON_VERSION and nt8_bridge.version_tuple("2.1.0") >= nt8_bridge.MIN_ADDON_VERSION
+    assert nt8_bridge.version_tuple("2.0.2") >= nt8_bridge.MIN_ADDON_VERSION and nt8_bridge.version_tuple("2.1.0") >= nt8_bridge.MIN_ADDON_VERSION
 
 
 def test_the_activation_is_asked_when_the_handshake_completes_even_in_a_wait_and_never_without_a_machine_id(nt, caplog):         # criterion 8

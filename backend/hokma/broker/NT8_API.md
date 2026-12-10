@@ -35,7 +35,7 @@ Lists: `service.list_brokers` and `service.list_accounts` (the broker and accoun
 
 There is no `next_attempt_at` in the status and no `POST /api/nt8/portal/retry`: Hokma asks the portal for the activation when an AddOn completes its handshake (it never asks without the machine id the AddOn said), and again every time the owner presses Connect in the AddOn. Only a portal that does not answer or limits (`portal_unreachable`, `rate_limited`) makes the automatic asks wait (5 min, 15 min, 1 h, 6 h).
 
-One token, one NinjaTrader: the entry of the token in `hokma.nt8.tokens` gets `mid` and `bound_at` from the first NinjaTrader that completes the handshake with it. Another machine id gets `token_end {"reason":"in_use"}` inside its encrypted session and close code 4002; the session in force is not touched. Revoking the token deletes the entry, and the machine id with it. Hokma 1.7.1 closes with 4412 "actualiza" any AddOn older than 2.0.1.
+One token, one NinjaTrader: the entry of the token in `hokma.nt8.tokens` gets `mid` and `bound_at` from the first NinjaTrader that completes the handshake with it. Another machine id gets `token_end {"reason":"in_use"}` inside its encrypted session and close code 4002; the session in force is not touched. Revoking the token deletes the entry, and the machine id with it. Hokma 1.7.3 closes with 4412 "actualiza" any AddOn older than 2.0.2.
 
 ## `nt8_pass`: sync and async
 

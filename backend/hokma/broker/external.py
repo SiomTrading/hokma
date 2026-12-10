@@ -152,16 +152,21 @@ def ensure_broker(repo: BrokerRepo, kind: str) -> BrokerRow:
     return repo.create_broker(kind, name, {"orders_enabled": False})
 
 
-def _account_name(repo: BrokerRepo, broker_id: int, base_name: str, nick: str | None, masked: str) -> str:
+def _account_name(repo: BrokerRepo, broker_id: int, base_name: str, nick: str | None, masked: str, mine: int | None = None) -> str:
+    """The local name of an account: its nick or, with none, the broker name and the mask. `mine` is the account that is being renamed (its own name is free)."""
+    def free(candidate: str) -> bool:
+        found = repo.find_account_by_name(broker_id, candidate)
+        return found is None or found.id == mine
+
     base = (nick or "").strip() or f"{base_name} {masked}"
     for candidate in (base[:MAX_NAME], f"{base[:MAX_NAME - len(masked) - 1]} {masked}"):
-        if repo.find_account_by_name(broker_id, candidate) is None:
+        if free(candidate):
             return candidate
     n = 2
     while True:
         suffix = f" {masked} {n}"
         candidate = f"{base[:MAX_NAME - len(suffix)]}{suffix}"
-        if repo.find_account_by_name(broker_id, candidate) is None:
+        if free(candidate):
             return candidate
         n += 1
 
@@ -182,7 +187,7 @@ def sync_accounts(kind: str, listing: list[dict[str, Any]], *, key_entry: str, d
 
     key = load_key(key_entry, create=True)
     found = [{"fingerprint": fingerprint(key, str(item["identifier"])), "mask": item.get("mask") or mask(str(item["identifier"])),
-              "nick": item.get("nick"), "equity": item.get("equity")} for item in listing]
+              "nick": item.get("nick"), "equity": item.get("equity"), "rename": bool(item.get("rename"))} for item in listing]
     with (db or get_database()).write() as u:
         repo = u.broker
         broker = ensure_broker(repo, kind)
@@ -193,6 +198,10 @@ def sync_accounts(kind: str, listing: list[dict[str, Any]], *, key_entry: str, d
                 if existing.status != "active":
                     repo.set_account_status(existing.id, "active")
                 repo.update_external_mask(existing.id, item["mask"])
+                if item["rename"] and item["nick"]:                  # a connector whose account names are not secret (NinjaTrader) keeps the real name, also on an account saved before
+                    wanted = _account_name(repo, broker.id, BROKER_NAMES[kind], item["nick"], item["mask"], mine=existing.id)
+                    if wanted != existing.name:
+                        repo.rename_account(existing.id, wanted)
                 seen.append(existing.id)
                 continue
             name = _account_name(repo, broker.id, BROKER_NAMES[kind], item["nick"], item["mask"])

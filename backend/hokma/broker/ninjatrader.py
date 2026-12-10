@@ -53,11 +53,14 @@ class NinjaTraderBroker(ExternalBroker):
     # ---- the bridge and who the account is ----
 
     @staticmethod
-    def bridge() -> nt8_bridge.Nt8Bridge:
+    def bridge() -> Any:
         bridge = nt8_bridge.get_bridge()
-        if not bridge.connected():
-            raise nt8_bridge.disconnected()
-        return bridge
+        if bridge.connected():
+            return bridge
+        shared = nt8_bridge.shared_view() if getattr(bridge, "share_dir", None) is None else None      # a process with no AddOn of its own (the MCP server of the chat): the reads of what the server wrote, never a command
+        if shared is not None:
+            return shared
+        raise nt8_bridge.disconnected()
 
     def live_identifiers(self) -> list[str]:
         return self.bridge().cache.account_names()

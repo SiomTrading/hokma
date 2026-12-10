@@ -310,6 +310,16 @@ class BrokerRepo(Repo):
         return self.s.execute("UPDATE broker_accounts SET status = 'archived' WHERE broker_id = :b AND status = 'active'",
                               {"b": broker_id})
 
+    def rename_account(self, id: int, name: str) -> BrokerAccount:
+        name = (name or "").strip()
+        if not 1 <= len(name) <= MAX_NAME:
+            raise ValidationError(f"name must have 1 to {MAX_NAME} characters")
+        other = self.find_account_by_name(self.get_account(id).broker_id, name)
+        if other is not None and other.id != id:
+            raise NameTaken(f"an account named {name!r} already exists in this broker")
+        self.s.update("broker_accounts", {"id": id}, {"name": name})
+        return self.get_account(id)
+
     def update_external_mask(self, account_id: int, mask: str) -> None:
         self.s.update("broker_external_accounts", {"account_id": account_id}, {"mask": mask})
 

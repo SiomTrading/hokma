@@ -148,7 +148,7 @@ def test_the_owner_sees_siomtrading_futures_and_the_platform_behind_it(desk):
         broker = next(b for b in u.broker.list_brokers() if b.kind == "ninjatrader")
     assert broker.name == "SiomTrading Futures"
     accounts = service.list_accounts(broker.id, db=nt.db)
-    assert accounts and all(a["platform"] == "via NinjaTrader 8" and a["broker"] == "SiomTrading Futures" and a["name"].startswith("SiomTrading Futures") for a in accounts)
+    assert accounts and all(a["platform"] == "via NinjaTrader 8" and a["broker"] == "SiomTrading Futures" and a["name"] == NAME for a in accounts)
     assert not any("NinjaTrader" in a["name"] or "NinjaTrader" in a["broker"] for a in accounts)
     shown = [b for b in service.list_brokers(db=nt.db) if b["kind"] == "ninjatrader"]
     assert shown and shown[0]["name"] == "SiomTrading Futures" and shown[0]["platform"] == "via NinjaTrader 8"

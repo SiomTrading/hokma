@@ -19,7 +19,8 @@ only for the IPs of the list: any other IP is closed when it connects, before a 
 * the commands to the AddOn that owns the account (place, modify, cancel, flatten), each waiting at most 5 seconds for its ack or reject. An order for a team that
   is not connected is refused at once with `ninjatrader_desconectado` and never queued.
 
-An account of NinjaTrader is named only by its mask in any log, error or answer: the last four characters. The token, tk, the activation, the session keys and the
+The name of an account of NinjaTrader is not a secret (it is a name, it cannot operate): Hokma shows the real one (Sim101, the name of the funded account). The identifier of the account in Hokma
+stays its fingerprint. The token, tk, the activation, the session keys and the
 envelopes are never logged. Blocking calls (command, the cache reads) are for threads; the socket side runs in the loop of the app."""
 from __future__ import annotations
 
@@ -43,7 +44,7 @@ from typing import Any, NamedTuple
 from cryptography.hazmat.primitives import padding as block_padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
-from hokma.broker import external, nt8_ws
+from hokma.broker import external, nt8_share, nt8_ws
 from hokma.broker.external import ConnectorError
 from hokma.broker.nt8_pass import version_tuple
 log = logging.getLogger("hokma.nt8")
@@ -84,7 +85,7 @@ CLOSE_OUTDATED = 4412
 CLOSE_TIMEOUT = 4408
 CLOSE_BAD_MESSAGES = 4409
 
-MIN_ADDON_VERSION = (2, 0, 1)        # Hokma 1.7.1: an older AddOn (2.0.0 overflows its queue on a long account list) is told to update
+MIN_ADDON_VERSION = (2, 0, 2)        # Hokma 1.7.3: an older AddOn (2.0.1 sends accounts the Accounts tab does not show) is told to update
 
 ACCOUNT_FIELDS = ("net_liq", "cash", "realized_pl", "unrealized_pl", "buying_power")
 _HEX = re.compile(r"^[0-9a-f]+$")
@@ -250,7 +251,42 @@ class Cache:
             self._executions: dict[str, list[dict[str, Any]]] = {}
             self._quotes: dict[str, dict[str, Any]] = {}
             self._listed = False                      # the AddOn has said which accounts it has since the connection began
+            self.received = 0                         # how many accounts the last list of the AddOn had, before dropping the ones without a usable name
             self.last_data: float | None = None
+
+    def export(self) -> dict[str, Any]:
+        """Everything the cache holds that a reader needs, as plain data (see nt8_share)."""
+        with self._lock:
+            return {"accounts": {n: dict(v) for n, v in self._accounts.items()}, "readings": {n: dict(v) for n, v in self._readings.items()},
+                    "positions": {n: [dict(i) for i in v] for n, v in self._positions.items()},
+                    "orders": {n: [dict(o) for o in book.values()] for n, book in self._orders.items()},
+                    "executions": {n: [dict(r) for r in v] for n, v in self._executions.items()},
+                    "last_data": self.last_data}
+
+    @classmethod
+    def load(cls, data: dict[str, Any], clock: Callable[[], float] = time.time) -> "Cache":
+        """A cache filled from `export`, for a process that has no AddOn of its own."""
+        cache = cls(clock)
+        accounts = data.get("accounts") if isinstance(data.get("accounts"), dict) else {}
+        cache.set_accounts([{"name": n, **{k: v.get(k) for k in ("connection", "status", "currency")}} for n, v in accounts.items() if isinstance(v, dict)])
+        for name, reading in (data.get("readings") or {}).items():
+            if isinstance(reading, dict) and name in accounts:
+                fields = {k: _num(reading.get(k)) for k in ACCOUNT_FIELDS}
+                cache.set_reading(name, fields, reading.get("ts") if isinstance(reading.get("ts"), int) else None)
+        for name, rows in (data.get("positions") or {}).items():
+            if isinstance(rows, list) and name in accounts:
+                cache.set_positions(name, [r for r in rows if isinstance(r, dict)])
+        for rows in (data.get("orders") or {}).values():
+            for record in rows if isinstance(rows, list) else []:
+                if isinstance(record, dict) and record.get("account") and record.get("order_id"):
+                    cache.put_order(record)
+        for rows in (data.get("executions") or {}).values():
+            for record in rows if isinstance(rows, list) else []:
+                if isinstance(record, dict) and record.get("account") and record.get("exec_id"):
+                    cache.put_execution(record)
+        last = data.get("last_data")
+        cache.last_data = float(last) if isinstance(last, (int, float)) and not isinstance(last, bool) else None
+        return cache
 
     def mark_offline(self) -> None:
         """The AddOn of this team is gone: its accounts stay listed (the others must not archive them) but nothing it said is believed any more."""
@@ -696,6 +732,8 @@ class Nt8Bridge:
         self._open = 0
         self._handshaking: dict[int, tuple[nt8_ws.Ws, str]] = {}   # the sockets that did not finish the handshake: (ws, ip) by id
         self._background: set[asyncio.Future] = set()    # tasks that nobody awaits (the activation after ready): kept so they are not collected half way
+        self.share_dir: Any = None                       # where the state is written for the other processes (the app sets it; tests leave it None)
+        self._shared_mono = 0.0
 
     # ---- collaborators ----
 
@@ -769,7 +807,8 @@ class Nt8Bridge:
             names = cache.account_names() if cache is not None else []
             last = seen.get(token["id"]) or {}
             rows.append({**token, "connected": live, "ip": session.ip if live else last.get("ip"), "version": session.version if live else last.get("version"),
-                         "outdated": token["id"] in self.outdated, "accounts": len(names), "last_seen": last.get("at")})
+                         "outdated": token["id"] in self.outdated, "accounts": len(names), "accounts_received": cache.received if cache is not None else 0,
+                         "last_seen": last.get("at")})
         return rows
 
     def status(self) -> dict[str, Any]:
@@ -782,6 +821,7 @@ class Nt8Bridge:
             licenses = [s.license for s in self._sessions.values() if not s.closed]
         license_state = "licensed" if "licensed" in licenses else (licenses[0] if licenses else None)
         return {"connected": bool(live), "version": live[0]["version"] if live else None, "accounts": sum(t["accounts"] for t in live),
+                "accounts_received": sum(t.get("accounts_received", 0) for t in live),
                 "last_data_age_s": None if last is None else max(0, int(self._clock() - last)),
                 "license": license_state, "outdated": bool(self.outdated), "blocked": self.passes().blocked(),
                 "snapshot_complete": bool(live) and self.cache.snapshot_complete(), "platform": external.PLATFORMS["ninjatrader"],
@@ -1150,6 +1190,20 @@ class Nt8Bridge:
                 return
             if self._mono() - session.last_tx >= self.heartbeat:
                 await self._send(session, "heartbeat", {})
+            await self.publish()
+
+    async def publish(self, force: bool = False) -> None:
+        """Write the state for the other processes (the MCP server of the chat), at most once a second. Never raises."""
+        if self.share_dir is None or (not force and self._mono() - self._shared_mono < 1.0):
+            return
+        self._shared_mono = self._mono()
+        try:
+            with self._lock:
+                live = {k for k, s in self._sessions.items() if self._alive(s)}
+            rows = [(kid, name, cache, kid in live) for kid, name, cache, _ok in self._team_rows()]
+            await asyncio.to_thread(nt8_share.write, self.share_dir, nt8_share.dump(rows, time.time()))
+        except Exception as error:                                         # noqa: BLE001
+            log.info("the shared state of SiomTrading Futures could not be written: %s", type(error).__name__)
 
     async def _daily(self, session: _Session) -> None:
         """Once an hour: when the activation of this machine is a day old, ask the portal for a new one (never more than once a day) and give it to the AddOn."""
@@ -1212,9 +1266,19 @@ class Nt8Bridge:
         listed = [{"name": n, "connection": _text(i.get("connection")), "status": _text(i.get("status")), "currency": _text(i.get("currency"), 8)}
                   for i in items[:MAX_ACCOUNTS] if isinstance(i, dict) and (n := _text(i.get("name"))) is not None]
         session.cache.set_accounts(listed)
-        names = self.cache.account_names()
-        known = {n: self.cache.reading(n) for n in names}
-        listing = [{"identifier": n, "nick": None, "equity": (known[n] or {}).get("net_liq")} for n in names]
+        session.cache.received = len(items)                                # what the AddOn said, to compare with what was kept (a name that is empty is dropped)
+        if len(listed) != len(items):
+            log.warning("the AddOn listed %d accounts and Hokma kept %d (the others have no usable name or are over the limit)", len(items), len(listed))
+        rows = self._team_rows()
+        known = {n: self.cache.reading(n) for n in self.cache.account_names()}
+        listing = []
+        for _kid, team, cache, _ok in rows:
+            for native in cache.account_names():
+                full = f"{team}{SEPARATOR}{native}"
+                same = sum(1 for _k, _t, c, _o in rows if native in c.account_names())
+                # the name of the account is the one of NinjaTrader (it is a name, not a secret); two PCs with the same name are told apart by the team
+                listing.append({"identifier": full, "nick": native if same == 1 else f"{native} ({team})", "mask": native[-16:],
+                                "equity": (known.get(full) or {}).get("net_liq"), "rename": True})
         try:
             await asyncio.to_thread(external.sync_accounts, "ninjatrader", listing, key_entry=KEY_ENTRY, db=self.database())
         except Exception as error:                                         # noqa: BLE001  (an account that is not linked has no orders, and says so)
@@ -1321,6 +1385,56 @@ class Nt8Bridge:
             await server.wait_closed()
 
 
+class SharedBridge:
+    """A bridge of ONLY READS for a process that has no AddOn of its own (the MCP server of the chat): the state the server wrote (nt8_share), as the same Caches the
+    broker reads. A command needs the live socket of the server, so it is refused as ninjatrader_desconectado."""
+
+    def __init__(self, data: dict[str, Any]) -> None:
+        teams = [t for t in data.get("teams", []) if isinstance(t, dict)]
+        self._rows = [(f"shared-{n}", str(t.get("name") or ""), Cache.load(t), True) for n, t in enumerate(teams)]
+        self.cache = Caches(self)                                          # type: ignore[arg-type]
+
+    def _team_rows(self) -> list[tuple[str, str, "Cache", bool]]:
+        return list(self._rows)
+
+    def _teams(self) -> list[tuple[str, "Cache", bool]]:
+        return [(name, cache, ok) for _kid, name, cache, ok in self._rows]
+
+    def now(self) -> float:
+        return time.time()
+
+    def connected(self) -> bool:
+        return bool(self._rows)
+
+    def command(self, t: str, body: dict[str, Any], *, wait: float | None = None) -> dict[str, Any]:
+        raise disconnected()
+
+    def subscribe(self, instruments: list[str]) -> None:
+        return None
+
+
+_shared: tuple[float, SharedBridge | None] = (0.0, None)
+_shared_lock = threading.Lock()
+
+
+def shared_view(folder: Any = None) -> SharedBridge | None:
+    """The read only view of what the server of the AddOns wrote, or None when there is none or it is old. Kept one second: a list of 200 accounts asks for it 200 times."""
+    global _shared
+    with _shared_lock:
+        stamp, view = _shared
+        if folder is None and time.monotonic() - stamp < 1.0:
+            return view
+        from pathlib import Path
+
+        from hokma.core.config import hokma_data_dir
+
+        data = nt8_share.read(Path(folder) if folder is not None else hokma_data_dir())
+        view = SharedBridge(data) if data is not None and data.get("teams") else None
+        if folder is None:
+            _shared = (time.monotonic(), view)
+        return view
+
+
 _bridge: Nt8Bridge | None = None
 _bridge_lock = threading.Lock()
 
@@ -1347,6 +1461,9 @@ def addon_status() -> dict[str, Any]:
 async def startup() -> None:
     """With the app: start the AddOn ports and, if a portal session is saved, find out the state of the membership in the background (the card shows it)."""
     try:
+        from hokma.core.config import hokma_data_dir
+
+        get_bridge().share_dir = hokma_data_dir()                          # the chat tools run in another process: they read the state from here
         await get_bridge().start()
     except Exception as error:                                             # noqa: BLE001
         log.warning("the NinjaTrader AddOn port could not start: %s", type(error).__name__)
