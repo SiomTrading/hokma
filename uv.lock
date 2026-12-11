@@ -1273,7 +1273,7 @@ wheels = [
 
 [[package]]
 name = "hokma"
-version = "1.7.3"
+version = "1.8.0"
 source = { editable = "." }
 dependencies = [
     { name = "alpaca-py" },
@@ -1296,6 +1296,7 @@ dependencies = [
     { name = "optuna" },
     { name = "pandas" },
     { name = "psycopg", extra = ["binary"] },
+    { name = "pyarrow" },
     { name = "pypdf" },
     { name = "python-telegram-bot" },
     { name = "pywinpty", marker = "sys_platform == 'win32'" },
@@ -1337,6 +1338,7 @@ requires-dist = [
     { name = "optuna", specifier = "==5.1.0" },
     { name = "pandas", specifier = "==3.1.1" },
     { name = "psycopg", extras = ["binary"], specifier = "==3.3.8" },
+    { name = "pyarrow", specifier = "==26.0.1" },
     { name = "pypdf", specifier = "==7.0.1" },
     { name = "python-telegram-bot", specifier = "==22.8" },
     { name = "pywinpty", marker = "sys_platform == 'win32'", specifier = "==3.0.3" },

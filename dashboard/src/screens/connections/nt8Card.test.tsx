@@ -4,8 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearToken, setToken } from "@/api";
 import { setLocale, t } from "@/i18n";
 import { TEST_TOKEN, renderWithApp } from "@/test/utils";
-import { FAST_MS, Nt8Card, SLOW_MS, parseIps } from "./Nt8Card";
-import type { Nt8Network, Nt8Status, Nt8Team } from "./Nt8Card";
+import { FAST_MS, Nt8Card, SLOW_MS, humanBytes, localDateTime, localTime, parseIps } from "./Nt8Card";
+import type { Nt8Data, Nt8Network, Nt8Status, Nt8Team } from "./Nt8Card";
 
 const PASSWORD = "portal-pass-123";
 const TOKEN = "hk3_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCd";
@@ -455,5 +455,84 @@ describe("helpers", () => {
   it("parseIps splits on commas, spaces and semicolons and drops the empty ones", () => {
     expect(parseIps("192.168.1.20, 10.0.0.5;1.1.1.1  ,")).toEqual(["192.168.1.20", "10.0.0.5", "1.1.1.1"]);
     expect(parseIps("")).toEqual([]);
+  });
+});
+
+describe("SPEC-041 Adenda C8: bloque Datos de NinjaTrader", () => {
+  const NO_DATA: Nt8Data = { has_data: false, dir: "C:\\Users\\x\\Hokma\\nt8", total_bytes: 0, contracts: [], live: { assets: [], last_tick: null }, last_event: null };
+  const WITH_DATA: Nt8Data = {
+    has_data: true,
+    dir: "C:\\Users\\x\\Hokma\\nt8",
+    total_bytes: 3 * 1024 * 1024,
+    contracts: [
+      {
+        contract: "ES_03-27",
+        root: "ES",
+        daily: { from: "2026-01-02", to: "2026-12-09" },
+        minute: { from: "2026-11-01", to: "2026-12-09" },
+        tick: null,
+        last_ts: "2026-12-09T15:30:05Z",
+        bytes: 3 * 1024 * 1024,
+      },
+    ],
+    live: { assets: ["ES", "NQ"], last_tick: "2026-12-09T15:30:07Z" },
+    last_event: { kind: "TICK_DEPTH_LIMIT", detail: "ES", at: "2026-12-09T15:00:00Z" },
+  };
+  let dataAnswer: Nt8Data;
+
+  beforeEach(() => {
+    status = {
+      membership: "active",
+      activation_expires_at: "2026-12-13T12:00:00Z",
+      addon: { connected: false, version: null, outdated: false },
+      teams: [],
+      network: NET,
+      accounts: 0,
+      last_data_age_s: null,
+      platform: "via NinjaTrader 8",
+      os: "windows",
+    };
+    dataAnswer = NO_DATA;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => (String(input).endsWith("/api/nt8/data") ? reply(dataAnswer) : handle(input, init))),
+    );
+  });
+
+  it("sin datos: el texto de C8 y la carpeta", async () => {
+    renderWithApp(<Nt8Card />);
+    expect(await screen.findByTestId("nt8-data-empty")).toHaveTextContent("Todavía no hay datos. Agrega activos en NinjaTrader, en New > Hokma.");
+    expect(screen.getByTestId("nt8-data-dir")).toHaveTextContent("Los datos están en C:\\Users\\x\\Hokma\\nt8");
+    expect(screen.queryByTestId("nt8-data-live")).toBeNull();
+    expect(screen.queryByTestId("nt8-data-event")).toBeNull();
+  });
+
+  it("con datos: fila por contrato sin el tipo null, en vivo y aviso", async () => {
+    dataAnswer = WITH_DATA;
+    renderWithApp(<Nt8Card />);
+    const row = await screen.findByTestId("nt8-data-ES_03-27");
+    expect(row).toHaveTextContent(
+      "ES_03-27: diario 2026-01-02 a 2026-12-09, minuto 2026-11-01 a 2026-12-09, último dato " + localDateTime("2026-12-09T15:30:05Z") + ", 3.0 MB",
+    );
+    expect(row.textContent).not.toMatch(/tick 20/);
+    expect(screen.getByTestId("nt8-data-live")).toHaveTextContent("En vivo: ES, NQ, último tick " + localTime("2026-12-09T15:30:07Z"));
+    expect(screen.getByTestId("nt8-data-event")).toHaveTextContent("Aviso: TICK_DEPTH_LIMIT, ES, " + localDateTime("2026-12-09T15:00:00Z"));
+    expect(screen.queryByTestId("nt8-data-empty")).toBeNull();
+  });
+
+  it("Copiar pone la ruta en el portapapeles", async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    renderWithApp(<Nt8Card />);
+    await user.click(await screen.findByTestId("nt8-data-copy"));
+    expect(writeText).toHaveBeenCalledWith(NO_DATA.dir);
+    expect(await screen.findByTestId("nt8-data-copied")).toHaveTextContent("Copiado");
+  });
+
+  it("humanBytes", () => {
+    expect(humanBytes(512)).toBe("512 B");
+    expect(humanBytes(2048)).toBe("2.0 KB");
+    expect(humanBytes(5 * 1024 ** 3)).toBe("5.0 GB");
   });
 });

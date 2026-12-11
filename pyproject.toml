@@ -1,6 +1,6 @@
 [project]
 name = "hokma"
-version = "1.7.3"
+version = "1.8.0"
 description = "Hokma: installable harness by SiomTrading"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -34,6 +34,9 @@ dependencies = [
     # Quant and data libraries (SPEC-017, H1). Only the _lib.py file of each module imports them.
     "numpy==2.5.4",
     "pandas==3.1.1",
+    # Parquet engine of the NinjaTrader data (SPEC-041 adenda C): only backend/hokma/market/_lib.py imports it. It was already in the lock, but only through edgartools
+    # and nautilus_trader; declared here it stays whatever those two do. Wheels for the five platforms (cp312 to cp314).
+    "pyarrow==26.0.1",
     "scipy==1.18.1",
     "scikit-learn==1.9.1",
     "skfolio==1.14.4",

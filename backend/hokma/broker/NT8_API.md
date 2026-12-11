@@ -12,6 +12,7 @@ Internal kind: `ninjatrader`. What the owner reads: **SiomTrading Futures**, sub
 | DELETE /api/nt8/tokens/{id} | | {status:"ok"}; that PC is disconnected at once (close 4001), the others go on; 404 not_found |
 | GET /api/nt8/network | | {allow_others, ips, listening, listen_error, port, local_ips, rejected, last_ip, blocked_ips} |
 | PUT /api/nt8/network | {allow_others: bool, ips: [str] or text} | the same as GET; 400 bad_ips when an item is not an IPv4 address |
+| GET /api/nt8/data | | {has_data, dir, total_bytes, contracts: [{contract: "ES_03-27", root, daily: {from, to} or null, minute: {from, to} or null, tick: {from, to} or null, last_ts: ISO UTC or null, bytes}], live: {assets: ["ES"], last_tick: ISO UTC or null}, last_event: {kind, detail, at} or null}: the block "Datos de NinjaTrader" (SPEC-041 adenda C); from and to are session dates; 503 data_unavailable when the folder cannot be read |
 
 The AddOns do NOT connect through the panel: the bridge listens on its own port (47651, `nt8_bridge.PORT`), only on 127.0.0.1 unless allow_others is on, and any IP that is not allowed (or is blocked) is closed before a byte is read (`nt8_ws`).
 An account is named "<team> / <account>" everywhere in Hokma ("NinjaTrader 1 / Sim101"); its mask is still the last four characters.

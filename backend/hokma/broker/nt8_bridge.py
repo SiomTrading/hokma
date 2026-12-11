@@ -39,6 +39,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, NamedTuple
 
 from cryptography.hazmat.primitives import padding as block_padding
@@ -84,6 +85,10 @@ CLOSE_BAD_TOKEN = 4401
 CLOSE_OUTDATED = 4412
 CLOSE_TIMEOUT = 4408
 CLOSE_BAD_MESSAGES = 4409
+
+FEATURES = ("data1",)                # auth_ok tells the AddOn what this Hokma receives besides orders and accounts: data1 = the data messages of adenda C (nt8_store)
+DATA_LIVE = frozenset({"data_live_hello", "data_batch", "data_event"})                                       # the lane of the live flow: one worker, in order
+DATA_TYPES = DATA_LIVE | {"data_stored_req", "data_block", "data_rollovers"}                              # the lane of the historic blocks: another worker, so a big block never holds the live acks
 
 MIN_ADDON_VERSION = (2, 0, 2)        # Hokma 1.7.3: an older AddOn (2.0.1 sends accounts the Accounts tab does not show) is told to update
 
@@ -710,9 +715,11 @@ class Nt8Bridge:
 
     def __init__(self, passes: Any = None, db: Any = None, *, clock: Callable[[], float] = time.time, mono: Callable[[], float] = time.monotonic,
                  tick: float = 1.0, heartbeat: float = HEARTBEAT_SECONDS, silence: float = SILENCE_SECONDS, check: float = CHECK_SECONDS,
-                 ack: float = ACK_SECONDS, hello: float = HELLO_SECONDS, port: int = PORT, host_ip: str | None = None) -> None:
+                 ack: float = ACK_SECONDS, hello: float = HELLO_SECONDS, port: int = PORT, host_ip: str | None = None, data: Any = None) -> None:
         self._passes = passes
         self._db = db
+        self._data_store = data                   # the store of the data messages (hokma.market.nt8_store.Nt8Store); made on first use in the data folder of Hokma
+        self._data_pools: dict[str, ThreadPoolExecutor] = {}
         self._clock, self._mono = clock, mono
         self.tick, self.heartbeat, self.silence, self.check, self.ack, self.hello = tick, heartbeat, silence, check, ack, hello
         self.port = port
@@ -1011,7 +1018,7 @@ class Nt8Bridge:
             return None
         # ---- the AddOn knows the token. Hokma proves it too and the rest of the talk is encrypted, in its own key for each direction ----
         session_id = str(uuid.uuid4())
-        await self._send_plain(ws, "auth_ok", {"proof": proof_of(tk, "h", kid, version, nonce_a, nonce_h), "session_id": session_id})
+        await self._send_plain(ws, "auth_ok", {"proof": proof_of(tk, "h", kid, version, nonce_a, nonce_h), "session_id": session_id, "features": list(FEATURES)})
         keys = session_keys(tk, nonce_a, nonce_h)
         try:
             first = open_envelope(keys.enc_a2h, keys.mac_a2h, await self._recv_raw(ws, ip), 0)
@@ -1252,6 +1259,10 @@ class Nt8Bridge:
             current = self._sessions.get(session.kid) is session
         if session.closed or not current:
             return                                             # a session that was replaced or closed leaves nothing in the cache of the new one
+        if t in DATA_TYPES:
+            if isinstance(body, dict):
+                self._data_dispatch(session, t, body)          # never awaited here: the loop that serves orders goes on at once
+            return
         if t in ("ack", "reject") and isinstance(body, dict):
             future = session.pending.get(str(body.get("cmd_id")))
             if future is not None and not future.done():
@@ -1324,6 +1335,81 @@ class Nt8Bridge:
         except Exception:                                                  # noqa: BLE001
             log.info("the reader of the P&L could not be told about an account update")
 
+    # ---- the data messages (adenda C): reading, checking and writing Parquet run on their own threads ----
+
+    def data(self) -> Any:
+        """The store of the data of NinjaTrader (Parquet in the data folder of Hokma). The module is imported here, not at the top: it loads pandas and the Parquet
+        engine only when the first data message or the card asks."""
+        with self._lock:
+            if self._data_store is None:
+                from hokma.core.config import hokma_data_dir
+                from hokma.market.nt8_store import Nt8Store
+
+                self._data_store = Nt8Store(hokma_data_dir() / "market")
+            return self._data_store
+
+    def _data_pool(self, lane: str) -> ThreadPoolExecutor:
+        with self._lock:
+            pool = self._data_pools.get(lane)
+            if pool is None:
+                pool = self._data_pools[lane] = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"nt8-data-{lane}")
+            return pool
+
+    def _data_dispatch(self, session: _Session, t: str, body: dict[str, Any]) -> None:
+        task = asyncio.ensure_future(self._data_task(session, t, body))
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+
+    async def _data_task(self, session: _Session, t: str, body: dict[str, Any]) -> None:
+        pool = self._data_pool("live" if t in DATA_LIVE else "block")
+        try:
+            answer = await asyncio.get_running_loop().run_in_executor(pool, self._data_work, t, body)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:                                         # noqa: BLE001  (only the type goes to the log: a data message can quote anything)
+            log.warning("a data message (%s) could not be handled: %s", t, type(error).__name__)
+            return
+        if answer is None or session.closed:
+            return
+        try:
+            await self._send(session, answer[0], answer[1])
+        except Exception:                                                  # noqa: BLE001  (the AddOn went away: it sends again what it did not get an answer for)
+            log.info("the answer to a data message (%s) could not be sent", t)
+
+    def _data_work(self, t: str, body: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
+        """Blocking, on a data thread: (type, body) of the answer, or None when there is none."""
+        store = self.data()
+        req = body.get("req")
+        if t == "data_stored_req":
+            try:
+                return "data_stored", {"req": req, "keys": store.stored_keys(str(body.get("provider") or ""), str(body.get("contract") or ""))}
+            except Exception as error:                                     # noqa: BLE001  (the AddOn reads an error as "could not ask": it assumes nothing)
+                return "data_stored", {"req": req, "error": str(getattr(error, "message", "") or "unavailable")[:120]}
+        if t == "data_block":
+            reply = store.ingest_block(body.get("headers"), body.get("gz"))
+            return "data_block_ack", {"req": req, "http": reply.http, "retry_after": reply.retry_after, "body": reply.body}
+        if t == "data_rollovers":
+            reply = store.ingest_rollovers(body)
+            return "data_rollovers_ack", {"req": req, "http": reply.http, "body": reply.body}
+        if t == "data_live_hello":
+            instruments = body.get("instruments")
+            store.set_live_assets(instruments if isinstance(instruments, list) else [])
+            return None
+        ack = store.ingest_batch(body) if t == "data_batch" else store.record_event(body)
+        return ("data_batch_ack", ack) if ack is not None else None
+
+    def _close_data(self) -> None:
+        with self._lock:
+            pools, self._data_pools = list(self._data_pools.values()), {}
+            store = self._data_store
+        for pool in pools:
+            pool.shutdown(wait=False, cancel_futures=True)
+        if store is not None:
+            try:
+                store.close()
+            except Exception as error:                                     # noqa: BLE001
+                log.warning("the data store did not close cleanly: %s", type(error).__name__)
+
     # ---- commands to the AddOn ----
 
     async def _ask(self, session: _Session, t: str, body: dict[str, Any], cmd_id: str, wait: float) -> dict[str, Any]:
@@ -1383,6 +1469,7 @@ class Nt8Bridge:
             await session.ws.close(1001, "going_away")
         if server is not None:
             await server.wait_closed()
+        await asyncio.to_thread(self._close_data)
 
 
 class SharedBridge:

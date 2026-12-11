@@ -28,6 +28,7 @@ ALLOWED_FILES = {
     "backend/hokma/quant/portfolio/_lib.py",           # SPEC-019: the five modules of the SWO desk
     "backend/hokma/backoffice/_lib.py",          # SPEC-018: the back office portfolio functions and spreadsheets
     "backend/hokma/backtest/_lib.py",            # SPEC-020: the backtest engine and optuna
+    "backend/hokma/market/_lib.py",              # SPEC-041 adenda C: Parquet of the NinjaTrader data (pandas and the Parquet engine)
 }
 
 

@@ -25,6 +25,13 @@ lives in `nt8_bridge` and the portal pass in `nt8_pass`. Every route needs the p
     GET  /api/nt8/network    ->  {allow_others, ips, listening, listen_error, port, local_ips, rejected, last_ip, blocked_ips}
     PUT  /api/nt8/network    {allow_others: bool, ips: [str] | str}  ->  the same as GET   Turns "Permitir otros PCs" on or off and sets the IPs; the port listens again at once.
          400 bad_ips when an item is not an IPv4 address.
+    GET  /api/nt8/data       (SPEC-041 adenda C, the block "Datos de NinjaTrader" of the card)
+         ->  {has_data: bool, dir: str (the folder of market, where the Parquet files are), total_bytes: int,
+              contracts: [{contract: "ES_03-27", root: "ES", daily: {from, to} | null, minute: {from, to} | null, tick: {from, to} | null,
+                           last_ts: ISO-8601 UTC str | null, bytes: int}],   (from and to are session dates, AAAA-MM-DD)
+              live: {assets: ["ES", "NQ"], last_tick: ISO-8601 UTC str | null},
+              last_event: {kind, detail, at} | null}   (the last notice the AddOn sent)
+         503 data_unavailable when the folder cannot be read.
 
 The two collaborators are reached through the narrow `PassService` and `BridgeService` protocols below, so this file
 does not depend on their internals.
@@ -272,6 +279,16 @@ async def tokens_revoke(kid: str, x_hokma_token: str = Header(default=""), token
     if not found:
         raise _fail(404, "not_found", "There is no such token.")
     return {"status": "ok"}
+
+
+@router.get("/data")
+async def data_get(x_hokma_token: str = Header(default=""), token: str = Query(default="")) -> dict:
+    _guard(x_hokma_token, token)
+    try:
+        return await run_in_threadpool(nt8_bridge.get_bridge().data().summary)
+    except Exception as error:  # noqa: BLE001
+        log.info("nt8 data: the folder could not be read (%s)", type(error).__name__)
+        raise _fail(503, "data_unavailable", "The NinjaTrader data folder could not be read.") from None
 
 
 @router.get("/network")

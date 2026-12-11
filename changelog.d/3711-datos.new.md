@@ -1,0 +1,1 @@
+NinjaTrader 8 data now lands in Hokma: the Hokma AddOn downloads daily, minute, tick and Bid/Ask history and records live ticks, minute bars and daily bars into Parquet files on this PC, and Connections > NinjaTrader 8 shows what each contract holds.

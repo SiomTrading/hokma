@@ -68,6 +68,10 @@ SPANISH_ALLOWED = (
     "backend/tests/test_hybrid_search.py",     # the questions a Spanish student asks: the data of a retrieval-quality test
     "backend/hokma/sources/injection.py",      # injection patterns in Spanish: the data of the detector
     "backend/tests/sources/test_injection.py",  # Spanish sentences a source could hold, against those patterns
+    # copia literal de STASynchronizer 0.7.2 por decision de Cristian (10-dic): su codigo, comentarios y pruebas se quedan en espanol
+    "dashboard/src/screens/connections/nt8Card.test.tsx",   # asserts the real Spanish texts of the NinjaTrader 8 card
+    "nt8-addon/HKHokma/HKData/",
+    "nt8-addon/tests/Hokma.Tests/Data/",
 )
 # Not authored text: generated or third-party content.
 # The only place where names of third-party authors may appear: the license notices required by those licenses.
