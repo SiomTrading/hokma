@@ -354,8 +354,15 @@ def _run_in_child(point: Mapping[str, Any]) -> tuple[Any, ...]:
         return ("crash", f"{type(exc).__name__}: {exc}"[:500])
 
 
+def _has_fork() -> bool:
+    """Windows has no fork: the children of the pool inherit the score by fork, so without it a grid runs in one process."""
+    return "fork" in multiprocessing.get_all_start_methods()
+
+
 def grid_workers() -> int:
-    """How many points of a grid run at once: `HOKMA_GRID_WORKERS`, else the cores that are left after one (at most 4)."""
+    """How many points of a grid run at once: `HOKMA_GRID_WORKERS`, else the cores that are left after one (at most 4); 1 where there is no fork (Windows)."""
+    if not _has_fork():
+        return 1
     raw = os.environ.get("HOKMA_GRID_WORKERS", "").strip()
     if raw.isdigit() and int(raw) >= 1:
         return int(raw)
@@ -387,6 +394,10 @@ class _Book:
         """Every point of a grid, `workers` at a time in processes of their own (a point is one engine run: ten years of minutes take minutes, a grid takes hours one by one).
         The answers are recorded in the order of the points, so the ledger and the result are the same as running them one by one; a stop asked by the owner ends the pool."""
         todo = [p for p in points if self.space.key(p) not in self.cache]
+        if workers > 1 and len(todo) > 1 and not _has_fork():
+            from hokma.backtest import runlog
+            runlog.add("Windows: la grilla corre en un solo proceso.", "Windows: the grid runs in a single process.")
+            workers = 1
         if workers <= 1 or len(todo) <= 1:
             for p in todo:
                 self.run(p, score)
@@ -573,8 +584,9 @@ def search(spec: BacktestSpec, space: ParamSpace, *, method: Literal["grid", "tp
     from hokma.backtest import runlog
 
     total_points = len(points) if points is not None else n
-    runlog.add(f"Optimización {method} de {spec.strategy_id}: {total_points} combinaciones, objetivo {objective}, {max(1, workers)} procesos en paralelo.",
-               f"Optimization {method} of {spec.strategy_id}: {total_points} combinations, objective {objective}, {max(1, workers)} parallel processes.")
+    procs = max(1, workers) if _has_fork() else 1
+    runlog.add(f"Optimización {method} de {spec.strategy_id}: {total_points} combinaciones, objetivo {objective}, {procs} procesos en paralelo.",
+               f"Optimization {method} of {spec.strategy_id}: {total_points} combinations, objective {objective}, {procs} parallel processes.")
     try:
         return _search(spec, space, method=method, n=n, objective=objective, evaluate=evaluate, presweep=presweep, fast=fast, hypothesis=hypothesis, ledger=ledger,
                        top_k=top_k, steps=steps, points=points, use_fast=use_fast, workers=workers)

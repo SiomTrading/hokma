@@ -322,3 +322,19 @@ def test_an_evaluation_that_went_through_a_saved_run_is_not_recorded_a_second_ti
     plain = FakeLedger()
     optimize.search(support.spec(strategy_id="alpha"), space_ab(), method="grid", n_trials=9, objective="bowl", presweep=False, evaluate=bowl, ledger=plain)
     assert len(plain.rows) == 9
+
+
+def test_without_fork_the_grid_runs_in_one_process_and_finishes_task_3435(monkeypatch):
+    """Windows has no fork: a grid asked for 4 workers must finish sequentially, and grid_workers() must say 1."""
+    import multiprocessing
+    monkeypatch.setattr(multiprocessing, "get_all_start_methods", lambda: ["spawn"])
+    def no_fork(*a, **k):
+        raise ValueError("cannot find context for 'fork'")
+    monkeypatch.setattr(multiprocessing, "get_context", no_fork)
+    assert optimize.grid_workers() == 1
+    ledger, calls = FakeLedger(), []
+    def evaluate(p):
+        calls.append(dict(p))
+        return bowl(p)
+    result = optimize.search(support.spec(), space_ab(), method="grid", n_trials=9, objective="x", presweep=False, evaluate=evaluate, ledger=ledger, workers=4)
+    assert len(calls) == 9 and len(result.trials) == 9
