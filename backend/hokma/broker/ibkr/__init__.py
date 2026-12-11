@@ -572,13 +572,14 @@ def sync_accounts(db=None) -> list[int]:
     if not session.is_live:
         raise ConnectorError(external.UNAVAILABLE, "Interactive Brokers is not connected: open IB Gateway first")
     identifiers = session.managed_accounts()
-    ledger_of(session)
     equity = None
-    if identifiers:
-        try:
+    try:
+        ledger_of(session)
+        if identifiers:
             ensure_streams(session, identifiers[0])
             equity = session.account_value(identifiers[0], "NetLiquidation")
-        except ConnectorError:
-            equity = None
+    except Exception as exc:                                    # noqa: BLE001  (the streams are not what makes the row: the broker and its account exist anyway, with no equity yet)
+        log.info("ibkr streams were not started while the accounts were opened: %s", type(exc).__name__)
+        equity = None
     listing = [{"identifier": i, "nick": None, "equity": equity if n == 0 else None} for n, i in enumerate(identifiers)]
     return external.sync_accounts(KIND, listing, key_entry=FINGERPRINT_ENTRY, db=db or get_database())

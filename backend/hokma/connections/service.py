@@ -4,6 +4,8 @@ Keys go to the system credential store and nowhere else (`store.py`). This objec
 logs one; it only remembers, in memory, whether each provider has one saved."""
 import json
 import re
+import threading
+import time
 
 import logging
 from collections.abc import Callable
@@ -37,6 +39,8 @@ class ConnectionService:
         self.settings = settings or ConnectionSettings()
         self._saved: dict[str, bool] = {}
         self._ibkr_login = False                         # the IBKR login is in the credential store (never its value)
+        self._ibkr_watched: object | None = None         # the session whose status this service listens to (the broker rows follow it)
+        self._ibkr_sync_lock = threading.Lock()
         self.loaded = False
 
     # ---- what the hub asks (ConnectionConfig) ----
@@ -209,13 +213,45 @@ class ConnectionService:
         try:
             from hokma.broker.ibkr import session as ibkr_session
 
-            ibkr_session.get_session().set_account_check(ibkr_session.fingerprint_check(self.ibkr_account))
+            session = ibkr_session.get_session()
+            session.set_account_check(ibkr_session.fingerprint_check(self.ibkr_account))
+            self._watch_ibkr(session)
             saved = self._ibkr_read()
             if saved:
                 ibkr_session.register_secret(saved["account"])
                 ibkr_session.register_secret(saved["username"], "\u2022\u2022\u2022\u2022user")
         except Exception as exc:                           # noqa: BLE001
             log.warning("the IBKR session was not bound to the saved account: %s", type(exc).__name__)
+
+    def _watch_ibkr(self, session) -> None:
+        """Whenever the session reaches Gateway (a card test, the switch, a restart of Hokma, Gateway opened later), the broker row and the accounts of IBKR
+        exist and the file the chat reads is written: the rows were only made by `add`, so a connection that came up any other way had none (task 3732)."""
+        if self._ibkr_watched is session:
+            return
+        self._ibkr_watched = session
+
+        def heard(status) -> None:
+            if status.state == "live" and self.is_enabled(IBKR_ID):
+                threading.Thread(target=self._ibkr_went_live, args=(session,), name="ibkr-rows", daemon=True).start()
+
+        session.add_status_listener(heard)
+
+    def _ibkr_went_live(self, session) -> None:
+        """Worker thread (it blocks on the database and on Gateway): open the rows, then keep the shared file."""
+        deadline = time.monotonic() + 5
+        while not session.is_live and time.monotonic() < deadline:        # the status turns live a moment before the link is usable
+            time.sleep(0.1)
+        try:
+            with self._ibkr_sync_lock:
+                self._open_ibkr_accounts()
+        except Exception as exc:                           # noqa: BLE001  (only the type)
+            log.warning("ibkr accounts were not opened when the session came up: %s", type(exc).__name__)
+        try:
+            from hokma.broker.ibkr import share
+
+            share.start_writer(session)
+        except Exception as exc:                           # noqa: BLE001
+            log.warning("the IBKR share file did not start: %s", type(exc).__name__)
 
     def put_ibkr_login(self, username: object, account: object) -> str:
         """Save the IBKR username and account number in the credential store. Returns only the mask. Nothing is saved when there is no store."""
@@ -374,7 +410,8 @@ class ConnectionService:
         if provider_id == "schwab":
             self._open_schwab_accounts()
         if provider_id == IBKR_ID:
-            self._open_ibkr_accounts()
+            with self._ibkr_sync_lock:
+                self._open_ibkr_accounts()
         return given
 
     def _open_schwab_accounts(self) -> None:

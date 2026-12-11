@@ -116,6 +116,18 @@ def main(argv: list[str] | None = None) -> int:
         return _serve(argv)
 
 
+def _share_ibkr() -> None:
+    """This process has no IB Gateway of its own: its IBKR session reads what the server of Hokma writes (broker/ibkr/share.py), so the chat sees the accounts,
+    positions and orders. Never a reason to fail: without it the chat reads IBKR as not connected."""
+    try:
+        from hokma.broker.ibkr import share
+        from hokma.connections import runtime
+
+        share.install_reader(lambda: [a] if (a := runtime.get_service().ibkr_account()) else [])
+    except Exception as exc:                                      # noqa: BLE001
+        print(f"hokma mcp: no IBKR share: {type(exc).__name__}", file=sys.stderr)
+
+
 def _serve(argv: list[str] | None) -> int:
     args = sys.argv[1:] if argv is None else argv
     data = (arguments(args, "--data") or [""])[0]
@@ -123,6 +135,7 @@ def _serve(argv: list[str] | None) -> int:
         print("no --data", file=sys.stderr)
         return 1
     os.environ["HOKMA_DATA_DIR"] = data
+    _share_ibkr()
     roots, protect = build_roots(args), arguments(args, "--protect") or [data]
     # UTF-8 on both pipes whatever the Windows code page (`-I` ignores PYTHONUTF8): a Spanish or other non-cp1252
     # character used to crash the server and Claude Code answered "the MCP failed" (task 3171).
