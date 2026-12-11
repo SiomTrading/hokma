@@ -852,6 +852,11 @@ def test_scrub_masks_known_identifiers_and_anything_shaped_like_an_account():
     assert "••••0001" in out and "••••0002" in out
 
 
+def test_scrub_masks_a_three_letter_prefix_account():
+    out = ibkr.scrub("Error for DUA000003 and U00005 but DUAB00003 stays")
+    assert "DUA000003" not in out and "U00005" not in out and "••••0003" in out
+
+
 def test_the_session_and_its_records_never_show_an_account_in_their_repr():
     async def go():
         async with Harness() as h:

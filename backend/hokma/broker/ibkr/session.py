@@ -66,7 +66,7 @@ CODE_CLIENT_ID_BUSY = 326
 ORDER_PRIORITY, OTHER_PRIORITY = 0, 1
 OPTION_GENERIC_TICKS = "100,101,106"                      # option volume, open interest, implied volatility
 DEFAULT_GENERIC_TICKS = "221"                              # mark price
-_ACCOUNT_LIKE = re.compile(r"\b[A-Z]{1,2}\d{6,9}\b")
+_ACCOUNT_LIKE = re.compile(r"\b[A-Z]{1,3}\d{5,9}\b")
 
 
 class SessionError(Exception):

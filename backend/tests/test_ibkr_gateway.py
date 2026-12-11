@@ -309,6 +309,12 @@ def test_the_login_goes_to_the_credential_store_and_only_its_mask_comes_back(wor
             refused = client.put("/api/connections/ibkr/login", json=bad, headers=AUTH)
             assert refused.status_code == 422 and refused.json()["detail"]["code"] == "connections.ibkr_bad_login"
         assert ACCOUNT1 in w.ring.items[("hokma-market", "ibkr.login")]                  # a refused login keeps the one that was saved
+        for fine in ("DUA000003", "U0000004", "du000005", "DUA00006", "DU0000007"):    # synthetic: 1 to 3 letters, 5 to 9 digits
+            ok = client.put("/api/connections/ibkr/login", json={"username": USER, "account": fine}, headers=AUTH)
+            assert ok.status_code == 200 and fine not in ok.text, fine
+        for bad in ("DUAB00003", "DUA1234", "DUA1234567890", "D"):
+            refused = client.put("/api/connections/ibkr/login", json={"username": USER, "account": bad}, headers=AUTH)
+            assert refused.status_code == 422, bad
 
 
 def test_without_a_credential_store_nothing_is_saved(world):

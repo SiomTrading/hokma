@@ -17,7 +17,7 @@ KEY_VALUE = re.compile(r"[\x21-\x7e]{4,256}")           # printable ASCII, no sp
 SESSION_SUFFIX = ".session"                              # the OAuth session of a provider: `hokma-market/<id>.session`
 IBKR_LOGIN_ENTRY = "ibkr.login"                          # `hokma-market/ibkr.login`: JSON {"username", "account"}, only to show the mask and check the account
 IBKR_USERNAME = re.compile(r"[A-Za-z0-9_.@-]{3,64}")
-IBKR_ACCOUNT = re.compile(r"[A-Za-z]{1,2}[0-9]{6,9}")
+IBKR_ACCOUNT = re.compile(r"[A-Za-z]{1,3}[0-9]{5,9}")   # 1 to 3 letters (U, DU, DUA...) and 5 to 9 digits
 IBKR_ID = "ibkr"
 
 
