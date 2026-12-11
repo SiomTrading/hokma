@@ -61,34 +61,6 @@ export interface Nt8NewToken {
   token: string;
 }
 
-/** One range of days of a kind of data, as the engine reads it from the files. */
-export interface Nt8Range {
-  from: string;
-  to: string;
-}
-
-/** One contract the AddOn has saved in the local Parquet files. A kind with no data is null. */
-export interface Nt8DataContract {
-  contract: string;
-  root: string;
-  daily: Nt8Range | null;
-  minute: Nt8Range | null;
-  tick: Nt8Range | null;
-  /** ISO UTC of the last data of this contract. */
-  last_ts: string | null;
-  bytes: number;
-}
-
-/** SPEC-041 Adenda C: what GET /api/nt8/data says about the files of NinjaTrader data in this computer. */
-export interface Nt8Data {
-  has_data: boolean;
-  dir: string;
-  total_bytes: number;
-  contracts: Nt8DataContract[];
-  live: { assets: string[]; last_tick: string | null };
-  last_event: { kind: string; detail: string; at: string } | null;
-}
-
 const BASE = "/api/nt8";
 /** Right after a token is made the card looks often: the AddOn is about to connect. */
 export const FAST_MS = 2000;
@@ -97,7 +69,6 @@ export const SLOW_MS = 10000;
 
 export const nt8Api = {
   status: () => api.get<Nt8Status>(BASE + "/status"),
-  data: () => api.get<Nt8Data>(BASE + "/data"),
   createToken: (name: string) => api.post<Nt8NewToken>(BASE + "/tokens", name === "" ? {} : { name }),
   revokeToken: (id: string) => api.delete<{ status: string }>(BASE + "/tokens/" + encodeURIComponent(id)),
   applyNetwork: (allowOthers: boolean, ips: string[]) => api.put<Nt8Network>(BASE + "/network", { allow_others: allowOthers, ips }),
@@ -115,46 +86,6 @@ function errorText(cause: unknown, t: Translate): string {
 /** The IPs the owner typed: separated by commas, spaces or semicolons. The engine checks them again. */
 export function parseIps(text: string): string[] {
   return text.split(/[\s,;]+/).filter(Boolean);
-}
-
-const two = (n: number) => String(n).padStart(2, "0");
-
-/** hh:mm:ss in the time of this PC, from an ISO UTC text; "?" when it is not a date. */
-export function localTime(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "?";
-  return two(d.getHours()) + ":" + two(d.getMinutes()) + ":" + two(d.getSeconds());
-}
-
-/** AAAA-MM-DD hh:mm:ss in the time of this PC, from an ISO UTC text. */
-export function localDateTime(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "?";
-  return d.getFullYear() + "-" + two(d.getMonth() + 1) + "-" + two(d.getDate()) + " " + localTime(iso);
-}
-
-/** B, KB, MB or GB from a number of bytes. */
-export function humanBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes < 1024) return Math.max(0, Math.round(bytes || 0)) + " B";
-  const units = ["KB", "MB", "GB"];
-  let value = bytes / 1024;
-  let i = 0;
-  while (value >= 1024 && i < units.length - 1) {
-    value /= 1024;
-    i += 1;
-  }
-  return value.toFixed(1) + " " + units[i];
-}
-
-/** One line per contract: only the kinds that have data. */
-export function contractText(item: Nt8DataContract, t: Translate): string {
-  const parts: string[] = [];
-  if (item.daily) parts.push(t("nt8.data.daily", { from: item.daily.from, to: item.daily.to }));
-  if (item.minute) parts.push(t("nt8.data.minute", { from: item.minute.from, to: item.minute.to }));
-  if (item.tick) parts.push(t("nt8.data.tick", { from: item.tick.from, to: item.tick.to }));
-  if (item.last_ts) parts.push(t("nt8.data.last", { when: localDateTime(item.last_ts) }));
-  parts.push(humanBytes(item.bytes));
-  return item.contract + ": " + parts.join(", ");
 }
 
 function activationText(status: Nt8Status | null, t: Translate, locale: string): string {
@@ -197,8 +128,6 @@ export function Nt8Card() {
   const { t, locale } = useI18n();
   const formId = useId();
   const [status, setStatus] = useState<Nt8Status | null>(null);
-  const [data, setData] = useState<Nt8Data | null>(null);
-  const [dirCopied, setDirCopied] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -225,12 +154,6 @@ export function Nt8Card() {
           setOthers(value.network.allow_others); // what the engine has, until the owner starts to type
           setIpsText(value.network.ips.join(", "));
         }
-      },
-      () => undefined,
-    );
-    nt8Api.data().then(
-      (value) => {
-        if (alive.current && typeof value?.has_data === "boolean") setData(value);
       },
       () => undefined,
     );
@@ -296,16 +219,6 @@ export function Nt8Card() {
       setCopied(true);
     } catch {
       setCopied(false); // the token stays on screen, selectable: the owner can copy it by hand
-    }
-  };
-
-  const copyDir = async () => {
-    if (!data) return;
-    try {
-      await navigator.clipboard.writeText(data.dir);
-      setDirCopied(true);
-    } catch {
-      setDirCopied(false); // the path stays on screen, selectable
     }
   };
 
@@ -461,54 +374,6 @@ export function Nt8Card() {
     </section>
   );
 
-  const dataBlock = data ? (
-    <section className="nt8-block" aria-label={t("nt8.data.title")} data-testid="nt8-data">
-      <strong className="nt8-strong">{t("nt8.data.title")}</strong>
-      {!data.has_data ? (
-        <p className="p" data-testid="nt8-data-empty">
-          {t("nt8.data.empty")}
-        </p>
-      ) : (
-        <ul className="nt8-teams">
-          {(data.contracts ?? []).map((item) => (
-            <li key={item.contract} className="nt8-small" data-testid={"nt8-data-" + item.contract}>
-              {contractText(item, t)}
-            </li>
-          ))}
-        </ul>
-      )}
-      {data.live && data.live.assets.length > 0 ? (
-        <p className="nt8-small" data-testid="nt8-data-live">
-          {data.live.last_tick
-            ? t("nt8.data.live", { assets: data.live.assets.join(", "), time: localTime(data.live.last_tick) })
-            : t("nt8.data.live.notick", { assets: data.live.assets.join(", ") })}
-        </p>
-      ) : null}
-      {data.last_event ? (
-        <p className="nt8-small" data-testid="nt8-data-event">
-          {data.last_event.detail
-            ? t("nt8.data.event", { kind: data.last_event.kind, detail: data.last_event.detail, when: localDateTime(data.last_event.at) })
-            : t("nt8.data.event.nodetail", { kind: data.last_event.kind, when: localDateTime(data.last_event.at) })}
-        </p>
-      ) : null}
-      {data.dir ? (
-        <div className="nt8-actions">
-          <span className="nt8-small" data-testid="nt8-data-dir">
-            {t("nt8.data.dir", { dir: data.dir })}
-          </span>
-          <Button size="sm" variant="ghost" onClick={() => void copyDir()} data-testid="nt8-data-copy">
-            {t("nt8.data.copy")}
-          </Button>
-          {dirCopied ? (
-            <span className="nt8-small" role="status" data-testid="nt8-data-copied">
-              {t("nt8.data.copied")}
-            </span>
-          ) : null}
-        </div>
-      ) : null}
-    </section>
-  ) : null;
-
   const attempts = network ? attemptsText(network, t) : null;
   const networkBlock = network ? (
     <section className="nt8-block" aria-label={t("nt8.net.title")} data-testid="nt8-network">
@@ -601,12 +466,6 @@ export function Nt8Card() {
         {errorLine}
         <hr className="nt8-split" />
         {teamsBlock}
-        {dataBlock ? (
-          <>
-            <hr className="nt8-split" />
-            {dataBlock}
-          </>
-        ) : null}
         <hr className="nt8-split" />
         {addonBlock}
         <hr className="nt8-split" />
