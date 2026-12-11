@@ -32,9 +32,7 @@ class ForbiddenFill(SpecError):
 
 @dataclass(frozen=True)
 class FillRules:
-    next_open_ticks: int = 1          # decided at bar N close, filled at bar N+1 open plus ticks against (B-05)
-    stop_first: bool = True           # stop and target in the same bar: the stop fills (B-06)
-    gap_fills_at_open: bool = True    # a stop crossed by a gap fills at the open, not at the stop (L-13)
+    next_open_ticks: int = 1          # decided at bar N close, filled at bar N+1 open plus the ticks of slippage against (B-05): zero or more, the one slippage setting
     model: Literal["one_tick", "probabilistic"] = "one_tick"   # "best_price" is forbidden (N-09)
     reject_prob: float = 0.0          # robustness runs only (V-06)
     trade_on_close: bool = False      # filling at the close of the signal bar is forbidden (B-15)
@@ -44,10 +42,8 @@ class FillRules:
             raise ForbiddenFill("filling at the close of the signal bar is forbidden: the order fills at the next open")
         if self.model not in ("one_tick", "probabilistic"):
             raise ForbiddenFill(f"fill model {self.model!r} is not allowed: a best price fill is forbidden")
-        if not self.stop_first or not self.gap_fills_at_open:
-            raise ForbiddenFill("the optimistic fill rules (target before stop, stop filled at its price through a gap) are forbidden")
-        if not isinstance(self.next_open_ticks, int) or isinstance(self.next_open_ticks, bool) or self.next_open_ticks < 1:
-            raise ForbiddenFill("a fill at the next open needs at least one tick against")
+        if not isinstance(self.next_open_ticks, int) or isinstance(self.next_open_ticks, bool) or self.next_open_ticks < 0:
+            raise SpecError("the slippage of a fill is zero or more ticks against")
         if not 0.0 <= float(self.reject_prob) < 1.0:
             raise SpecError("reject_prob is in [0, 1)")
 

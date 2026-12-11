@@ -132,6 +132,14 @@ def schema_of(defs: tuple[ParamDef, ...]) -> ParamSchema:
     return ParamSchema(tuple(Param(d.name, d.kind, d.coerce(d.default), d.min, d.max) for d in defs))
 
 
+def axes_of(defs: tuple[ParamDef, ...]) -> tuple[Any, ...]:
+    """PARAMS as the axes of the panel Configuration: one axis for each parameter, from min to max by step. It is a list to show and edit, not a space to run: the cap of
+    combinations belongs to the grid that is asked to run (`space_of`), never to the list of the parameters (a strategy with four parameters passes the cap easily)."""
+    from hokma.backtest.optimize import Axis
+
+    return tuple(Axis(d.name, d.kind, d.min, d.max, d.step) for d in defs)
+
+
 def space_of(defs: tuple[ParamDef, ...], names: tuple[str, ...] | None = None) -> Any:
     """PARAMS as the search space of the optimizer: one axis for each parameter, from min to max by step. `names` keeps only some of them."""
     from hokma.backtest.optimize import Axis, ParamSpace

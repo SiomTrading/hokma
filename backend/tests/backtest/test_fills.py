@@ -2,8 +2,9 @@
 
 Every expected value is the hand computed one of the fixture (real NQ bars, tick 0.25, multiplier 20, 2.25 USD per side per contract):
   T1  buy 25637.50 (open 25637.25 + 1 tick), sell 25642.75 (open 25643.00 - 1 tick): (25642.75 - 25637.50) * 20 - 4.50 = 100.50
-  T2  entry open 25471.75, stop and target 5 points away, the bar of 05:06 (high 25478.50, low 25465.25) touches both:
-      long stop 25466.75 fills at 25466.50: (25466.50 - 25472.00) * 20 - 4.50 = -114.50
+  T2  entry open 25471.75, stop and target 5 points away, the bar of 05:06 (open 25472.25, high 25478.50, low 25465.25) reaches both. The NinjaTrader 8 path goes first to
+      the extreme nearest to the open, the high (6.25 away, the low is 7.00 away), so for the long the target is crossed before the stop and for the short the stop is touched first:
+      long target 25476.75 fills at its price: (25476.75 - 25472.00) * 20 - 4.50 = 90.50
       short stop 25476.75 fills at 25477.00: (25471.50 - 25477.00) * 20 - 4.50 = -114.50
   T3  short at 25218.25, stop 25228.50, Sunday open 25320.75 fills the stop at 25321.00: (25218.25 - 25321.00) * 20 - 4.50 = -2059.50
   T4  buy 25552.00 (open 25551.75 + 1 tick), sell 25549.75: (25549.75 - 25552.00) * 20 - 4.50 = -49.50
@@ -14,7 +15,7 @@ import pytest
 
 from backtest.support import MULT, TICK, bars_of, expected, requires_engine, scenario_run, spec
 from hokma.backtest import fills
-from hokma.backtest.fills import ExitChoice, Order, Resolution, resolve, stop_first, stop_price
+from hokma.backtest.fills import ExitChoice, Order, Resolution, first_exit, resolve, stop_price
 from hokma.backtest.spec import FillRules, ForbiddenFill, SpecError
 from hokma.backtest.ticks import Bar
 
@@ -61,28 +62,30 @@ def test_the_stop_is_measured_from_the_entry_fill_reference_and_never_from_the_c
         stop_price("long", entry_bar.open, D(0))
 
 
-def test_t2_both_levels_inside_the_bar_the_stop_fills_for_the_long_and_for_the_short():
+def test_t2_both_levels_inside_the_bar_the_path_of_the_bar_decides_which_one_fills():
     both = bar_at("T2", "05:06")
-    assert both.high >= D("25476.75") and both.low <= D("25466.75")
-    long_exit = stop_first("long", D("25466.75"), D("25476.75"), both)
-    short_exit = stop_first("short", D("25476.75"), D("25466.75"), both)
-    assert long_exit == short_exit == ExitChoice("stop", ambiguous=True, at_open=False)
-    long_fill = fills.by_order_type(Order("stop", "sell", trigger=D("25466.75")), both, RULES, TICK)
+    assert both.high >= D("25476.75") and both.low <= D("25466.75") and both.high - both.open < both.open - both.low        # the high is the nearest extreme: it comes first
+    long_exit = first_exit("long", D("25466.75"), D("25476.75"), both)
+    short_exit = first_exit("short", D("25476.75"), D("25466.75"), both)
+    assert long_exit == ExitChoice("target", ambiguous=True, at_open=False)
+    assert short_exit == ExitChoice("stop", ambiguous=True, at_open=False)
+    long_fill = fills.by_order_type(Order("limit", "sell", limit=D("25476.75")), both, RULES, TICK)
     short_fill = fills.by_order_type(Order("stop", "buy", trigger=D("25476.75")), both, RULES, TICK)
-    assert long_fill.price == D("25466.50") and short_fill.price == D("25477.00")
-    assert pnl("long", D("25472.00"), long_fill.price) == pnl("short", D("25471.50"), short_fill.price) == D("-114.50")
+    assert long_fill.price == D("25476.75") and short_fill.price == D("25477.00")
+    assert pnl("long", D("25472.00"), long_fill.price) == D("90.50") and pnl("short", D("25471.50"), short_fill.price) == D("-114.50")
 
 
-def test_stop_first_gap_and_single_touch_cases():
+def test_first_exit_gap_and_single_touch_cases():
     bar = Bar(bar_at("T2", "05:06").ts, D("100"), D("102"), D("99"), D("101"))
-    assert stop_first("long", D("98"), D("103"), bar) == ExitChoice(None)
-    assert stop_first("long", D("99"), D("103"), bar) == ExitChoice("stop")
-    assert stop_first("long", D("98"), D("102"), bar) == ExitChoice("target")
-    assert stop_first("short", D("103"), D("98"), bar) == ExitChoice(None)
+    assert first_exit("long", D("98"), D("103"), bar) == ExitChoice(None)
+    assert first_exit("long", D("99"), D("103"), bar) == ExitChoice("stop")
+    assert first_exit("long", D("98"), D("101.5"), bar) == ExitChoice("target")
+    assert first_exit("long", D("98"), D("102"), bar) == ExitChoice(None)                       # the high only touches the target: a limit needs a cross
+    assert first_exit("short", D("103"), D("98"), bar) == ExitChoice(None)
     gap_down = Bar(bar.ts, D("95"), D("96"), D("94"), D("95"))
-    assert stop_first("long", D("98"), D("103"), gap_down) == ExitChoice("stop", at_open=True)
+    assert first_exit("long", D("98"), D("103"), gap_down) == ExitChoice("stop", at_open=True)
     gap_up = Bar(bar.ts, D("104"), D("105"), D("103"), D("104"))
-    assert stop_first("long", D("98"), D("103"), gap_up) == ExitChoice("target", at_open=True)
+    assert first_exit("long", D("98"), D("103"), gap_up) == ExitChoice("target", at_open=True)
 
 
 def test_t3_a_stop_crossed_by_the_sunday_gap_fills_at_the_open_plus_one_tick():
@@ -146,42 +149,41 @@ def kinds_prices(points):
     return [(p.kind, str(p.price)) for p in points]
 
 
-def test_the_ticks_of_the_t2_bar_put_the_stop_before_the_target_for_the_long_and_for_the_short():
+def test_the_ticks_of_the_t2_bar_follow_the_path_of_ninjatrader_8_for_the_long_and_for_the_short():
     from hokma.backtest.ticks import bar_to_ticks
-    both = bar_at("T2", "05:06")                  # open 25472.25, high 25478.50, low 25465.25, close 25477.50
-    long = bar_to_ticks(both, side="long", stop=D("25466.75"), target=D("25476.75"))
-    assert kinds_prices(long) == [("open", "25472.25"), ("stop", "25466.75"), ("low", "25465.25"), ("target", "25476.75"),
-                                  ("high", "25478.50"), ("close", "25477.50")]
-    short = bar_to_ticks(both, side="short", stop=D("25476.75"), target=D("25466.75"))
-    assert kinds_prices(short) == [("open", "25472.25"), ("stop", "25476.75"), ("high", "25478.50"), ("target", "25466.75"),
-                                   ("low", "25465.25"), ("close", "25477.50")]
-    for points in (long, short):
-        assert [p.offset_ns for p in points] == sorted(p.offset_ns for p in points) and len({p.offset_ns for p in points}) == len(points)
-        assert points[-1].offset_ns < 60 * 10**9
+    both = bar_at("T2", "05:06")                  # open 25472.25, high 25478.50, low 25465.25, close 25477.50: the high is nearer to the open
+    expected_path = [("open", "25472.25"), ("target", "25476.75"), ("high", "25478.50"), ("target", "25476.75"), ("stop", "25466.75"), ("low", "25465.25"),
+                     ("stop", "25466.75"), ("target", "25476.75"), ("close", "25477.50")]
+    assert kinds_prices(bar_to_ticks(both, stop=D("25466.75"), target=D("25476.75"))) == expected_path
+    short = [(("stop" if kind == "target" else "target" if kind == "stop" else kind), price) for kind, price in
+             kinds_prices(bar_to_ticks(both, stop=D("25476.75"), target=D("25466.75")))]
+    assert short == [(kind, price) for kind, price in expected_path]               # the same prices in the same order: the path never depends on the side
+    points = bar_to_ticks(both, stop=D("25466.75"), target=D("25476.75"))
+    assert [p.offset_ns for p in points] == sorted(p.offset_ns for p in points) and len({p.offset_ns for p in points}) == len(points)
+    assert points[-1].offset_ns < 60 * 10**9
 
 
-def test_the_ticks_of_a_bar_skip_levels_outside_the_range_and_the_extremes_follow_the_position():
+def test_the_ticks_of_a_bar_skip_levels_outside_the_range_and_the_extremes_follow_the_open():
     from hokma.backtest.ticks import bar_to_ticks
-    bar = bar_at("T2", "05:05")                   # open 25471.75, high 25475.75, low 25471.00, close 25473.25
-    flat = bar_to_ticks(bar, side=None)
+    bar = bar_at("T2", "05:05")                   # open 25471.75, high 25475.75, low 25471.00, close 25473.25: the low is nearer
+    flat = bar_to_ticks(bar)
     assert kinds_prices(flat) == [("open", "25471.75"), ("low", "25471.00"), ("high", "25475.75"), ("close", "25473.25")]
-    out_of_range = bar_to_ticks(bar, side="long", stop=D("25466.75"), target=D("25476.75"))
+    out_of_range = bar_to_ticks(bar, stop=D("25466.75"), target=D("25476.75"))
     assert [p.kind for p in out_of_range] == ["open", "low", "high", "close"]
-    on_open = bar_to_ticks(bar, side="long", stop=bar.open)                              # a level equal to the open gets no tick of its own
+    on_open = bar_to_ticks(bar, stop=bar.open)                                           # a level equal to the open gets no tick of its own
     assert [p.kind for p in on_open] == ["open", "low", "high", "close"]
-    assert [p.kind for p in bar_to_ticks(bar, side="short")][:3] == ["open", "high", "low"]
-    assert kinds_prices(bar_to_ticks(bar, side="long", fast=True)) == [("open", "25471.75")]
+    assert kinds_prices(bar_to_ticks(bar, fast=True)) == [("open", "25471.75")]
     with pytest.raises(ValueError):
-        bar_to_ticks(bar, side=None, span_ns=10)
+        bar_to_ticks(bar, span_ns=10)
     with pytest.raises(ValueError):
         Bar(bar.ts, D("100"), D("99"), D("98"), D("100"))
 
 
-def test_one_implementation_each_for_the_stop_rule_and_the_market_fill():
-    """V-12 is the stop_first of B-06 and L-12 is the resolve of B-05: the engine wrapper imports the very same functions."""
+def test_one_implementation_each_for_the_exit_rule_and_the_market_fill():
+    """V-12 is the first_exit of B-06 (the NinjaTrader 8 path decides) and L-12 is the resolve of B-05: the engine wrapper imports the very same functions."""
     from hokma.backtest import _lib
-    assert _lib.stop_first is fills.stop_first and _lib.protective_levels is fills.protective_levels and _lib.reject_prob is fills.reject_prob
-    assert fills.resolve is resolve and fills.by_order_type.__module__ == fills.stop_first.__module__ == "hokma.backtest.fills"
+    assert _lib.first_exit is fills.first_exit and _lib.protective_levels is fills.protective_levels and _lib.reject_prob is fills.reject_prob
+    assert fills.resolve is resolve and fills.by_order_type.__module__ == fills.first_exit.__module__ == "hokma.backtest.fills"
 
 
 # --- N-09: the model catalog and V-06: reject_prob ---------------------------------------------------------------------------------------
@@ -191,10 +193,11 @@ def test_the_best_price_model_is_forbidden_and_the_catalog_matches_the_spec():
         FillRules(model="best_price")
     assert err.value.code == "forbidden_fill"
     assert set(fills.MODELS) == {"one_tick", "probabilistic"} and set(fills.FORBIDDEN_MODELS).isdisjoint(fills.MODELS)
-    with pytest.raises(ForbiddenFill):
-        FillRules(stop_first=False)
-    with pytest.raises(ForbiddenFill):
-        FillRules(next_open_ticks=0)
+    with pytest.raises(TypeError):
+        FillRules(stop_first=False)                                  # there is one fill model, the one of NinjaTrader 8: no option to turn it off
+    assert FillRules(next_open_ticks=0).next_open_ticks == 0         # the slippage is a setting and zero is allowed
+    with pytest.raises(SpecError):
+        FillRules(next_open_ticks=-1)
 
 
 def test_the_probabilistic_model_repeats_with_a_fixed_seed_and_never_pays_more_than_one_tick():
@@ -245,13 +248,13 @@ def test_t4_through_the_engine_enters_25552_and_exits_25549_75():
 
 
 @requires_engine
-@pytest.mark.parametrize("side,entry,exit_", [("long", "25472.00", "25466.50"), ("short", "25471.50", "25477.00")])
-def test_t2_through_the_engine_fills_the_stop_and_never_the_target(side, entry, exit_):
+@pytest.mark.parametrize("side,entry,exit_,kind,pnl_", [("long", "25472.00", "25476.75", "target", "90.50"), ("short", "25471.50", "25477.00", "stop", "-114.50")])
+def test_t2_through_the_engine_fills_the_level_that_the_path_reaches_first(side, entry, exit_, kind, pnl_):
     out, _ = scenario_run("T2", side)
     assert out.mode == "ticks" and out.ambiguous_bars == 1
-    assert [f.kind for f in out.fills] == ["entry", "stop"]
-    assert [f.price for f in out.fills] == [D(entry), D(exit_)] and out.realized_pnl_usd == D("-114.50")
-    assert out.fills[1].reference == (D("25466.75") if side == "long" else D("25476.75"))     # measured from the entry open, not the close
+    assert [f.kind for f in out.fills] == ["entry", kind]
+    assert [f.price for f in out.fills] == [D(entry), D(exit_)] and out.realized_pnl_usd == D(pnl_)
+    assert out.fills[1].reference == (D("25476.75") if (side, kind) in (("long", "target"), ("short", "stop")) else D("25466.75"))     # measured from the entry open, not the close
 
 
 @requires_engine
@@ -262,7 +265,7 @@ def test_t3_through_the_engine_fills_the_gap_at_the_sunday_open_plus_one_tick():
 
 
 @requires_engine
-@pytest.mark.parametrize("name,side", [("T1", "long"), ("T4", "long"), ("T2", "long"), ("T2", "short"), ("T3", "short")])
+@pytest.mark.parametrize("name,side", [("T1", "long"), ("T4", "long"), ("T2", "short"), ("T3", "short")])
 def test_the_engine_fills_are_the_prices_of_the_pure_rules(name, side):
     """Identity of the two paths: what the engine filled is what resolve and by_order_type say for the same bars."""
     out, bars = scenario_run(name, side)
@@ -277,9 +280,10 @@ def test_the_engine_fills_are_the_prices_of_the_pure_rules(name, side):
 
 
 @requires_engine
-def test_control_the_engine_default_order_of_the_bar_fills_the_target_first():
-    """With the bars alone, in the order the engine uses by default, T2 fills the target before the stop: the optimistic error that
-    the synthetic ticks of ticks.py correct. If a new engine version changes this, the test says so."""
+def test_control_the_engine_default_order_of_the_bar_and_the_path_of_ninjatrader_8_agree_on_the_t2_long():
+    """With the bars alone, in the order the engine uses by default, T2 fills the target before the stop. The high is the extreme nearest to the open of that bar, so the path of
+    NinjaTrader 8 reaches the target first too: the two orders agree on this bar (on a bar whose low is the nearest extreme they do not, and the path wins).
+    If a new engine version changes the default order, the test says so."""
     from backtest.support import bars_of as get
     from hokma.backtest import _lib
     from hokma.backtest.fills import Decision
@@ -292,7 +296,7 @@ def test_control_the_engine_default_order_of_the_bar_fills_the_target_first():
     exits = [f for f in default.fills if f.kind in ("stop", "target")]
     assert exits[0].kind == "target"
     corrected = _lib.run_bars(feed="ticks", **kw)
-    assert [f.kind for f in corrected.fills] == ["entry", "stop"]
+    assert [f.kind for f in corrected.fills] == ["entry", "target"]
 
 
 @requires_engine

@@ -91,14 +91,14 @@ def test_the_target_moves_with_the_fill_too():
 
 
 @requires_engine
-def test_a_target_that_the_market_only_touches_fills_at_its_price_in_that_bar_never_better_and_never_a_tick_later():
-    for high in ("20060", "20061"):                                                          # touched exactly, and traded through by a tick
+def test_a_target_fills_at_its_price_in_the_bar_that_crosses_it_never_better_and_never_when_it_is_only_touched():
+    for high, filled_in in (("20060", 4), ("20061", 3)):                                      # touched exactly (NinjaTrader 8 does not fill it: the bar that crosses it does), and traded through by a tick
         bars = [bar(0, "20000", "20001", "19999", "20000"), bar(1, "20010", "20020", "20005", "20015"), bar(2, "20015", "20052", "20012", "20040"),
                 bar(3, "20040", high, "20038", "20050"), bar(4, "20050", "20070", "20045", "20065")]
         out = run(bars, {0: long_entry()})
         trade = out.trades[0]
         assert (trade.exit_tag, trade.entry_price, trade.exit_price, trade.pnl_usd) == ("target", D("20010.25"), D("20060"), D("990.50"))    # +49.75 pts x 20 - 9 of commissions
-        assert out.priced[-1].bar_index == 3                                                  # the bar that touched it, not the next one
+        assert out.priced[-1].bar_index == filled_in
 
 
 @requires_engine
@@ -106,7 +106,7 @@ def test_a_target_crossed_by_a_gap_fills_at_its_price_and_a_short_target_is_the_
     bars = [bar(0, "20000", "20001", "19999", "20000"), bar(1, "20010", "20020", "20005", "20015"), bar(2, "20070", "20080", "20065", "20075")]
     trade = run(bars, {0: long_entry()}).trades[0]
     assert (trade.exit_tag, trade.exit_price, trade.pnl_usd) == ("target", D("20060"), D("990.50"))                   # the open was better: the run keeps the target price
-    bars = [bar(0, "20000", "20001", "19999", "20000"), bar(1, "19990", "19995", "19980", "19985"), bar(2, "19985", "19990", "19940", "19945")]
+    bars = [bar(0, "20000", "20001", "19999", "20000"), bar(1, "19990", "19995", "19980", "19985"), bar(2, "19985", "19990", "19939.75", "19945")]
     trade = run(bars, {0: short_entry()}).trades[0]
     assert (trade.entry_price, trade.exit_tag, trade.exit_price) == (D("19989.75"), "target", D("19940"))
 

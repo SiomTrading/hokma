@@ -10,6 +10,7 @@ import hashlib
 import json
 import math
 import os
+from bisect import bisect_left, bisect_right
 from collections import deque
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -133,8 +134,26 @@ class BarRange:
     low: Decimal
 
 
+class BarRanges(Sequence):
+    """The ranges (time, high, low) of a list of bars, made when they are read: the bars of ten years of minutes are never turned into millions of ranges at once."""
+
+    def __init__(self, bars: Sequence[Any]) -> None:
+        self._bars = bars
+
+    def __len__(self) -> int:
+        return len(self._bars)
+
+    def __getitem__(self, item: Any) -> Any:
+        if isinstance(item, slice):
+            return [BarRange(b.ts, b.high, b.low) for b in self._bars[item]]
+        b = self._bars[item]
+        return BarRange(b.ts, b.high, b.low)
+
+
 def ambiguous_bars(bars: Iterable[BarRange], *, side: Literal["long", "short"], stop: Decimal, target: Decimal) -> tuple[datetime, ...]:
-    """Dates of the bars whose range reaches both the stop and the target: the order inside the bar is unknown, so each one is reported.
+    """Dates of the bars whose range reaches both the stop and the target. The path of the price inside the bar is the one of NinjaTrader 8 (the extreme nearest to the
+    open first, `ticks.walk`) and it decides which of the two fills; the bar is reported anyway, so the owner sees how many results depend on that rule. A target counts when the
+    range crosses it (a limit order does not fill on a touch), a stop when the range touches it.
 
     A long has its stop below and its target above; a short the other way round. A stop on the wrong side of the target is an error.
     """
@@ -145,7 +164,7 @@ def ambiguous_bars(bars: Iterable[BarRange], *, side: Literal["long", "short"], 
     found = []
     for bar in bars:
         hit_stop = bar.low <= stop if side == "long" else bar.high >= stop
-        hit_target = bar.high >= target if side == "long" else bar.low <= target
+        hit_target = bar.high > target if side == "long" else bar.low < target
         if hit_stop and hit_target:
             found.append(bar.at)
     return tuple(found)
@@ -193,7 +212,8 @@ def _avg(parts: Sequence[tuple[Decimal, Decimal]]) -> Decimal:
 
 
 def _window(bars: Sequence[BarRange], start: datetime, end: datetime | None) -> list[BarRange]:
-    inside = [b for b in bars if b.at >= start and (end is None or b.at <= end)]
+    at = lambda b: b.at                                                   # noqa: E731 - the bars are in time order: two bisections, not a scan of every bar for every trade
+    inside = bars[bisect_left(bars, start, key=at): len(bars) if end is None else bisect_right(bars, end, key=at)]
     if not inside:
         raise ResultError("no_bars", "a trade needs the bars it lived through: with none, MAE and MFE would be zero")
     return inside

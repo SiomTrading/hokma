@@ -72,14 +72,23 @@ def inspect_bar_quality(rows: Sequence[Mapping[str, Any]]) -> BarQuality:
 def drop_invalid_bars(frame: pd.DataFrame) -> tuple[pd.DataFrame, BarQuality]:
     """The frame without the rows that have a bad OHLC, and the quality report of the original rows. Rows are never
     repaired or filled."""
-    rows = []
-    for stamp, row in frame.iterrows():
-        record = {name: row.get(name) for name in OHLC_FIELDS}
-        record["date"] = stamp.isoformat() if hasattr(stamp, "isoformat") else str(stamp)
-        rows.append(record)
-    report = inspect_bar_quality(rows)
-    keep = np.array([not invalid_ohlc_fields(r) for r in rows], dtype=bool)
-    return frame.loc[keep].copy(), report
+    # One pass over the columns, never a row at a time: ten years of minutes are millions of rows. The rule is the one of `invalid_ohlc_fields`.
+    values = frame.reindex(columns=list(OHLC_FIELDS)).apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float)
+    o, h, lo, c = (values[:, k] for k in range(4))
+    broken = ~np.isfinite(values) | (values <= 0)
+    any_broken = broken.any(axis=1)
+    with np.errstate(invalid="ignore"):
+        high_bad = ~any_broken & (h < np.maximum.reduce([o, c, lo]))
+        low_bad = ~any_broken & (lo > np.minimum.reduce([o, c, h]))
+    invalid = any_broken | high_bad | low_bad
+    count = int(invalid.sum())
+    if count == 0:
+        return frame.copy(), BarQuality("fetched_window_before_count", len(frame), 0, None, (), None)
+    last = int(np.flatnonzero(invalid)[-1])
+    fields = [name for name, bad in zip(OHLC_FIELDS, broken[last]) if bad] if any_broken[last] else [name for name, bad in (("high", high_bad[last]), ("low", low_bad[last])) if bad]
+    stamp = frame.index[last]
+    report = BarQuality("fetched_window_before_count", len(frame), count, stamp.isoformat() if hasattr(stamp, "isoformat") else str(stamp), tuple(fields), "missing_or_invalid_ohlc")
+    return frame.loc[~invalid].copy(), report
 
 
 # ---------------------------------------------------------------------------------------------------- ECT-067

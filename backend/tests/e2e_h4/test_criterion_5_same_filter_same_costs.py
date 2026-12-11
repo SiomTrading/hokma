@@ -75,7 +75,7 @@ def test_the_strategy_is_not_changed_between_the_backtest_and_the_simulated_brok
     in_backtest = Recorded(NQ)
     result = backtest.run(spec(bars), services=services_of(bars, ready.db, tmp_path, in_backtest))
     (trade,) = result.trades
-    assert trade.pnl_usd == D("-114.50") and trade.costs_usd == D("4.50")                                   # the fill of the backtest, 2.25 a side
+    assert trade.pnl_usd == D("90.50") and trade.costs_usd == D("4.50")                                    # the fill of the backtest (the target of the long, the high is nearer the open), 2.25 a side
     asked = in_backtest.emitted[0]
     on_the_desk = replay_one(LIVE_NQ)
     assert type(asked) is type(on_the_desk) and replace(asked, contract_id=LIVE_NQ) == on_the_desk            # the same strategy asks for the same order

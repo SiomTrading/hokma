@@ -54,8 +54,12 @@ def test_the_extra_codes_are_stable_and_the_ones_of_h1_are_kept():
 
 def test_a_forbidden_fill_and_a_bar_that_is_not_an_interval_are_classified(db):
     series = bars(60)
-    for fill in ({"trade_on_close": True}, {"model": "best_price"}, {"stop_first": False}, {"gap_fills_at_open": False}, {"next_open_ticks": 0}):
+    for fill in ({"trade_on_close": True}, {"model": "best_price"}):
         assert failed("backtest_run", run_args(series, fill=fill, slippage_ticks=1))["error_code"] == "forbidden_fill", fill
+    for fill in ({"stop_first": False}, {"gap_fills_at_open": False}):                       # there is one fill model, the one of NinjaTrader 8: the old switches no longer exist
+        assert failed("backtest_run", run_args(series, fill=fill, slippage_ticks=1))["error_code"] == "bad_input", fill
+    zero = ok("backtest_run", run_args(series, fill={"next_open_ticks": 0}, slippage_ticks=0))       # the slippage is a setting: zero is allowed, the spec passes and the run reaches the data stage
+    assert "failed_stage:data" in zero["warnings"]
     not_a_bar = failed("backtest_run", run_args(series, bar="nonsense"))
     assert not_a_bar["error_code"] == "bad_input" and "time interval" in not_a_bar["message"]
     run_schema = {d["name"]: d for d in hokma_tools.definitions()}["backtest_run"]["inputSchema"]["properties"]["bar"]

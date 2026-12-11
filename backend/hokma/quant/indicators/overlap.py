@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 
 from hokma.quant.indicators import _lib
-from hokma.quant.indicators._common import indicator
+from hokma.quant.indicators._common import indicator, nt8_ema
 
 _PIECE = ("FT-079",)
 _O = _lib.ta_overlap
@@ -23,9 +23,9 @@ def sma(frame: pd.DataFrame, window: int) -> pd.Series:
 
 
 @indicator("ema", _PIECE, ("close",), unit="price", defaults={"window": 21},
-           summary="Exponential moving average of the close, seeded with the simple average of the first window.")
+           summary="Exponential moving average of the close as NinjaTrader 8 computes it: the first value is the first close and each next one is close * 2/(1+n) + previous * (1 - 2/(1+n)).")
 def ema(frame: pd.DataFrame, window: int) -> pd.Series:
-    return _O.get_exponential_moving_average(frame["close"], window)
+    return nt8_ema(frame["close"], window)
 
 
 @indicator("wma", _PIECE, ("close",), unit="price", defaults={"window": 20},

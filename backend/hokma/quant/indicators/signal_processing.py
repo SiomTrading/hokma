@@ -22,7 +22,7 @@ import pandas as pd
 from hokma.quant import helpers, limits, registry
 from hokma.quant.errors import BadInput
 from hokma.quant.indicators import _lib
-from hokma.quant.indicators._common import build, check_last_n, empty, series_value
+from hokma.quant.indicators._common import build, check_last_n, empty, nt8_ema, series_value
 from hokma.quant.types import QuantResult
 
 _PIECE = ("ECT-016",)
@@ -154,7 +154,7 @@ def apply_filter(method: str, x: pd.Series, **p: Any) -> pd.Series:
     if method == "sma":
         return o.get_moving_average(x, int(p.get("window", 20)))
     if method == "ema":
-        return o.get_exponential_moving_average(x, int(p.get("window", 20)))
+        return nt8_ema(x, int(p.get("window", 20)))
     if method == "wma":
         return o.get_weighted_moving_average(x, int(p.get("window", 20)))
     if method == "hull":

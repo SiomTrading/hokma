@@ -211,6 +211,28 @@ def stop_first(next_low: float, stop: float, entry: float) -> bool:
     return next_low <= stop <= entry
 
 
+# ---------------------------------------------------------------------------------------------- the exponential moving average
+def nt8_ema(values: Any, window: int) -> Any:
+    """The exponential moving average of NinjaTrader 8, the only one of Hokma: `c1 = 2 / (1 + n)`, the first value is the first close and every next one is
+    `close * c1 + (1 - c1) * previous`, in that order of operations. It has a value from the first bar (no simple average seed, no empty first `n - 1` bars), so a
+    cross of two averages falls on the same bar as in NinjaTrader 8. A Series gives a Series with its index, anything else a numpy array. A missing close gives a
+    missing value and the average goes on from the last one it had."""
+    if isinstance(window, bool) or not isinstance(window, (int, np.integer)) or window < 1:
+        raise BadInput("an exponential average window is a whole number of at least 1")
+    x = np.asarray(values, dtype=float)
+    out = np.full(len(x), np.nan)
+    c1 = 2.0 / (1 + int(window))
+    c2 = 1 - (2.0 / (1 + int(window)))
+    last = np.nan
+    for i in range(len(x)):
+        v = x[i]
+        if v != v:
+            continue
+        last = v if last != last else v * c1 + c2 * last
+        out[i] = last
+    return pd.Series(out, index=values.index) if isinstance(values, pd.Series) else out
+
+
 # ---------------------------------------------------------------------------------------------- the indicator decorator
 def _type_name(value: Any) -> str:
     if isinstance(value, bool):

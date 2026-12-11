@@ -28,11 +28,11 @@ from hokma.backtest.continuous import Adjustment, ChainError, ContractBars, Roll
 from hokma.backtest import continuous
 from hokma.backtest.data_feed import DataFeedError
 from hokma.backtest.engine import EngineUnavailable, Expiry, RunOutput
-from hokma.backtest.fills import Decision, against, limit_fill, protective_levels, stop_first, stop_price
+from hokma.backtest.fills import Decision, against, first_exit, limit_fill, protective_levels, stop_price
 from hokma.backtest.guards_bridge import SimAccount, SimPosition
-from hokma.backtest.results import BacktestResult, BarRange, EquityCurve, Fill
+from hokma.backtest.results import BacktestResult, BarRange, BarRanges, EquityCurve, Fill
 from hokma.backtest.spec import BacktestSpec, SpecError, sequence_same_bar, span_ns as bar_span_ns
-from hokma.backtest.ticks import Bar
+from hokma.backtest.ticks import Bar, LazyBars
 from hokma.contracts import history, identity
 from hokma.contracts.identity import ContractSheet, NoContract
 from hokma.db import Database, get_database
@@ -87,7 +87,7 @@ def stage_of(stage: str, exc: BaseException) -> StageError:
 class InstrumentData:
     """What a run needs of one instrument: its bars (open time, UTC), the hash of those bars and the sheet that gives tick and multiplier."""
     instrument: str
-    bars: tuple[Bar, ...]
+    bars: Sequence[Bar]
     data_hash: str
     sheet: ContractSheet
     warnings: tuple[str, ...] = ()
@@ -115,14 +115,9 @@ def sheet_of(instrument: str, on: date) -> ContractSheet:
     return identity.resolve(instrument)
 
 
-def bars_of(frame: pd.DataFrame) -> tuple[Bar, ...]:
+def bars_of(frame: pd.DataFrame) -> LazyBars:
     """The rows of a frame (UTC index, open high low close volume) as bars; prices keep the exact text of the number."""
-    out = []
-    for ts, row in zip(frame.index, frame.itertuples(index=False)):
-        moment = pd.Timestamp(ts)
-        moment = moment.tz_localize("UTC") if moment.tzinfo is None else moment.tz_convert("UTC")
-        out.append(Bar(moment.to_pydatetime(), *(Decimal(repr(float(x))) for x in (row.open, row.high, row.low, row.close, row.volume))))
-    return tuple(out)
+    return LazyBars.from_frame(frame)         # columns of numbers: a bar is made when it is read, so ten years of minutes do not take gigabytes
 
 
 def _continuous(root: str, spec: BacktestSpec, fetch: Callable[..., Any] | None, catalog: Catalog | None) -> tuple[pd.DataFrame, tuple[str, ...], str]:
@@ -372,8 +367,13 @@ class StrategyDriver:
         except Exception as exc:
             raise stage_of("signal", exc) from exc
         bars = data.bars
-        self._times = [b.ts + timedelta(microseconds=self._span // 1_000) for b in bars]
-        self._arrays = {name: np.array([float(getattr(b, name)) for b in bars]) for name in ("open", "high", "low", "close", "volume")}
+        step = timedelta(microseconds=self._span // 1_000)
+        if isinstance(bars, LazyBars):
+            self._times = [t + step for t in bars.timestamps()]
+            self._arrays = {name: np.asarray(values, dtype="float64") for name, values in bars.columns().items()}
+        else:
+            self._times = [b.ts + step for b in bars]
+            self._arrays = {name: np.array([float(getattr(b, name)) for b in bars]) for name in ("open", "high", "low", "close", "volume")}
         self._computed: dict[str, np.ndarray] = {}
         try:
             for decl in init.indicators:
@@ -437,7 +437,7 @@ class StrategyDriver:
             stop, target = self._levels
             ref = bar.close
             if stop is not None and self._level_side in ("long", "short"):
-                choice = stop_first(self._level_side, stop, target, bar)       # type: ignore[arg-type]
+                choice = first_exit(self._level_side, stop, target, bar)       # type: ignore[arg-type]
                 if choice.kind is not None:
                     ref = target if choice.kind == "target" else (bar.open if choice.at_open else stop)       # type: ignore[assignment]   # a target fills at its price, a gap included
             broker.fill(cid, "sell" if held.qty > 0 else "buy", abs(held.qty), ref, bar.ts)
@@ -482,10 +482,16 @@ class StrategyDriver:
             if intent.order_type not in ("market", "limit") or intent.order_type == "limit" and (intent.reduce_only or current is not None and (
                     "buy" if current.qty > 0 else "sell") != intent.side):     # type: ignore[union-attr]
                 raise StageError("fill", "order_type_unsupported", f"the run fills market orders and limit entries; {intent.order_type} is not supported yet")
-            try:
-                qty, notes = intent_quantity(intent, sheet=self.sheet, price=bar.close, equity=broker.equity(), mode=spec.qty_mode)
-            except (BadSize, ValueError, ArithmeticError) as exc:
-                raise StageError("size", _code(exc), str(exc)[:500]) from exc
+            if broker.equity() <= 0:
+                if current is None or (intent.side == "sell") != (current.qty > 0):
+                    self.warnings.append("account_exhausted") if "account_exhausted" not in self.warnings else None      # no equity left to size an entry: the run goes on and the blow-up rule closes it
+                    continue
+                qty, notes = abs(current.qty), ()                                  # an exit never needs equity: it closes what is held
+            else:
+                try:
+                    qty, notes = intent_quantity(intent, sheet=self.sheet, price=bar.close, equity=broker.equity(), mode=spec.qty_mode)
+                except (BadSize, ValueError, ArithmeticError) as exc:
+                    raise StageError("size", _code(exc), str(exc)[:500]) from exc
             self.warnings.extend(n for n in notes if n not in self.warnings)
             held_side = None if current is None else ("buy" if current.qty > 0 else "sell")
             if held_side is not None and intent.side != held_side:                 # the other side of a position: it closes it
@@ -589,6 +595,10 @@ def wish_signals(driver: StrategyDriver) -> np.ndarray:
     return out
 
 
+# The two switches of the fill rules that a spec saved before 1.8.5 carries (stop first, gap at the open): there is one fill model now, the one of NinjaTrader 8, so they are read and dropped.
+RETIRED_FILL_KEYS = ("stop_first", "gap_fills_at_open")
+
+
 def spec_from_canonical(body: Mapping[str, Any]) -> BacktestSpec:
     """The spec of a saved run from the plain values it was saved as (`BacktestSpec.canonical`, kept in `backtest_runs.spec_json`)."""
     from hokma.backtest.spec import CostModel, FillRules
@@ -597,7 +607,7 @@ def spec_from_canonical(body: Mapping[str, Any]) -> BacktestSpec:
         return BacktestSpec(
             body["strategy_id"], int(body["strategy_version"]), dict(body["params"]), body["line"], tuple(body["instruments"]), body["bar"],
             datetime.fromisoformat(body["start"]), datetime.fromisoformat(body["end"]), datetime.fromisoformat(body["as_of"]), Decimal(body["capital_usd"]),
-            CostModel(**body["costs"]), FillRules(**body["fill"]), body["oms"], body["qty_mode"], body["on_conflict"], body["finalize"], body["session"],
+            CostModel(**body["costs"]), FillRules(**{k: v for k, v in body["fill"].items() if k not in RETIRED_FILL_KEYS}), body["oms"], body["qty_mode"], body["on_conflict"], body["finalize"], body["session"],
             body["desk_id"], body["accumulate"], int(body["seed"]), body.get("data_source"))
     except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
         raise SpecError(f"bad_spec: the saved spec cannot be read: {type(exc).__name__}: {exc}") from exc
@@ -722,7 +732,7 @@ def build_result(run_id: int, spec: BacktestSpec, driver: StrategyDriver, out: R
     """The result of an engine output: trades grouped from the fills (with MAE, MFE, tags and indicator values), the curve, both profits and
     the statistics of `hokma.quant`."""
     data = driver.data
-    series = [BarRange(b.ts, b.high, b.low) for b in data.bars]
+    series = BarRanges(data.bars)
     grouped = results.group_trades(_trade_fills(out, driver), {data.instrument: series}, {data.instrument: driver.multiplier})
     curve = EquityCurve(tuple(t for t, _ in out.equity), tuple(v for _, v in out.equity))
     rejected = {**out.rejected, **driver.rejected}
@@ -938,7 +948,6 @@ def run_desk_loop(line: str, *, desk_id: int, strategy: Callable[[StepContext], 
             raise SpecError(f"bad_spec: no sheet for {cid}")
     dates = sorted({b.ts.date() for b in next(iter(series.values())) if as_of is None or b.ts <= as_of})
     steps = desk_steps(line, dates, events=events, cadence=cadence)
-    limits.check_param("desk_steps", len(steps))
     broker = SimBroker(capital, sheets, model, ticks_against=ticks_against)
     records: list[StepRecord] = []
     curve_t: list[datetime] = []

@@ -9,7 +9,7 @@ from __future__ import annotations
 import pandas as pd
 
 from hokma.quant.indicators import _lib
-from hokma.quant.indicators._common import indicator, panel_indicator
+from hokma.quant.indicators._common import indicator, nt8_ema, panel_indicator
 
 _PIECE = ("FT-077",)
 
@@ -40,8 +40,7 @@ def mcclellan(closes: pd.DataFrame, short_window: int, long_window: int, ratio_a
     if ratio_adjusted:
         total = (advancers + decliners).where((advancers + decliners) > 0)
         net = (net / total * 1000.0).fillna(0.0)
-    oscillator = (_lib.ta_overlap.get_exponential_moving_average(net, short_window)
-                  - _lib.ta_overlap.get_exponential_moving_average(net, long_window))
+    oscillator = nt8_ema(net, short_window) - nt8_ema(net, long_window)
     return pd.DataFrame({"net_advances": net, "oscillator": oscillator, "summation_index": oscillator.cumsum()})
 
 

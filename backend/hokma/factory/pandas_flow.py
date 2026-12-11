@@ -129,6 +129,18 @@ def space_for(strategy_id: str, names: tuple[str, ...] | None = None, db: Databa
     return contract.space_of(defs_of(row["manifest_json"]), names)
 
 
+def axes_for(strategy_id: str, db: Database | None = None) -> tuple[Any, ...] | None:
+    """PARAMS of a strategy of this flow as the axes that the panel Configuration shows, or None when the strategy is not of this flow. No cap of combinations: that cap
+    is the one of the grid the owner runs, not of the list of the parameters."""
+    if not isinstance(strategy_id, str) or not strategy_id.startswith("u_"):
+        return None
+    with (db or get_database()).read() as u:
+        row = u.session.one("SELECT manifest_json FROM user_rule_versions WHERE registry_id = :r", {"r": strategy_id})
+    if row is None or not is_pandas(row["manifest_json"]):
+        return None
+    return contract.axes_of(defs_of(row["manifest_json"]))
+
+
 def defaults_for(strategy_id: str, db: Database | None = None) -> dict[str, Any]:
     """The value each parameter of PARAMS has when nobody changes it ({} when the strategy is not of this flow). The panel Backtest starts a plain run from them."""
     if not isinstance(strategy_id, str) or not strategy_id.startswith("u_"):

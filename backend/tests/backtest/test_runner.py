@@ -64,13 +64,13 @@ def test_the_statistics_come_from_quant_and_the_curve_is_marked_at_every_bar(db,
     assert {"sharpe", "drawdown", "trade_stats", "psr"} <= set(result.stats)
 
 
-def test_a_protective_stop_runs_in_the_engine_and_the_trade_has_its_mae_and_mfe(db, tmp_path):
+def test_a_protective_target_runs_in_the_engine_and_the_trade_has_its_mae_and_mfe(db, tmp_path):
     bars = support.bars_of("T2")
     result = go(bars, Fixed(enter_at=2, exit_at=None, sl=Ticks(20), tp=Ticks(20), protective=True), db, tmp_path)
     (trade,) = result.trades
-    # entry 25471.75 + 1 tick = 25472.00; stop 5 points under the open, 25466.75, filled one tick lower: 25466.50; (25466.50 - 25472.00) * 20 = -110 - 4.50
-    assert (trade.entry_price, trade.exit_price, trade.pnl_usd) == (D("25472.00"), D("25466.50"), D("-114.50"))
-    assert result.ambiguous_bars == 1 and trade.exit_tag == "stop"
+    # entry 25471.75 + 1 tick = 25472.00; the target is 5 points over the open, 25476.75; the bar of 05:06 goes to its high first (6.25 from the open, the low is 7.00): (25476.75 - 25472.00) * 20 = 95 - 4.50
+    assert (trade.entry_price, trade.exit_price, trade.pnl_usd) == (D("25472.00"), D("25476.75"), D("90.50"))
+    assert result.ambiguous_bars == 1 and trade.exit_tag == "target"
     # the bars of the trade are 05:05 and 05:06: the lowest low 25465.25 and the highest high 25478.50 against the entry 25472.00
     assert trade.mae_usd == (D("25465.25") - D("25472.00")) * 20 == D("-135.00") and trade.mfe_usd == (D("25478.50") - D("25472.00")) * 20 == D("130.00")
 

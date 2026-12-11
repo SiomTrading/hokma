@@ -16,7 +16,7 @@ N = 100_000
 def test_averages_by_hand():
     bars = tiny()
     assert latest(overlap.sma(bars, window=3), "sma") == pytest.approx(46 / 3)
-    assert latest(overlap.ema(bars, window=3), "ema") == pytest.approx(15.0)
+    assert latest(overlap.ema(bars, window=3), "ema") == pytest.approx(15.001953125)      # NinjaTrader 8: 10, then close * 1/2 + previous * 1/2 on each bar: 15 + 1/512
     assert latest(overlap.wma(bars, window=3), "wma") == pytest.approx(92 / 6)
     assert latest(overlap.vwma(bars, window=3), "vwma") == pytest.approx(15.290322580645162)
     assert latest(overlap.hull(bars, window=4), "hull") == pytest.approx(15.855555555555554)
@@ -84,7 +84,7 @@ def test_parabolic_sar_trails_below_price_in_an_uptrend():
 def test_equal_to_the_library_on_the_fixed_bars(spy):
     h, l_, c, v = spy["high"], spy["low"], spy["close"], spy["volume"]
     assert_parity(overlap.sma(spy, last_n=N), "sma", O.get_moving_average(c, 50))
-    assert_parity(overlap.ema(spy, last_n=N), "ema", O.get_exponential_moving_average(c, 21))
+    assert_parity(overlap.ema(spy, last_n=N), "ema", c.ewm(span=21, adjust=False).mean())          # the average of NinjaTrader 8 is the ewm of pandas with adjust=False
     assert_parity(overlap.wma(spy, last_n=N), "wma", O.get_weighted_moving_average(c, 20))
     assert_parity(overlap.kama(spy, last_n=N), "kama", O.get_kaufman_adaptive_moving_average(c, 10, 2, 30))
     assert_parity(overlap.hull(spy, last_n=N), "hull", O.get_hull_moving_average(c, 20))

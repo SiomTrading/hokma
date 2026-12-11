@@ -25,10 +25,11 @@ def test_advance_decline_counts_by_hand():
 
 def test_mcclellan_raw_and_ratio_adjusted_by_hand():
     raw = breadth.mcclellan(CLOSES, short_window=2, long_window=3, ratio_adjusted=False)
-    assert latest(raw, "oscillator") == pytest.approx(1 / 9)
-    assert latest(raw, "summation_index") == pytest.approx(5 / 18)
+    # net advances 0, 1, 1, 1; the averages are the ones of NinjaTrader 8 (the first value is the first one): short 0, 2/3, 8/9, 26/27 and long 0, 1/2, 3/4, 7/8
+    assert latest(raw, "oscillator") == pytest.approx(26 / 27 - 7 / 8)               # 19/216
+    assert latest(raw, "summation_index") == pytest.approx(1 / 6 + 5 / 36 + 19 / 216)   # 85/216
     scaled = breadth.mcclellan(CLOSES, short_window=2, long_window=3)
-    assert latest(scaled, "oscillator") == pytest.approx(1000 / 27)
+    assert latest(scaled, "oscillator") == pytest.approx(29.320987654321016)
 
 
 def test_mcclellan_lines_scale_the_windows():

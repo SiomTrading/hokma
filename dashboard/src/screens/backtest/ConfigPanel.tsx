@@ -8,7 +8,7 @@ import { ConfigSplitter } from "./ConfigSplitter";
 import { CONFIG_WIDE_FROM } from "./configPrefs";
 import { instrumentLabel, instrumentOf } from "./instrument";
 import { placePopup } from "./popupPlace";
-import { MAX_CONTRACTS } from "./useConfigForm";
+import { MAX_CONTRACTS, MAX_SLIPPAGE } from "./useConfigForm";
 import type { ConfigForm } from "./useConfigForm";
 import type { DataSource, FeeTable, LineId } from "./types";
 
@@ -85,8 +85,7 @@ export function ConfigPanel({ form, choices, selected, names: strategyNames = {}
   const kind = state.instrument.startsWith("CONT:") ? t("chart.kind.future") : state.instrument.startsWith("CRY:") ? t("chart.kind.crypto") : state.instrument ? t("chart.kind.equity") : "";
   const assetName = state.instrument ? (names[state.instrument] ?? kind) : "";
   const sourceList = sources ?? [];
-  const defaultSource = sourceList.find((s) => s.default)?.id ?? "";
-  const shownSource = state.dataSource || defaultSource;
+  const shownSource = form.source;
   const fee = feeTables?.find((f) => f.id === state.fees);
   const sizes = selected?.strategy.startsWith("u_") ?? false;
   const wide = width >= CONFIG_WIDE_FROM;
@@ -297,6 +296,22 @@ export function ConfigPanel({ form, choices, selected, names: strategyNames = {}
           )}
         </Field>
         <p className="p bt-hint">{sizes ? (optimizing ? t("verdict.cfg.contracts.fixed") : t("verdict.cfg.contracts.hint")) : t("verdict.cfg.contracts.own")}</p>
+        <Field label={t("verdict.cfg.slippage")}>
+          {(p) => (
+            <Input
+              {...p}
+              type="number"
+              min={0}
+              max={MAX_SLIPPAGE}
+              step={1}
+              inputMode="numeric"
+              value={state.slippage}
+              aria-invalid={form.slippage === null ? true : undefined}
+              onChange={(event) => form.set({ slippage: event.target.value })}
+            />
+          )}
+        </Field>
+        <p className="p bt-hint">{t("verdict.cfg.slippage.hint")}</p>
         <Field label={t("verdict.cfg.capital")}>{(p) => <Input {...p} inputMode="decimal" value={state.capital} onChange={(event) => form.set({ capital: event.target.value })} />}</Field>
       </Section>
       </div>

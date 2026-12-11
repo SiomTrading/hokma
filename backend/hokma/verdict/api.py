@@ -132,7 +132,7 @@ class ThresholdsBody(BaseModel):
 
 
 class RunBody(BaseModel):
-    """The arguments of the tool `backtest_run` that the panel Configuration sends (SPEC-064 A2). The rest of the tool (fill rules, slippage) keeps its defaults."""
+    """The arguments of the tool `backtest_run` that the panel Configuration sends (SPEC-064 A2). The rest of the tool (fill rules) keeps its defaults; the slippage in ticks is chosen in each run."""
     strategy_id: str = Field(min_length=1, max_length=80)
     version: int = Field(ge=1, le=100_000)
     instruments: list[str] = Field(min_length=1, max_length=1)
@@ -143,6 +143,7 @@ class RunBody(BaseModel):
     fee_table: str = Field(min_length=1, max_length=40)
     params: dict[str, Any] | None = Field(default=None, max_length=32)
     data_source: str | None = Field(default=None, max_length=40)       # the one source of the bars (task 3447); none is the chain of the chart
+    slippage_ticks: int | None = Field(default=None, ge=0, le=100)     # ticks of slippage against the trader on every market and stop fill; zero is allowed, none keeps the default (1)
 
 
 class OptimizeBody(RunBody):
@@ -162,7 +163,8 @@ _LAST_VERDICTS = ("SELECT v.id, v.strategy_id, v.strategy_version, v.verdict, v.
 def _config_of(spec: dict[str, Any]) -> dict[str, Any]:
     """What the panel Configuration shows first for a version: the setup of its last run (SPEC-064 2.1)."""
     return {"instruments": spec["instruments"], "bar": spec["bar"], "start": spec["start"], "end": spec["end"], "capital_usd": spec["capital_usd"],
-            "fee_table": spec["costs"]["fee_table"], "params": spec["params"], "data_source": spec.get("data_source")}
+            "fee_table": spec["costs"]["fee_table"], "params": spec["params"], "data_source": spec.get("data_source"),
+            "slippage_ticks": spec["costs"].get("slippage_ticks")}
 
 
 @router.get("/api/verdict/strategies")
@@ -188,11 +190,11 @@ def strategy_params(strategy_id: str) -> list[dict[str, Any]]:
     that flow has none: `[]` (SPEC-064 A1)."""
     from hokma.factory import pandas_flow
 
-    found = pandas_flow.space_for(strategy_id)
+    found = pandas_flow.axes_for(strategy_id)
     if found is None:
         return []
     defaults = pandas_flow.defaults_for(strategy_id)
-    return [{**axis.to_dict(), "default": defaults.get(axis.name)} for axis in found.axes]
+    return [{**axis.to_dict(), "default": defaults.get(axis.name)} for axis in found]
 
 
 @router.get("/api/verdict/fee-tables")
@@ -407,6 +409,8 @@ def _fresh_args(body: RunBody) -> dict[str, Any]:
     from hokma.kit import backtest_tools
 
     args = body.model_dump(exclude={"space"})
+    if args.get("slippage_ticks") is None:
+        args.pop("slippage_ticks", None)
     now = datetime.now(timezone.utc)
     end = backtest_tools._when(args["end"], "end")
     if len(args["end"].strip()) <= 10:
@@ -427,6 +431,23 @@ def run_now(body: RunBody) -> dict[str, Any]:
     return backtest_tools._run(**args)
 
 
+@router.get("/api/verdict/progress/{strategy_id}")
+def search_progress(strategy_id: str) -> dict[str, Any]:
+    """How far the grid of a strategy has gone while its POST is open: {running, done, total, seconds}. The panel reads it to show "Optimizando 12 de 81"."""
+    from hokma.backtest import optimize
+
+    found = optimize.progress_of(strategy_id)
+    return {"running": found is not None, **(found or {"done": 0, "total": 0, "seconds": 0, "cancelling": False})}
+
+
+@router.post("/api/verdict/cancel/{strategy_id}", dependencies=ASOWNER)
+def search_cancel(strategy_id: str) -> dict[str, Any]:
+    """Stop the grid of a strategy before its next point; what it ran stays in the ledger and the open POST answers 409 `cancelled`."""
+    from hokma.backtest import optimize
+
+    return {"cancelled": optimize.cancel_search(strategy_id)}
+
+
 @router.post("/api/verdict/optimize", dependencies=ASOWNER)
 def optimize_now(body: OptimizeBody) -> dict[str, Any]:
     """A grid over the axes of the panel, scored by the net result, with fresh data like `run_now`. The answer is the one of the tool `backtest_optimize`: the id of the
@@ -436,7 +457,12 @@ def optimize_now(body: OptimizeBody) -> dict[str, Any]:
     _check_source(body.data_source)
     args = _fresh_args(body)
     backtest_tools._drop_market_cache(backtest_tools.build_spec(args))
-    return backtest_tools._optimize(**args, space=body.space, method="grid", objective="net_pnl", n_trials=backtest_tools.build_space(body.space).size)
+    from hokma.backtest.optimize import SearchCancelled
+
+    try:
+        return backtest_tools._optimize(**args, space=body.space, method="grid", objective="net_pnl", n_trials=backtest_tools.build_space(body.space).size)
+    except SearchCancelled as exc:
+        raise HTTPException(409, detail={"code": "cancelled", "message": str(exc)}) from None
 
 
 # ---- one verdict: take checks out, put them back, recompute ---------------------------------------------------------------------------------------

@@ -17,7 +17,7 @@ import pandas as pd
 
 from hokma.quant import limits, registry
 from hokma.quant.indicators import _lib
-from hokma.quant.indicators._common import build, empty
+from hokma.quant.indicators._common import build, empty, nt8_ema
 from hokma.quant.indicators.screens import _base
 from hokma.quant.types import QuantResult
 
@@ -98,7 +98,7 @@ def distribution_days(bars: Any, as_of: Any = None, drop_pct: float = 0.002, ral
     step, filter_note = 0, "off"
     if use_ma_filter:
         if len(close) >= 50:
-            ema21 = float(_lib.ta_overlap.get_exponential_moving_average(close, 21).iloc[-1])
+            ema21 = float(nt8_ema(close, 21).iloc[-1])
             sma50 = float(close.iloc[-50:].mean())
             above, below = close.iloc[-1] > ema21 and close.iloc[-1] > sma50, close.iloc[-1] < ema21 and close.iloc[-1] < sma50
             step = -1 if above else 1 if below else 0

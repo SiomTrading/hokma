@@ -55,7 +55,6 @@ def windows(n: int, *, scheme: Literal["rolling", "anchored", "cpcv"], n_folds: 
         raise WalkForwardError(f"bad_walkforward: scheme must be one of {', '.join(SCHEMES)}")
     n_folds = limits.as_int("n_folds", n_folds)
     limits.check_param("n_folds", n_folds)
-    limits.check_param("n_observations", n)
     folds = cv.split(n, scheme=SCHEMES[scheme], n_folds=n_folds, purge=purge, embargo=embargo, n_test_folds=n_test_folds)
     problems = cv.leakage_violations(folds, purge=purge, embargo=embargo)
     if problems:
@@ -115,7 +114,6 @@ def run(points: Sequence[Mapping[str, Any]], pnl: np.ndarray, *, scheme: Literal
         raise WalkForwardError(f"bad_walkforward: the pnl is a matrix of bars by combinations ({len(points)} combinations), got shape {data.shape}")
     if not np.isfinite(data).all():
         raise WalkForwardError("bad_walkforward: the pnl has a value that is not finite")
-    limits.check_param("n_combinations", len(points))
     folds = windows(len(data), scheme=scheme, n_folds=n_folds, purge=purge, embargo=embargo, n_test_folds=n_test_folds)
     out: list[Window] = []
     for i, fold in enumerate(folds):
@@ -308,7 +306,6 @@ def pnl_matrix(spec: Any, services: Any, data: Any, points: Sequence[Mapping[str
     bar. A point whose strategy fails has a column of zeros and its message in the second value, by position."""
     from hokma.backtest.runner import StageError
 
-    limits.check_param("n_combinations", len(points))
     bars = data.bars
     try:
         protective = bool(services.driver(spec, data, points[0]).protective_orders)

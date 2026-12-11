@@ -58,7 +58,6 @@ def sweep_costs(model: CostModel, *, tick_size: Decimal, multiplier: Decimal, pr
 def arrays(bars: Sequence[Bar]) -> Arrays:
     if not bars:
         raise SpecError("bad_spec: no bars to sweep")
-    limits.check_param("n_observations", len(bars))
     columns = ([float(getattr(b, name)) for b in bars] for name in ("open", "high", "low", "close"))
     return Arrays(*(np.asarray(c, dtype=np.float64) for c in columns))
 
@@ -98,9 +97,6 @@ def sweep_signals(prices: Arrays | Sequence[Bar], signals: np.ndarray, costs: Sw
     if sig.ndim != 2 or sig.shape[1] != len(px):
         raise SpecError(f"bad_spec: the signals are a matrix of combinations by bars ({len(px)} bars), got shape {sig.shape}")
     n, bars = sig.shape
-    limits.check_param("n_combinations", n)
-    limits.check_param("n_observations", bars)
-    limits.check_product("sweep cells", n, bars)
     if n == 0:
         raise SpecError("bad_spec: no combination to sweep")
     if not np.isin(sig, (-1, 0, 1)).all():
@@ -137,7 +133,6 @@ def signal_sweep(bars: Sequence[Bar], builder: Builder, grid: Sequence[Mapping[s
     one combination; the strategy owns its indicators, the sweep only fills and counts."""
     px = arrays(bars)
     points = list(grid)
-    limits.check_param("n_combinations", len(points))
     if not points:
         raise SpecError("bad_spec: no combination to sweep")
     parts = [sweep_signals(px, np.vstack([np.asarray(builder(px, p)) for p in points[i:i + CHUNK]]), costs, per_bar=per_bar)

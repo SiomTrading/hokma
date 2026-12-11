@@ -1,10 +1,12 @@
 """Fill rules of the backtest (SPEC-020, section 4.3). What happens to one order against one bar, in pure functions of Decimal.
 
-The rules are Hokma's, measured against the engine defaults: the order decided at the close of bar N fills at the OPEN of bar N+1 plus
-one tick against the trader (resolve); when the stop and the target are both inside one bar the stop fills (stop_first); the stop is
-measured from the price where the entry filled, never from the close of the entry bar (stop_price); a stop crossed by a gap fills at
-the open and never at the price that was waiting (by_order_type). The tick against goes through `hokma.broker.costs.fill_price`, the one
-slippage function of Hokma. Nothing here imports the engine: the engine only runs the ticks that `ticks.py` builds."""
+There is one fill model and it is the one of NinjaTrader 8: the order decided at the close of bar N fills at the OPEN of bar N+1 plus the ticks of slippage
+against the trader (resolve; the slippage is configurable and zero is allowed); inside a bar the price walks from the open to the extreme nearest to the open,
+then to the other extreme, then to the close (`ticks.walk`), and the first protective level that path reaches is the one that fills (first_exit); the stop and
+the target are measured from the price where the entry filled, never from the close of the entry bar (stop_price); a stop crossed by a gap fills at the open and
+never at the price that was waiting; a limit order (a target, a limit entry) fills only when the price crosses it, never when it only touches it, and at its own
+price (by_order_type). The ticks against go through `hokma.broker.costs.fill_price`, the one slippage function of Hokma. Nothing here imports the engine: the
+engine only runs the ticks that `ticks.py` builds."""
 from __future__ import annotations
 
 import hashlib
@@ -14,7 +16,7 @@ from decimal import Decimal
 from typing import Literal
 
 from hokma.backtest.spec import FillRules, SpecError
-from hokma.backtest.ticks import Bar, PositionSide
+from hokma.backtest.ticks import Bar, PositionSide, walk
 from hokma.broker import costs
 
 Side = Literal["buy", "sell"]
@@ -24,7 +26,7 @@ Mode = Literal["fast", "ticks"]
 
 # The approved catalog of fill models (N-09). The model that fills at the best price is optimistic and is rejected by FillRules.
 MODELS: Mapping[str, str] = {
-    "one_tick": "the fill is the price of the rule plus the ticks against the trader, always (the default)",
+    "one_tick": "the fill is the price of the rule plus the ticks of slippage against the trader, always (the default)",
     "probabilistic": "the ticks against apply on half of the fills, drawn from the seed: only for robustness runs",
 }
 FORBIDDEN_MODELS: tuple[str, ...] = ("best_price",)
@@ -101,7 +103,7 @@ class Resolution:
 @dataclass(frozen=True)
 class ExitChoice:
     kind: Literal["stop", "target"] | None
-    ambiguous: bool = False            # stop and target were both inside the bar (counted in the result, B-07)
+    ambiguous: bool = False            # stop and target were both inside the bar (counted in the result, B-07): the path of the bar says which one fills first
     at_open: bool = False              # a gap crossed the level: the exit is the open, not the level
 
 
@@ -170,31 +172,36 @@ def protective_levels(decision: Decision, ref: Decimal) -> tuple[Decimal | None,
 
 
 def limit_fill(side: PositionSide, limit: Decimal, bar: Bar) -> tuple[Decimal, bool] | None:
-    """Whether a limit entry fills in `bar`: (price, at_open). A long fills when the low reaches the limit, a short when the high does; at the
-    limit, or at the open when the bar opens through it (a gap in favour). None when the bar does not cross it."""
+    """Whether a limit entry fills in `bar`: (price, at_open). A long fills when the low goes below the limit, a short when the high goes above it (the price must cross it,
+    touching it is not enough, NinjaTrader 8 with "Fill limit orders on touch" off); at the limit, or at the open when the bar opens through it (a gap in favour).
+    None when the bar does not cross it."""
     long = side == "long"
-    if bar.open <= limit if long else bar.open >= limit:
+    if bar.open < limit if long else bar.open > limit:
         return bar.open, True
-    return (limit, False) if (bar.low <= limit if long else bar.high >= limit) else None
+    return (limit, False) if (bar.low < limit if long else bar.high > limit) else None
 
 
-def stop_first(position: PositionSide, stop: Decimal, target: Decimal | None, bar: Bar) -> ExitChoice:
-    """Which protective order fills in `bar`. A gap through a level fills that level at the open; when stop and target are both inside the
-    range the stop fills, whichever the data could say (the pessimistic rule, B-06); otherwise the one that was touched."""
+def first_exit(position: PositionSide, stop: Decimal, target: Decimal | None, bar: Bar) -> ExitChoice:
+    """Which protective order fills in `bar`, by the path of the price inside it (`ticks.walk`: the extreme nearest to the open first). A stop crossed by a gap fills
+    at the open; a target that the open is already beyond fills at its price. Otherwise the path is walked leg by leg: a stop fills when the price touches it, a target
+    only when the price crosses it. When both levels are inside the range the first one the path reaches fills and the bar is counted as ambiguous (B-07)."""
     long = position == "long"
-    gap_stop = bar.open <= stop if long else bar.open >= stop
-    gap_target = target is not None and (bar.open >= target if long else bar.open <= target)
-    hit_stop = bar.low <= stop if long else bar.high >= stop
-    hit_target = target is not None and (bar.high >= target if long else bar.low <= target)
-    if gap_stop:
+    reach_stop = bar.low <= stop if long else bar.high >= stop
+    reach_target = target is not None and (bar.high > target if long else bar.low < target)
+    both = reach_stop and reach_target
+    if bar.open <= stop if long else bar.open >= stop:
         return ExitChoice("stop", at_open=True)
-    if gap_target:
+    if target is not None and (bar.open > target if long else bar.open < target):
         return ExitChoice("target", at_open=True)
-    if hit_stop and hit_target:
-        return ExitChoice("stop", ambiguous=True)
-    if hit_stop:
-        return ExitChoice("stop")
-    return ExitChoice("target") if hit_target else ExitChoice(None)
+    here = bar.open
+    for _name, price in walk(bar)[1:]:
+        down = price < here
+        if (long and down and price <= stop) or (not long and not down and price >= stop):
+            return ExitChoice("stop", ambiguous=both)
+        if target is not None and ((long and not down and price > target) or (not long and down and price < target)):
+            return ExitChoice("target", ambiguous=both)
+        here = price
+    return ExitChoice(None)
 
 
 def _reaches(rises: bool, level: Decimal, bar: Bar) -> tuple[bool, bool]:
@@ -208,14 +215,14 @@ def _within(side: Side, price: Decimal, limit: Decimal) -> bool:
 
 def by_order_type(order: Order, bar: Bar, rules: FillRules, tick_size: Decimal, *, seed: int = 0, index: int = 0) -> Resolution:
     """The rule of each order type against `bar`. Market, stop and trailing stop pay the ticks against; a limit never fills worse than
-    its price and pays none. A level crossed by a gap fills at the OPEN (L-13). A limit fills when the bar trades through its price."""
+    its price and pays none. A level crossed by a gap fills at the OPEN (L-13). A limit fills only when the bar trades through its price, never when it only touches it."""
     buy = order.side == "buy"
     ticks = _ticks_against(rules, seed, index)
     if order.type == "market":
         return Resolution("filled", against(order.side, bar.open, ticks, tick_size), "next_open")
     if order.type == "limit":
         limit = order.limit
-        if _within(order.side, bar.open, limit):
+        if bar.open < limit if buy else bar.open > limit:
             return Resolution("filled", bar.open, "open_through_limit")
         traded_through = bar.low < limit if buy else bar.high > limit
         return Resolution("filled", limit, "limit") if traded_through else Resolution("open")

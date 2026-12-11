@@ -191,10 +191,10 @@ def test_a_failure_has_the_body_the_client_reads(client):
 # ---- SPEC-064: the panel Backtest ---------------------------------------------------------------------------------------------------------------------------
 
 def test_the_axes_of_a_pandas_strategy_are_the_ones_of_types(client, monkeypatch):
-    from hokma.backtest.optimize import Axis, ParamSpace
+    from hokma.backtest.optimize import Axis
     from hokma.factory import pandas_flow
 
-    monkeypatch.setattr(pandas_flow, "space_for", lambda strategy_id, *a, **k: ParamSpace((Axis("fast", "int", 5, 20, 1), Axis("kind", "choice", choices=("a", "b")))))
+    monkeypatch.setattr(pandas_flow, "axes_for", lambda strategy_id, *a, **k: (Axis("fast", "int", 5, 20, 1), Axis("kind", "choice", choices=("a", "b"))))
     monkeypatch.setattr(pandas_flow, "defaults_for", lambda strategy_id, *a, **k: {"fast": 12, "kind": "a"})
     body = get(client, "/api/verdict/strategies/u_str001_v1/params").json()
     assert len(body) == 2

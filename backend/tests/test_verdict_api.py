@@ -488,13 +488,13 @@ GRID = {"axes": [{"name": "fast", "kind": "int", "low": 3, "high": 5}, {"name": 
 
 
 def test_a1_the_params_of_a_pandas_strategy_are_its_axes_and_any_other_has_none(client, monkeypatch):
-    from hokma.backtest.optimize import Axis, ParamSpace
+    from hokma.backtest.optimize import Axis
     from hokma.factory import pandas_flow
 
     assert client.get("/api/verdict/strategies/u_str001_v1/params").status_code == 401
     assert get(client, "/api/verdict/strategies/cross/params").json() == []
-    space = ParamSpace((Axis("fast", "int", 5, 20, 1), Axis("slow", "int", 20, 60, 5)))
-    monkeypatch.setattr(pandas_flow, "space_for", lambda strategy_id, *a, **k: space if strategy_id == "u_str001_v1" else None)
+    axes = (Axis("fast", "int", 5, 20, 1), Axis("slow", "int", 20, 60, 5))
+    monkeypatch.setattr(pandas_flow, "axes_for", lambda strategy_id, *a, **k: axes if strategy_id == "u_str001_v1" else None)
     monkeypatch.setattr(pandas_flow, "defaults_for", lambda strategy_id, *a, **k: {"fast": 12, "slow": 40})
     body = get(client, "/api/verdict/strategies/u_str001_v1/params").json()
     assert body == [{"name": "fast", "kind": "int", "low": 5, "high": 20, "step": 1, "choices": [], "default": 12},
@@ -507,7 +507,8 @@ def test_the_strategies_carry_the_setup_of_their_last_run_for_the_panel(client, 
     spec = json.loads(rows(world, "SELECT spec_json FROM backtest_runs WHERE kind = 'run' AND strategy_id = :s ORDER BY id DESC LIMIT 1", s=first["strategy_id"])[0]["spec_json"])
     assert first["run_id"] == rows(world, "SELECT MAX(id) AS i FROM backtest_runs WHERE kind = 'run' AND strategy_id = :s AND parent_id IS NULL", s=first["strategy_id"])[0]["i"]
     assert first["config"] == {"instruments": spec["instruments"], "bar": spec["bar"], "start": spec["start"], "end": spec["end"], "capital_usd": spec["capital_usd"],
-                               "fee_table": spec["costs"]["fee_table"], "params": spec["params"], "data_source": spec.get("data_source")}
+                               "fee_table": spec["costs"]["fee_table"], "params": spec["params"], "data_source": spec.get("data_source"),
+                               "slippage_ticks": spec["costs"]["slippage_ticks"]}
 
 
 def test_a2_run_makes_a_new_run_with_fresh_data_and_says_why_when_it_cannot(client, world, monkeypatch):
@@ -668,8 +669,8 @@ def test_the_sources_list_has_the_one_in_use_first_and_a_run_asks_only_what_is_i
     monkeypatch.setattr(market_api, "get_source", lambda: Chain())
     assert client.get("/api/verdict/data-sources").status_code == 401
     listed = get(client, "/api/verdict/data-sources").json()
-    assert listed == [{"id": "schwab", "name": "Charles Schwab", "default": True}, {"id": "alpaca", "name": "Alpaca Trading", "default": False},
-                      {"id": "yahoo", "name": "Yahoo Finance", "default": False}]
+    assert listed == [{"id": "schwab", "name": "Charles Schwab", "futures": False, "default": True}, {"id": "alpaca", "name": "Alpaca Trading", "futures": False, "default": False},
+                      {"id": "yahoo", "name": "Yahoo Finance", "futures": True, "default": False}]
     before = count(world, "backtest_runs")
     error(client.post("/api/verdict/run", headers=OWNER, json={**RUN, "data_source": "finnhub"}), 400, "bad_input")
     error(client.post("/api/verdict/run", headers=OWNER, json={**RUN, "data_source": "NOT A SOURCE"}), 400, "bad_input")
@@ -685,3 +686,43 @@ def test_a_spec_without_a_source_keeps_its_fingerprint_and_one_with_it_saves_it(
     assert chosen.canonical()["data_source"] == "schwab" and chosen.fingerprint() != spec.fingerprint()
     assert runner.spec_from_canonical(json.loads(json.dumps(chosen.canonical()))).data_source == "schwab"
     assert runner.spec_from_canonical(spec.canonical()).data_source is None
+
+
+def test_the_slippage_of_a_run_is_saved_zero_is_allowed_and_the_panel_reads_it_back(client, world):
+    made = client.post("/api/verdict/run", headers=OWNER, json={**RUN, "slippage_ticks": 0})
+    assert made.status_code == 200, made.text
+    spec = json.loads(rows(world, "SELECT spec_json FROM backtest_runs WHERE id = :i", i=made.json()["run_id"])[0]["spec_json"])
+    assert (spec["costs"]["slippage_ticks"], spec["fill"]["next_open_ticks"]) == (0, 0) and "stop_first" not in spec["fill"]
+    again = client.post("/api/verdict/run", headers=OWNER, json=RUN)                                                       # no field: the default of one tick
+    assert json.loads(rows(world, "SELECT spec_json FROM backtest_runs WHERE id = :i", i=again.json()["run_id"])[0]["spec_json"])["costs"]["slippage_ticks"] == 1
+    assert client.post("/api/verdict/run", headers=OWNER, json={**RUN, "slippage_ticks": -1}).status_code == 422
+    assert client.post("/api/verdict/run", headers=OWNER, json={**RUN, "slippage_ticks": 101}).status_code == 422
+    row = next(r for r in get(client, "/api/verdict/strategies").json() if r["strategy_id"] == "cross")
+    assert row["config"]["slippage_ticks"] in (0, 1)
+
+
+def test_a_spec_saved_with_the_old_switches_of_the_fill_still_reads():
+    from hokma.backtest import runner
+
+    spec = backtest_tools.build_spec({**RUN, "start": "2026-01-05", "end": "2026-02-05", "line": "DT", "version": 1})
+    old = json.loads(json.dumps(spec.canonical()))
+    old["fill"].update(stop_first=True, gap_fills_at_open=True)
+    assert runner.spec_from_canonical(old).fingerprint() == spec.fingerprint()
+
+
+def test_the_sources_list_adds_the_ninjatrader_8_data_when_hokma_saved_any(client, tmp_path, monkeypatch):
+    from hokma.market import _lib, api as market_api
+
+    class Chain:
+        name = "Yahoo Finance"
+
+        def connected(self):
+            return [("schwab", "Charles Schwab")]
+
+    monkeypatch.setattr(market_api, "get_source", lambda: Chain())
+    monkeypatch.setenv("HOKMA_DATA_DIR", str(tmp_path))
+    assert [item["id"] for item in get(client, "/api/verdict/data-sources").json()] == ["schwab", "yahoo"]
+    _lib.write_rows(tmp_path / "market" / "NQ_12-26" / "session=2026-12-04" / "velas_minuto.parquet", _lib.VELAS,
+                    [(1_796_000_000_000_000_000, 100.0, 101.0, 99.0, 100.5, 7, None, None, "HISTORICO")])
+    listed = get(client, "/api/verdict/data-sources").json()
+    assert listed[-1] == {"id": "nt8", "name": "NinjaTrader 8 (saved data)", "futures": True, "default": False} and listed[0]["default"] is True

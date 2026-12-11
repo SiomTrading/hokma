@@ -316,11 +316,10 @@ def _rule_financing(f: _Facts) -> tuple[Status, str]:
 
 def _rule_fill(f: _Facts) -> tuple[Status, str]:
     fill = f.spec.fill
-    house = (fill.next_open_ticks >= 1 and not fill.trade_on_close and fill.stop_first and fill.gap_fills_at_open and fill.model == "one_tick"
-             and f.spec.costs.slippage_ticks == fill.next_open_ticks)
+    house = (fill.next_open_ticks >= 0 and not fill.trade_on_close and fill.model == "one_tick" and f.spec.costs.slippage_ticks == fill.next_open_ticks)
     if house:
-        return "pass", f"next open plus {fill.next_open_ticks} tick(s) against, stop first, gap at the open"
-    return "fail", "the fill is not the house fill (next open plus one tick, stop first, gap at the open, one tick model)"
+        return "pass", f"NinjaTrader 8 fill: next open plus {fill.next_open_ticks} tick(s) of slippage, nearest extreme of the bar first, limits fill on a cross"
+    return "fail", "the fill is not the house fill (the NinjaTrader 8 fill: next open plus the ticks of slippage, one tick model, never the close of the signal bar)"
 
 
 def _rule_scheme(f: _Facts) -> tuple[Status, str]:

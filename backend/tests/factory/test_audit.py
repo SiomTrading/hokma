@@ -99,7 +99,8 @@ def test_a_failed_check_makes_the_verdict_no_go():
 
 def test_the_audited_fill_is_the_house_fill():
     assert by_key(au.audit(result(), spec(), GOOD, CONFIG))["house_fill"].status == "pass"
-    for field, value in (("model", "probabilistic"), ("next_open_ticks", 0), ("trade_on_close", True), ("stop_first", False), ("gap_fills_at_open", False)):
+    assert by_key(au.audit(result(), dataclasses.replace(spec(), costs=dataclasses.replace(spec().costs, slippage_ticks=0), fill=dataclasses.replace(spec().fill, next_open_ticks=0)), GOOD, CONFIG))["house_fill"].status == "pass"   # zero slippage is allowed
+    for field, value in (("model", "probabilistic"), ("next_open_ticks", 2), ("trade_on_close", True)):
         mutated = spec()                                   # a spec built with the forbidden rule cannot exist; one changed afterwards is still caught
         object.__setattr__(mutated.fill, field, value)
         assert by_key(au.audit(result(), mutated, GOOD, CONFIG))["house_fill"].status == "fail", field

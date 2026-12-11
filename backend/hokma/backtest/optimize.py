@@ -16,8 +16,12 @@ import dataclasses
 import itertools
 import json
 import math
+import multiprocessing
 import operator
+import os
 import re
+import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
@@ -69,6 +73,45 @@ class BudgetTooSmall(SearchError):
     code = "budget_too_small"
 
 
+class SearchCancelled(SearchError):
+    """The owner stopped the search. What it had run stays in the ledger."""
+
+    code = "cancelled"
+
+
+# How far each search of a strategy has gone and whether the owner asked to stop it (one search of a strategy at a time is what the panel starts).
+_LIVE: dict[str, dict[str, Any]] = {}
+_LIVE_LOCK = threading.Lock()
+
+
+def progress_of(strategy_id: str) -> dict[str, Any] | None:
+    """How far the open search of a strategy is: points done, points in all and the seconds it has been running; None when there is none."""
+    with _LIVE_LOCK:
+        live = _LIVE.get(strategy_id)
+        return None if live is None else {"done": live["done"], "total": live["total"], "seconds": round(time.monotonic() - live["started"], 1), "cancelling": live["cancel"]}
+
+
+def cancel_search(strategy_id: str) -> bool:
+    """Ask the open search of a strategy to stop before its next point. False when there is none."""
+    with _LIVE_LOCK:
+        live = _LIVE.get(strategy_id)
+        if live is None:
+            return False
+        live["cancel"] = True
+        return True
+
+
+def _checkpoint(strategy_id: str, *, advance: bool = False) -> None:
+    with _LIVE_LOCK:
+        live = _LIVE.get(strategy_id)
+        if live is None:
+            return
+        if advance:
+            live["done"] += 1
+        elif live["cancel"]:
+            raise SearchCancelled("cancelled: the owner stopped the search")
+
+
 class LedgerMissing(SearchError):
     code = "ledger_missing"
 
@@ -116,7 +159,6 @@ class Axis:
         object.__setattr__(self, "low", low)
         object.__setattr__(self, "high", high)
         object.__setattr__(self, "step", step)
-        limits.check_param("n_combinations", int(math.floor((high - low) / step + 1e-9)) + 1)
 
     @cached_property
     def values(self) -> tuple[Any, ...]:
@@ -167,7 +209,6 @@ class ParamSpace:
         for c in self.constraints:
             if c.left not in names or (isinstance(c.right, str) and c.right not in names):
                 raise BadSpace(f"constraint {c.left} {c.op} {c.right}: it names a parameter that is not in the space")
-        limits.check_param("n_combinations", self.size)
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -179,8 +220,6 @@ class ParamSpace:
         total = 1
         for a in self.axes:
             total *= len(a.values)
-            if total > 10 * limits.PARAM_CAPS["n_combinations"]:
-                break
         return total
 
     def valid(self, params: Mapping[str, Any]) -> bool:
@@ -274,6 +313,42 @@ def failure_reasons(trials: Sequence[Trial]) -> list[tuple[str, int]]:
     return sorted(counts.items(), key=lambda item: -item[1])
 
 
+_PARALLEL_SCORE: Any = None
+
+
+def _evaluate_point(score: Score, point: Mapping[str, Any]) -> tuple[float | None, int | None, str | None]:
+    """One point scored: (objective, run id, error). A run that fails with a recoverable error is a failed trial."""
+    run_id: int | None = None
+    value: float | None = None
+    error: str | None = None
+    try:
+        out = score(dict(point))
+        ev = out if isinstance(out, Evaluation) else Evaluation(out)
+        run_id = ev.run_id
+        if ev.objective is None or not math.isfinite(float(ev.objective)):
+            error = "no_objective"
+        else:
+            value = float(ev.objective)
+    except RECOVERABLE as exc:
+        error = f"{type(exc).__name__}: {exc}"[:300]
+    return value, run_id, error
+
+
+def _run_in_child(point: Mapping[str, Any]) -> tuple[Any, ...]:
+    try:
+        return ("ok", *_evaluate_point(_PARALLEL_SCORE, point))
+    except BaseException as exc:                                  # noqa: BLE001 - the parent raises it: a crash is never a failed trial
+        return ("crash", f"{type(exc).__name__}: {exc}"[:500])
+
+
+def grid_workers() -> int:
+    """How many points of a grid run at once: `HOKMA_GRID_WORKERS`, else the cores that are left after one (at most 4)."""
+    raw = os.environ.get("HOKMA_GRID_WORKERS", "").strip()
+    if raw.isdigit() and int(raw) >= 1:
+        return int(raw)
+    return max(1, min(4, (os.cpu_count() or 2) - 1))
+
+
 class _Book:
     """The trials of one stage of a search: each new point is scored once, recorded in the ledger, and a repeat is answered from the cache."""
 
@@ -292,24 +367,50 @@ class _Book:
             self.hits += 1
             return self.cache[key]
         point = {name: params[name] for name in self.space.names}
-        run_id: int | None = None
-        value: float | None = None
-        error: str | None = None
+        _checkpoint(self.strategy_id)
+        return self._record(point, key, *_evaluate_point(score, point))
+
+    def run_many(self, points: Sequence[Mapping[str, Any]], score: Score, workers: int) -> None:
+        """Every point of a grid, `workers` at a time in processes of their own (a point is one engine run: ten years of minutes take minutes, a grid takes hours one by one).
+        The answers are recorded in the order of the points, so the ledger and the result are the same as running them one by one; a stop asked by the owner ends the pool."""
+        todo = [p for p in points if self.space.key(p) not in self.cache]
+        if workers <= 1 or len(todo) <= 1:
+            for p in todo:
+                self.run(p, score)
+            return
+        global _PARALLEL_SCORE
+        _PARALLEL_SCORE = score                                    # the children inherit it by fork: nothing about the data or the strategy travels through a pipe
+        context = multiprocessing.get_context("fork")
+        pool = context.Pool(min(workers, len(todo)))
         try:
-            out = score(dict(point))
-            ev = out if isinstance(out, Evaluation) else Evaluation(out)
-            run_id = ev.run_id
-            if ev.objective is None or not math.isfinite(float(ev.objective)):
-                error = "no_objective"
-            else:
-                value = float(ev.objective)
-        except RECOVERABLE as exc:
-            error = f"{type(exc).__name__}: {exc}"[:300]
+            answers = pool.imap(_run_in_child, [{n: p[n] for n in self.space.names} for p in todo])
+            for p in todo:
+                point = {n: p[n] for n in self.space.names}
+                while True:
+                    _checkpoint(self.strategy_id)                  # raises SearchCancelled
+                    try:
+                        answer = answers.next(timeout=1.0)
+                        break
+                    except multiprocessing.TimeoutError:
+                        continue
+                if answer[0] == "crash":
+                    raise RuntimeError(answer[1])
+                self._record(point, self.space.key(point), *answer[1:])
+            pool.close()
+        except BaseException:
+            pool.terminate()
+            raise
+        finally:
+            pool.join()
+            _PARALLEL_SCORE = None
+
+    def _record(self, point: dict[str, Any], key: tuple[Any, ...], value: float | None, run_id: int | None, error: str | None) -> Trial:
         trial = Trial(point, "failed" if error else "done", value, run_id, self.source, error)
         if run_id is None:                                  # an evaluation that names its run came through `runner.run`, which already recorded this trial
             self.ledger.record(self.strategy_id, self.hypothesis_id, run_id, point, trial.status, value, error=error)
         self.trials.append(trial)
         self.cache[key] = trial
+        _checkpoint(self.strategy_id, advance=True)
         return trial
 
     def best(self) -> Trial | None:
@@ -433,7 +534,7 @@ def _refine(space: ParamSpace, book: _Book, score: Score, n_trials: int, steps: 
 
 def search(spec: BacktestSpec, space: ParamSpace, *, method: Literal["grid", "tpe", "refine"], n_trials: int, objective: str, evaluate: Score,
            presweep: bool = True, fast: Callable[[Sequence[Mapping[str, Any]]], Sequence[float | None]] | None = None,
-           hypothesis_id: str | None = None, ledger: Ledger | None = None, top_k: int = DEFAULT_TOP_K, steps: int = REFINE_STEPS) -> OptimizationResult:
+           hypothesis_id: str | None = None, ledger: Ledger | None = None, top_k: int = DEFAULT_TOP_K, steps: int = REFINE_STEPS, workers: int = 1) -> OptimizationResult:
     """Search `space` for the best `objective` (maximized). `evaluate(params)` is one engine run; `fast(points)` is the pre-sweep, one score per
     point. With the pre-sweep, the search runs on the fast scores and the `top_k` best points are confirmed with `evaluate`. A grid needs
     `n_trials` of at least its number of valid points: a grid is never cut short without saying so."""
@@ -442,7 +543,6 @@ def search(spec: BacktestSpec, space: ParamSpace, *, method: Literal["grid", "tp
     if not isinstance(objective, str) or not 1 <= len(objective) <= MAX_OBJECTIVE_NAME:
         raise SearchError(f"the objective is a name of up to {MAX_OBJECTIVE_NAME} characters")
     n = limits.as_int("n_trials", n_trials)
-    limits.check_param("n_combinations" if method == "grid" else "opt_trials", n)
     limits.check_param("top_k", top_k)
     if n < 1 or top_k < 1:
         raise SearchError("n_trials and top_k are at least 1")
@@ -452,6 +552,18 @@ def search(spec: BacktestSpec, space: ParamSpace, *, method: Literal["grid", "tp
     if points is not None and len(points) > n:
         raise BudgetTooSmall(f"budget_too_small: the grid has {len(points)} valid points and n_trials is {n}")
     use_fast = bool(presweep and fast is not None)
+    with _LIVE_LOCK:
+        _LIVE[spec.strategy_id] = {"done": 0, "total": len(points) if points is not None else n, "started": time.monotonic(), "cancel": False}
+    try:
+        return _search(spec, space, method=method, n=n, objective=objective, evaluate=evaluate, presweep=presweep, fast=fast, hypothesis=hypothesis, ledger=ledger,
+                       top_k=top_k, steps=steps, points=points, use_fast=use_fast, workers=workers)
+    finally:
+        with _LIVE_LOCK:
+            _LIVE.pop(spec.strategy_id, None)
+
+
+def _search(spec: BacktestSpec, space: ParamSpace, *, method: str, n: int, objective: str, evaluate: Score, presweep: bool, fast: Callable[[Sequence[Mapping[str, Any]]], Sequence[float | None]] | None,
+            hypothesis: str, ledger: Ledger, top_k: int, steps: int, points: list[dict[str, Any]] | None, use_fast: bool, workers: int) -> OptimizationResult:
     warnings: list[str] = [] if use_fast or not presweep else ["presweep_not_available"]
     first = _Book(ledger, space, spec.strategy_id, hypothesis, "fast" if use_fast else "engine")
     score: Score = evaluate
@@ -463,8 +575,7 @@ def search(spec: BacktestSpec, space: ParamSpace, *, method: Literal["grid", "tp
             score = lambda p: fast([p])[0]                                         # noqa: E731
     rejected = 0
     if method == "grid":
-        for p in points:
-            first.run(p, score)
+        first.run_many(points, score, 1 if use_fast else workers)          # the fast scores of a batch are numbers already: only engine runs go to processes
     elif method == "tpe":
         rejected = _tpe(space, first, score, n, spec.seed)
     else:
@@ -684,7 +795,7 @@ def optimize(spec: BacktestSpec, space: ParamSpace, *, method: Literal["grid", "
     evaluate = engine_evaluator(spec, lambda params: services.driver(spec, data, params), data.bars, objective)
     fast = fast_scorer(spec, services, data, objective) if presweep else None
     result = search(spec, space, method=method, n_trials=n_trials, objective=objective, evaluate=evaluate, presweep=presweep, fast=fast,
-                    ledger=DbLedger(db))
+                    ledger=DbLedger(db), workers=grid_workers())
     version = engine.status().get("engine_version") or "unknown"
     return dataclasses.replace(result, run_id=save(db, spec, result, engine_version=version))
 

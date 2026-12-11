@@ -27,7 +27,6 @@ WARMUP_NOTES = ("latest value is undefined", "need at least")      # what H3 say
 def _call(name: str, frame: pd.DataFrame, column: str, **params: Any) -> np.ndarray:
     import hokma.quant.indicators  # noqa: F401  (importing the package registers the indicators)
 
-    limits.check_inputs({"bars": frame, **params})
     result = registry.describe(f"indicators.{name}").fn(frame, last_n=None, **params)        # type: ignore[misc]
     if not result.ok:
         note = "; ".join(result.warnings)

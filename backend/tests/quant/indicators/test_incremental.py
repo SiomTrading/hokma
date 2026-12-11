@@ -45,8 +45,8 @@ def test_bollinger_bands_equal_the_batch_bands_on_1000_bars(spy, window, k):
 def test_small_hand_values():
     sma = incremental.IncrementalSMA(3)
     assert [sma.update(x) for x in (1, 2, 3, 4)] == [None, None, 2.0, 3.0]
-    ema = incremental.IncrementalEMA(3)                                           # seed (1+2+3)/3 = 2, then 2 + 0.5 * (4 - 2) = 3
-    assert [ema.update(x) for x in (1, 2, 3, 4)] == [None, None, 2.0, 3.0]
+    ema = incremental.IncrementalEMA(3)                                           # NinjaTrader 8: the first value is the first price, then price * 0.5 + 0.5 * previous
+    assert [ema.update(x) for x in (1, 2, 3, 4)] == [1.0, 1.5, 2.25, 3.125]
     rsi = incremental.IncrementalRSI(2)                                           # changes +1, -1: average gain 0.5, average loss 0.5, so 50
     assert [rsi.update(x) for x in (10, 11, 10)] == [None, None, 50.0]
     assert rsi.update(12) == pytest.approx(100 - 100 / 6)                         # change +2: gain 0.5 + (2 - 0.5) / 2 = 1.25, loss 0.5 - 0.5 / 2 = 0.25, rs 5

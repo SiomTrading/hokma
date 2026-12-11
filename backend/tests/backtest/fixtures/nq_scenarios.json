@@ -87,7 +87,7 @@
    }
   },
   "T2": {
-   "about": "Entry at the open of 05:05 with stop and target 5 points away. The bar of 05:06 touches both: the stop must fill.",
+   "about": "Entry at the open of 05:05 with stop and target 5 points away. The bar of 05:06 reaches both. The path of NinjaTrader 8 goes to the extreme nearest to the open first (the high, 6.25 away; the low is 7.00 away): the target of the long is crossed first and fills, the stop of the short is touched first and fills.",
    "bars": [
     {
      "ts": "2025-11-05T05:03:00Z",
@@ -142,8 +142,8 @@
     "ambiguous_bars": 1,
     "long": {
      "entry_price": "25472.00",
-     "exit_price": "25466.50",
-     "pnl_usd": "-114.50"
+     "exit_price": "25476.75",
+     "pnl_usd": "90.50"
     },
     "short": {
      "entry_price": "25471.50",

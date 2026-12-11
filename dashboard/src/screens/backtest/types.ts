@@ -129,6 +129,8 @@ export interface RunConfig {
   params: Record<string, number | string | boolean>;
   /** The one source of bars of that run; null or absent when it used the chain of the chart. */
   data_source?: string | null;
+  /** The ticks of slippage of that run; absent in a run saved before the field existed. */
+  slippage_ticks?: number;
 }
 
 /** GET /api/verdict/fee-tables: a commission table of the list of the panel (task 3447). `id` is what a run sends as `fee_table`. */
@@ -144,6 +146,8 @@ export interface DataSource {
   id: string;
   name: string;
   default: boolean;
+  /** True for a source whose futures history is known to answer (NinjaTrader 8 saved data, Yahoo): a future starts on one of these, never on a crypto source. */
+  futures?: boolean;
 }
 
 export interface StrategyRow {
@@ -358,6 +362,8 @@ export interface RunRequest {
   params: Record<string, number | string | boolean>;
   /** The one source the run reads its bars from, and no other. */
   data_source?: string;
+  /** Ticks of slippage against the trader on every market and stop fill; zero is allowed. */
+  slippage_ticks?: number;
 }
 
 export interface OptimizeRequest extends RunRequest {

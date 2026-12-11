@@ -175,8 +175,6 @@ def build(contracts: Sequence[ContractBars], rule: RollRule, adjustment: Adjustm
     """The continuous series of a chain of contracts. Each contract serves from the roll day of the previous one to its own roll day;
     at every roll the new and old prices are compared at the last bar of the old contract (the new contract's last bar of that
     day or before, never later) and the older segments are moved by the gap or the ratio."""
-    if sum(len(c.frame) * (len(c.frame.columns) + 1) for c in contracts) > limits.MAX_INPUT_CELLS:
-        raise BadInput("the bars of the chain are above the limit of cells")
     ordered = validate_chain(contracts, rule)
     root = ordered[0].root
     tz = sessions.schedule(root).tz

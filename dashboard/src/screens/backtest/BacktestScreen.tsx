@@ -22,7 +22,7 @@ import { describeParams } from "./format";
 import { execute } from "./runFlow";
 import type { Phase, Plan } from "./runFlow";
 import { CONFIG_WIDTH_DEFAULT, CONFIG_WIDTH_MIN, loadConfigWidth, saveConfigWidth } from "./configPrefs";
-import { useConfigForm } from "./useConfigForm";
+import { futuresSourceOf, useConfigForm } from "./useConfigForm";
 import type { DataSource, FeeTable, LineId, MonteCarloData, ParamAxis, RunSummary, RunTrades, StrategyRow, ThresholdSet, Verdict, WalkForwardData } from "./types";
 import type { CodeRow } from "@/api/strategyCode";
 import "./backtest.css";
@@ -112,6 +112,19 @@ export function BacktestScreen({ params, embed }: Partial<ScreenProps> & { embed
   const [questionsOpen, setQuestionsOpen] = useState(false);
   const [evaluating, setEvaluating] = useState<{ baseId: number | null; jobId: number | null } | null>(null);
   const [phase, setPhase] = useState<Phase | null>(null);
+  const [grid, setGrid] = useState<{ done: number; total: number; seconds: number } | null>(null);
+  // While a grid runs the server says how far it is; a grid of years of minutes takes a long time and the owner must see it moving and be able to stop it.
+  useEffect(() => {
+    if (phase !== "optimizing" || !sel) {
+      setGrid(null);
+      return;
+    }
+    const strategy = sel.strategy;
+    const timer = setInterval(() => {
+      verdictApi.progress(strategy).then((p) => setGrid(p.running ? { done: p.done, total: p.total, seconds: p.seconds } : null)).catch(() => undefined);
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [phase, sel]);
   const [fresh, setFresh] = useState<{ runId?: number; optId?: number } | null>(null);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [evalError, setEvalError] = useState<string | null>(null);
@@ -164,7 +177,7 @@ export function BacktestScreen({ params, embed }: Partial<ScreenProps> & { embed
   const line: LineId | null = verdict?.line ?? row?.line ?? null;
   const axesQuery = useApiQuery<ParamAxis[]>(sel ? paths.params(sel.strategy) : null);
   const axes = sel === null ? [] : (axesQuery.data ?? (axesQuery.error ? [] : null));
-  const form = useConfigForm(sel, row?.config ?? null, axes, dataSources.data?.find((s) => s.default)?.id ?? "");
+  const form = useConfigForm(sel, row?.config ?? null, axes, dataSources.data?.find((s) => s.default)?.id ?? "", futuresSourceOf(dataSources.data));
 
   const thresholds = useApiQuery<ThresholdSet>(line ? paths.thresholds(line) : null);
   const noThresholds = line !== null && lineHasNoThresholds(thresholds);
@@ -251,7 +264,7 @@ export function BacktestScreen({ params, embed }: Partial<ScreenProps> & { embed
       setEvaluating({ baseId: verdict?.verdict_id ?? null, jobId });
     } catch (cause) {
       setPhase(null);
-      setEvalError(errorText(cause, t("verdict.error.generic")));
+      if (!hasCode(cause, "cancelled")) setEvalError(errorText(cause, t("verdict.error.generic")));
       strategies.reload();
     }
   };
@@ -331,7 +344,9 @@ export function BacktestScreen({ params, embed }: Partial<ScreenProps> & { embed
             <div className="bt-progress" role="status">
               <span className="p">
                 {phase === "optimizing"
-                  ? t("verdict.screen.optimizing")
+                  ? grid && grid.total > 0
+                    ? t("verdict.screen.optimizingProgress", { k: grid.done, n: grid.total, m: Math.floor(grid.seconds / 60) })
+                    : t("verdict.screen.optimizing")
                   : phase === "running"
                     ? t("verdict.screen.running")
                     : shownProgress && shownProgress.total > 0
@@ -340,6 +355,8 @@ export function BacktestScreen({ params, embed }: Partial<ScreenProps> & { embed
                         ? t("verdict.screen.preparing")
                         : t("verdict.screen.evaluating")}
               </span>
+              {phase === "optimizing" && grid && grid.total > 0 ? <progress max={grid.total} value={grid.done} aria-label={t("verdict.screen.optimizing")} /> : null}
+              {phase === "optimizing" && sel ? <Button onClick={() => void verdictApi.cancel(sel.strategy)}>{t("verdict.screen.cancel")}</Button> : null}
               {phase === null && shownProgress && shownProgress.total > 0 ? <progress max={shownProgress.total} value={shownProgress.done} aria-label={t("verdict.screen.evaluating")} /> : null}
               {phase === null && verdict ? <span className="p">{t("verdict.screen.evaluatingKeep")}</span> : null}
             </div>

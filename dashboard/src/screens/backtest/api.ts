@@ -107,6 +107,10 @@ export const verdictApi = {
   evaluate: (strategy: string, version: number) => api.post<EvaluateResponse>(`/api/verdict/${enc(strategy)}/${version}/evaluate`),
   /** A2: a NEW backtest with the setup of the panel and fresh data. Nothing cuts it short: a long range takes minutes (owner). */
   run: (body: RunRequest) => asOwner(() => api.post<RunResult>("/api/verdict/run", body, { timeoutMs: 0 })),
+  /** How far the grid of a strategy has gone while its request is open. */
+  progress: (strategy: string) => api.get<{ running: boolean; done: number; total: number; seconds: number }>(`/api/verdict/progress/${enc(strategy)}`),
+  /** Stop the grid of a strategy before its next point (owner). */
+  cancel: (strategy: string) => asOwner(() => api.post<{ cancelled: boolean }>(`/api/verdict/cancel/${enc(strategy)}`)),
   /** A3: a grid over the axes of the panel (owner). */
   optimize: (body: OptimizeRequest) => asOwner(() => api.post<OptimizeResult>("/api/verdict/optimize", body, { timeoutMs: 0 })),
   /** A7: the conversation of the chat of this version (owner). */

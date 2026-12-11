@@ -59,9 +59,9 @@ def test_with_rth_an_order_is_not_sent_outside_the_regular_session_L_26():
 
 @requires_engine
 def test_the_real_overnight_stop_of_the_scenario_t2_fills_in_the_extended_session_L_26():
-    # T2 is 00:03 to 00:07 New York time: -114.50 on the long, and nothing is sent with session RTH
+    # T2 is 00:03 to 00:07 New York time: the bar of 00:06 goes to its high first (the nearest extreme to the open), so the long takes its target, +90.50, and nothing is sent with session RTH
     plan = {"2025-11-05T05:04:00Z": [Decision("enter", "long", stop_points=D(5), target_points=D(5))]}
     eth = run("T2", plan, protective=True, session="ETH", root="NQ")
-    assert eth.realized_pnl_usd == D("-114.50")
+    assert eth.realized_pnl_usd == D("90.50")
     assert run("T2", plan, protective=True, session="RTH", root="NQ").fills == ()
     assert len(eth.priced) == 2

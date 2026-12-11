@@ -39,7 +39,12 @@ def data_sources() -> list[dict[str, Any]]:
 
     source = market_api.get_source()
     connected = source.connected() if hasattr(source, "connected") else []
+    from hokma.data import nt8_history
+
     items = [{"id": pid, "name": name} for pid, name in connected]
     if not any(item["id"] == "yahoo" for item in items):
         items.append({"id": "yahoo", "name": str(getattr(source, "name", "Yahoo Finance"))})
+    if nt8_history.has_data():          # the minute bars of NinjaTrader 8 that Hokma saved: a source of futures, last in the list (the screen picks it for a future)
+        items.append({"id": nt8_history.NT8_SOURCE, "name": nt8_history.NT8_NAME})
+    items = [{**item, "futures": item["id"] in ("yahoo", nt8_history.NT8_SOURCE)} for item in items]    # the futures history that is known to answer: the screen picks NinjaTrader 8, else Yahoo, for a future (never a crypto source)
     return [{**item, "default": index == 0} for index, item in enumerate(items)]

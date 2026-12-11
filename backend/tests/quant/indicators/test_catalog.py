@@ -36,9 +36,9 @@ def _value(result) -> float:
 def test_values_by_hand_with_the_dt_short_windows():
     bars = tiny()
     closes = list(bars["close"])
-    ema = sum(closes[:5]) / 5                                   # DT halves the 10 bar window to 5: seeded with the first 5 closes
-    for price in closes[5:]:
-        ema += (price - ema) / 3                                # alpha = 2 / (5 + 1)
+    ema = closes[0]                                             # DT halves the 10 bar window to 5; the average is the one of NinjaTrader 8: the first value is the first close
+    for price in closes[1:]:
+        ema = price * (2 / 6) + (1 - 2 / 6) * ema               # c1 = 2 / (5 + 1)
     assert _value(catalog.catalog_value(bars, "close_10_ema", line="DT")) == pytest.approx(ema)
     assert _value(catalog.catalog_value(bars, "boll", line="DT")) == pytest.approx(13.0)         # mean of the ten closes
     assert _value(catalog.catalog_value(bars, "atr", line="DT")) == pytest.approx(3.0)

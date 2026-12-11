@@ -52,12 +52,18 @@ def long_limit(limit, qty=1, sl=19980, tp=20020, **kw):
 
 
 # ---------------------------------------------------------------------------------------------------------------- 1. the limit entry
-def test_a_long_limit_fills_at_its_price_when_the_low_reaches_it_and_the_target_closes_it(db, tmp_path):
-    rows = flat(3) + [(20000, 20003, 19990, 20001), (20001, 20021, 20000, 20020)] + flat(3)       # bar 3: low 19990 touches the limit; bar 4: high 20021 touches the target
+def test_a_long_limit_fills_at_its_price_when_the_low_crosses_it_and_the_target_closes_it(db, tmp_path):
+    rows = flat(3) + [(20000, 20003, 19989.75, 20001), (20001, 20021, 20000, 20020)] + flat(3)       # bar 3: low 19989.75 crosses the limit (touching it is not enough); bar 4: high 20021 crosses the target
     result = go(rows, {3: [long_limit(19990)]}, db, tmp_path)
     assert result.status == "done", result.warnings
     (trade,) = result.trades
     assert trade.entry_price == D("19990") and trade.exit_price >= D("20020") and trade.qty == 1 and trade.exit_tag == "target"
+
+
+def test_a_limit_that_the_bar_only_touches_does_not_fill_and_is_cancelled_after_its_life_of_one_bar(db, tmp_path):
+    rows = flat(3) + [(20000, 20003, 19990, 20001), (20001, 20003, 19980, 20000)] + flat(3)         # bar 3 only touches 19990 (no fill, NinjaTrader 8 with "Fill limit orders on touch" off); bar 4 would cross it but the order is gone
+    result = go(rows, {3: [long_limit(19990)]}, db, tmp_path)
+    assert result.status == "done" and result.trades == ()
 
 
 def test_a_limit_that_the_bar_does_not_reach_is_cancelled_after_its_life_of_one_bar(db, tmp_path):

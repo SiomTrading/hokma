@@ -35,7 +35,7 @@ describe("Settings panel", () => {
     expect(screen.getByLabelText(t("verdict.cfg.to"))).toHaveValue(DAY);
     expect((document.querySelector(".bt-config-adv") as HTMLDetailsElement).open).toBe(false);
     await userEvent.click(screen.getByRole("radio", { name: t("verdict.cfg.mode.optimize") }));
-    for (const [name, low, high, step] of [["fast", "5", "20", "1"], ["slow", "20", "60", "5"]] as const) {
+    for (const [name, low, high, step] of [["fast", "10", "14", "1"], ["slow", "30", "50", "5"]] as const) {
       expect(screen.getByRole("textbox", { name: name + " " + t("verdict.cfg.param.min") })).toHaveValue(low);
       expect(screen.getByRole("textbox", { name: name + " " + t("verdict.cfg.param.max") })).toHaveValue(high);
       expect(screen.getByRole("textbox", { name: name + " " + t("verdict.cfg.param.step") })).toHaveValue(step);
@@ -52,10 +52,59 @@ describe("Settings panel", () => {
     await waitFor(() => expect(writes(calls).map((c) => c.path)).toEqual(["/api/verdict/run", "/api/verdict/ema_cross_nq/3/evaluate"]));
     expect(writes(calls)[0]?.body).toEqual({
       strategy_id: "ema_cross_nq", version: 3, instruments: ["CONT:NQ"], bar: "5m", start: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/), end: DAY, capital_usd: 100000, fee_table: "ibkr_futures",
-      params: { fast: 14, slow: 40 }, data_source: "schwab",
+      params: { fast: 14, slow: 40 }, data_source: "schwab", slippage_ticks: 1,
     });
     expect(calls.some((c) => c.path.endsWith("/rerun") || c.path.endsWith("/recompute"))).toBe(false);
     expect(await screen.findByText(t("verdict.screen.evaluating"))).toBeInTheDocument();
+  });
+
+  it("sends the slippage of the field (zero is allowed) and refuses a field that is not a whole number of ticks", async () => {
+    const calls = mockApi(backtestRoutes({ "POST /api/verdict/run": { run_id: 915, status: "done" }, "POST /api/verdict/ema_cross_nq/3/evaluate": { job_id: 9, state: "queued" } }));
+    renderWithApp(<BacktestScreen {...PROPS} />);
+    await ready();
+    const field = screen.getByLabelText(t("verdict.cfg.slippage"));
+    expect(field).toHaveValue(1);
+    await userEvent.clear(field);
+    await userEvent.type(field, "-1");
+    expect(screen.getByRole("button", { name: t("verdict.cfg.execute") })).toBeDisabled();
+    await userEvent.clear(field);
+    await userEvent.type(field, "0");
+    await userEvent.click(screen.getByRole("button", { name: t("verdict.cfg.execute") }));
+    await waitFor(() => expect(writes(calls)[0]?.body).toMatchObject({ slippage_ticks: 0 }));
+  });
+
+  it("a future starts on a source whose futures answer, never on the crypto one that is the first of the list", async () => {
+    const sources = [{ id: "coinbase", name: "Coinbase", default: true }, { id: "yahoo", name: "Yahoo Finance", default: false, futures: true }];
+    mockApi(backtestRoutes({ "GET /api/verdict/data-sources": sources }));
+    renderWithApp(<BacktestScreen {...PROPS} />);
+    await ready();
+    await waitFor(() => expect(screen.getByRole("combobox", { name: t("verdict.cfg.source") })).toHaveValue("yahoo"));
+  });
+
+  it("a future reads the NinjaTrader 8 data that Hokma saved when the list has it, and a share keeps the source in use today", async () => {
+    const sources = [{ id: "schwab", name: "Charles Schwab", default: true }, { id: "yahoo", name: "Yahoo Finance", default: false, futures: true }, { id: "nt8", name: "NinjaTrader 8 (saved data)", default: false, futures: true }];
+    const calls = mockApi(backtestRoutes({ "GET /api/verdict/data-sources": sources, "POST /api/verdict/run": { run_id: 916, status: "done" }, "POST /api/verdict/ema_cross_nq/3/evaluate": { job_id: 9, state: "queued" } }));
+    renderWithApp(<BacktestScreen {...PROPS} />);
+    await ready();
+    await waitFor(() => expect(screen.getByRole("combobox", { name: t("verdict.cfg.source") })).toHaveValue("nt8"));
+    await userEvent.click(screen.getByRole("button", { name: t("verdict.cfg.execute") }));
+    await waitFor(() => expect(writes(calls)[0]?.body).toMatchObject({ instruments: ["CONT:NQ"], data_source: "nt8" }));
+  });
+
+  it("Optimizar proposes five values of each parameter around the one of the run, and any range the owner types runs: there is no cap", async () => {
+    const { narrowRows } = await import("./useConfigForm");
+    const row = (name: string, value: string, low: string, high: string, step: string) => ({ name, kind: "int" as const, choices: [], value, low, high, step });
+    const proposed = narrowRows([row("fast", "9", "5", "20", "1"), row("slow", "34", "21", "60", "1"), row("stop_ticks", "100", "40", "160", "20"), row("target_ticks", "200", "80", "320", "40")]);
+    expect(proposed.map((r) => [r.low, r.high])).toEqual([["7", "11"], ["32", "36"], ["60", "140"], ["120", "280"]]);
+    mockApi(backtestRoutes());
+    renderWithApp(<BacktestScreen {...PROPS} />);
+    await ready();
+    await userEvent.click(screen.getByRole("radio", { name: t("verdict.cfg.mode.optimize") }));
+    expect(screen.getByRole("button", { name: t("verdict.cfg.execute") })).toBeEnabled();
+    const high = screen.getByRole("textbox", { name: "fast " + t("verdict.cfg.param.max") });
+    await userEvent.clear(high);
+    await userEvent.type(high, "100000");
+    expect(screen.getByRole("button", { name: t("verdict.cfg.execute") })).toBeEnabled();      // a grid of 100,000 points is a long run, not a refusal
   });
 
   it("Run in Optimizar sends the grid, then runs the BEST point and then evaluates", async () => {
@@ -74,8 +123,8 @@ describe("Settings panel", () => {
     const [grid, ran] = writes(calls);
     expect((grid?.body as { space: unknown }).space).toEqual({
       axes: [
-        { name: "fast", kind: "int", low: 5, high: 20, step: 1 },
-        { name: "slow", kind: "int", low: 20, high: 60, step: 5 },
+        { name: "fast", kind: "int", low: 10, high: 14, step: 1 },
+        { name: "slow", kind: "int", low: 30, high: 50, step: 5 },
       ],
     });
     expect((ran?.body as { params: unknown }).params).toEqual({ fast: 8, slow: 20 });

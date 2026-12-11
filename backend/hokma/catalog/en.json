@@ -1128,7 +1128,7 @@
   "verdict.action.reduce_turnover": "Trade less or aim wider: costs eat {pct} of the edge (maximum {max}).",
   "verdict.action.model_impact": "Add an impact model or reduce the size.",
   "verdict.action.charge_financing": "Include the cost of financing or borrowing for the shorts.",
-  "verdict.action.use_house_fill": "Use the house fill: next open plus 1 tick, stop first, gap at the open.",
+  "verdict.action.use_house_fill": "Use the house fill: the NinjaTrader 8 fill, next open plus the ticks of slippage.",
   "verdict.action.run_walk_forward": "Run walk-forward (rolling or anchored) or combinatorial validation.",
   "verdict.action.deflate_sharpe": "Compute the deflated Sharpe with the count of the ledger.",
   "verdict.action.beat_chance": "The Sharpe does not beat chance for {n} trials: fewer variants or more history.",

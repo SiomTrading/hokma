@@ -38,13 +38,14 @@ def test_t1_buy_at_the_next_open_plus_a_tick_and_sell_at_the_next_open_minus_a_t
     assert result.realized_pnl_usd == result.mtm_pnl_usd == D("100.50")
 
 
-def test_t2_the_stop_fills_first_when_stop_and_target_share_a_bar_for_a_long_and_for_a_short(db, tmp_path):
+def test_t2_the_level_that_the_path_of_the_bar_reaches_first_fills_for_a_long_and_for_a_short(db, tmp_path):
     enter = closed_bars_after("T2", "enter_after_close_of")
-    for side, entry, exit_ in (("buy", D("25472.00"), D("25466.50")), ("sell", D("25471.50"), D("25477.00"))):
+    # the bar of 05:06 goes to its high first (6.25 from the open, the low is 7.00): the target of the long is crossed first, the stop of the short is touched first
+    for side, entry, exit_, pnl, tag in (("buy", D("25472.00"), D("25476.75"), D("90.50"), "target"), ("sell", D("25471.50"), D("25477.00"), D("-114.50"), "stop")):
         result = run("T2", Fixed(enter_at=enter, exit_at=None, side=side, sl=Ticks(20), tp=Ticks(20), protective=True), db, tmp_path / side)
         (trade,) = result.trades
-        assert (trade.entry_price, trade.exit_price, trade.pnl_usd) == (entry, exit_, D("-114.50")), side
-        assert result.ambiguous_bars == 1 and trade.exit_tag == "stop"                       # the target was in the same bar and did not win
+        assert (trade.entry_price, trade.exit_price, trade.pnl_usd) == (entry, exit_, pnl), side
+        assert result.ambiguous_bars == 1 and trade.exit_tag == tag                          # both levels were in the bar: the path decides
 
 
 def test_t3_a_gap_over_the_stop_fills_at_the_open_of_the_gap_plus_a_tick_not_at_the_stop(db, tmp_path):

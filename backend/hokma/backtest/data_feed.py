@@ -53,7 +53,10 @@ class LoadedBars:
 
 def data_hash(frame: pd.DataFrame) -> str:
     """The fingerprint of the bars of a run: the same rows give the same hash on any machine (shortest round-trip text of each value)."""
-    return hashlib.sha256(frame.to_csv().encode("utf-8")).hexdigest()
+    digest = hashlib.sha256()
+    for first in range(0, max(len(frame), 1), 200_000):                  # the same text as `frame.to_csv()`, in pieces: ten years of minutes are not one string of 300 MB
+        digest.update(frame.iloc[first:first + 200_000].to_csv(header=first == 0).encode("utf-8"))
+    return digest.hexdigest()
 
 
 def market_symbol(symbol: str) -> str:
@@ -71,20 +74,44 @@ def market_symbol(symbol: str) -> str:
     return rest if kind in ("EQ", "ETF", "CRY") and rest and ":" not in rest else symbol
 
 
-def _default_fetch(symbol: str, interval: str, *, start: datetime, end: datetime, as_of: datetime) -> DataResult:
-    import hokma.data as hokma_data
+def _nt8_fetch(symbol: str, interval: str, *, start: datetime, end: datetime, as_of: datetime) -> DataResult:
+    """The bars of a contract from the NinjaTrader 8 data that Hokma saved (`hokma.data.nt8_history`)."""
+    from dataclasses import replace
 
+    from hokma.data.providers import BarService
+    from hokma.data import nt8_history
+
+    service = BarService({nt8_history.NT8_SOURCE: lambda sym, itv: nt8_history.fetcher(sym, itv, start=start, end=end)})
+    result = ohlcv.bars(f"{nt8_history.NT8_SOURCE}|{symbol}", interval, start=start, end=end, as_of=as_of, service=service)
+    name = result.meta.get("market_source") if result.ok else None
+    return replace(result, source=str(name)) if name else result
+
+
+def _default_fetch(symbol: str, interval: str, *, start: datetime, end: datetime, as_of: datetime) -> DataResult:
+    """The chain of the chart, except for an exact future: the minute bars of NinjaTrader 8 that Hokma saved are the data the owner trades with, so they are read first
+    and the chain of providers only answers when that store has no bars of the contract."""
+    import hokma.data as hokma_data
+    from hokma.data import nt8_history
+
+    if symbol.startswith("FUT:") and nt8_history.has_data():
+        saved = _nt8_fetch(symbol, interval, start=start, end=end, as_of=as_of)
+        if saved.ok:
+            return saved
     return hokma_data.bars(market_symbol(symbol), interval, start=start, end=end, as_of=as_of)
 
 
 def source_fetch(source_id: str) -> Callable[..., DataResult]:
     """The fetch of a run that was told its source (the list "Fuente de datos" of the panel): the bars come from that one source of `hokma.market` and from no other. A source
-    that does not have the asset or the length answers no data, and the run says which source and why; nothing falls to another source (task 3447)."""
+    that does not have the asset or the length answers no data, and the run says which source and why; nothing falls to another source (task 3447). `nt8` is the
+    NinjaTrader 8 data that Hokma saved: it serves exact futures contracts only (`FUT:NQ:2026-12`)."""
     def fetch(symbol: str, interval: str, *, start: datetime, end: datetime, as_of: datetime) -> DataResult:
         from dataclasses import replace
 
         from hokma.data.providers import BarService
+        from hokma.data import nt8_history
 
+        if source_id == nt8_history.NT8_SOURCE:
+            return _nt8_fetch(symbol, interval, start=start, end=end, as_of=as_of)
         service = BarService({source_id: ohlcv.market_fetcher_for(source_id)})
         result = ohlcv.bars(f"{source_id}|{market_symbol(symbol)}", interval, start=start, end=end, as_of=as_of, service=service)
         name = result.meta.get("market_source") if result.ok else None
@@ -105,8 +132,6 @@ def _checked(symbol: str, interval: str, *, start: datetime, end: datetime, as_o
     if not result.ok:
         raise DataFeedError(result.status.lower(), f"{result.reason} (asked {symbol} as {market_symbol(symbol)}, {interval} bars, source {result.source})")
     frame = result.value
-    if len(frame) * (len(frame.columns) + 1) > limits.MAX_INPUT_CELLS:
-        raise BadInput("the bars of the request are above the limit of cells")
     negative = frame.index[frame["volume"] < 0]
     if len(negative):
         raise DataFeedError("negative_volume", f"{len(negative)} bars with a negative volume", negative[0].isoformat())

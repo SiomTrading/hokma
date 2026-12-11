@@ -22,9 +22,9 @@ from typing import Any, Literal
 from hokma.backtest import _lib, costs
 from hokma.backtest._lib import Decide, EngineFill, EngineUnavailable, InstrumentSpec
 from hokma.backtest.fills import Decision, Mode, against, choose_mode
-from hokma.backtest.results import BarRange, Fill, Trade, group_trades
+from hokma.backtest.results import BarRanges, Fill, Trade, group_trades
 from hokma.backtest.spec import BacktestSpec, SpecError
-from hokma.backtest.ticks import BAR_NS, OPEN_OFFSET_NS, Bar, SyntheticTick, bar_to_ticks
+from hokma.backtest.ticks import BAR_NS, OPEN_OFFSET_NS, Bar, SyntheticTick, bar_to_ticks, starts_ns
 from hokma.contracts import sessions
 from hokma.contracts.ticks import VARIABLE_TICK_ASSETS, tick_scheme
 from hokma.exec.money import round_to_tick
@@ -137,7 +137,7 @@ def trades_of(symbol: str, bars: Sequence[Bar], priced: Sequence[PricedFill], se
     ordered = [f for _ts, f in sorted(fills, key=lambda x: x[0])]
     if not ordered:
         return (), ZERO, ZERO
-    grouped = group_trades(ordered, {symbol: [BarRange(b.ts, b.high, b.low) for b in bars]}, {symbol: multiplier})
+    grouped = group_trades(ordered, {symbol: BarRanges(bars)}, {symbol: multiplier})
     closed = tuple(t for t in grouped.positions if t.exit_at is not None)
     realized = sum((t.pnl_usd for t in grouped.exit_trades if t.pnl_usd is not None), ZERO)
     open_qty = sum((f.qty if f.side == "buy" else -f.qty for f in ordered), ZERO)
@@ -148,12 +148,11 @@ def trades_of(symbol: str, bars: Sequence[Bar], priced: Sequence[PricedFill], se
 
 def latency(bar: Bar, side: Literal["buy", "sell"], latency_ns: int, *, span_ns: int = BAR_NS) -> SyntheticTick:
     """The tick that an order sent at the open tick of `bar` meets after `latency_ns`: the first tick of the bar at or after the arrival
-    (the last one when it arrives after all of them). The ticks are built in the order that hurts the order: a buy meets the high before
-    the low, a sell the low before the high. Zero latency is the open tick."""
+    (the last one when it arrives after all of them). The ticks follow the one path of the bar (the extreme nearest to the open first, a tie to the high),
+    the same for a buy and a sell. Zero latency is the open tick."""
     if latency_ns < 0 or isinstance(latency_ns, bool):
         raise SpecError("bad_spec: a latency is zero or more nanoseconds")
-    held = "short" if side == "buy" else "long"           # a short position meets its high first, a long its low first
-    ticks = bar_to_ticks(bar, side=held, span_ns=span_ns)
+    ticks = bar_to_ticks(bar, span_ns=span_ns)
     arrival = OPEN_OFFSET_NS + latency_ns
     return next((t for t in ticks if t.offset_ns >= arrival), ticks[-1])
 
@@ -274,7 +273,6 @@ def run(spec: BacktestSpec, bars: Sequence[Bar], decide: Decide, *, tick_size: D
     targets: without them the run is fast (open tick and bar). `latency_ms` delays the market orders (see `latency`), `expiry_rule` closes
     a position left open when the contract expires, `root` is the futures root that `spec.session` is checked against. Answers
     `engine_unavailable` (EngineUnavailable) when the engine cannot run here; a bad spec or input is a SpecError with its stable code."""
-    limits.check_param("n_observations", len(bars))
     _lib.require()
     if spec.costs.slippage_ticks != spec.fill.next_open_ticks:
         raise SpecError("bad_spec: the ticks against of the cost model and of the fill rule are the same number")
@@ -330,7 +328,7 @@ def run(spec: BacktestSpec, bars: Sequence[Bar], decide: Decide, *, tick_size: D
     outcome = _lib.run_bars(bars=bars, instrument=InstrumentSpec(symbol, tick_size, multiplier, price_precision=max(-tick_size.as_tuple().exponent, 2)),
                             decide=checked, rules=spec.fill, starting_balance=spec.capital_usd, per_contract_fee=rate, seed=spec.seed,
                             feed=mode, span_ns=BAR_NS)      # the engine takes the bars as one minute bars: the order of the ticks inside a bar is all it needs
-    starts = [int(b.ts.timestamp()) * 10**9 for b in bars]
+    starts = starts_ns(bars)
     # The engine closes what is still open when its instrument expires, a year after the last bar. That close is not a decision of the
     # strategy and it is priced off the last tick: it is dropped, and what the run does with a position left open is the finalize rule.
     taken = tuple(f for f in outcome.fills if f.ts_ns < starts[-1] + span_ns)

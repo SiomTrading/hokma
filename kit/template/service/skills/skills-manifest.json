@@ -23,8 +23,8 @@
    "version": "1.0.0"
   },
   "backtest-audit": {
-   "digest": "3ed83bba6b04112bf7c8923f9febcb87945b624d8f0e50a301d79c067e4f5564",
-   "version": "1.0.0"
+   "digest": "b7bfd8a0afbaf7d5d1bfc31f0231db0a5331c66d889a87f23460a8498f27bf16",
+   "version": "1.0.1"
   },
   "backtest-debugging": {
    "digest": "edca7cc302684fc0faecb73397053a9fdb7ecea8f9b7b918544a3248c27de8a8",

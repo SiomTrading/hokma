@@ -14,9 +14,9 @@ from decimal import Decimal
 from functools import lru_cache
 from typing import Any, Literal
 
-from hokma.backtest.fills import Decision, limit_fill, protective_levels, reject_prob, stop_first
+from hokma.backtest.fills import Decision, first_exit, limit_fill, protective_levels, reject_prob
 from hokma.backtest.spec import FillRules, SpecError
-from hokma.backtest.ticks import BAR_NS, Bar, PositionSide, SyntheticTick, bar_to_ticks
+from hokma.backtest.ticks import BAR_NS, Bar, PositionSide, SyntheticTick, bar_to_ticks, starts_ns
 
 ENGINE_UNAVAILABLE = "engine_unavailable"
 SEARCH_UNAVAILABLE = "search_unavailable"
@@ -27,7 +27,7 @@ try:                                    # a missing wheel (macOS Intel) is a sta
     import nautilus_trader
     from nautilus_trader.analysis import PortfolioAnalyzer
     from nautilus_trader.backtest.engine import BacktestEngine
-    from nautilus_trader.backtest.models import FillModel, OneTickSlippageFillModel, PerContractFeeModel
+    from nautilus_trader.backtest.models import FillModel, PerContractFeeModel
     from nautilus_trader.config import BacktestEngineConfig, LoggingConfig
     from nautilus_trader.model.book import OrderBook
     from nautilus_trader.model.currencies import USD
@@ -299,9 +299,9 @@ def _strategy_class() -> type:
                 self.protective["stop"] = order
                 self.submit_order(order)
             if target is not None:
-                # A target fills exactly at its price, the moment the market touches it (never better, never one tick later): a market-if-touched order whose
-                # fill is recorded at the target price. A resting limit order of the engine waits for the market to trade through its price and then pays the tick that did.
-                order = self.order_factory.market_if_touched(self.iid, closing, amount, _price(target, self.run.inst.price_precision))
+                # A target is a limit order (NinjaTrader 8 with "Fill limit orders on touch" off): it fills only when the market trades THROUGH its price, never when it only
+                # touches it, and it fills at its own price (the fill is recorded at the target price, with no tick of slippage: a limit never fills worse than its price).
+                order = self.order_factory.limit(self.iid, closing, amount, _price(target, self.run.inst.price_precision))
                 self.meta[order.client_order_id] = ("target", target, None)
                 self.fixed[order.client_order_id] = target
                 self.protective["target"] = order
@@ -318,6 +318,7 @@ def _strategy_class() -> type:
                 run.inflight -= signed
             run.fills.append(EngineFill(int(event.ts_event), side, qty, self.fixed.pop(event.client_order_id, event.last_px.as_decimal()), event.commission.as_decimal(), kind, ref))
             if kind == "entry" and levels != (None, None):
+                run.levels = levels                 # a reversal fills its exit first (net zero clears the levels): the levels of the new entry are put back, so its bars carry its stop and target ticks
                 self._protect(side, qty, *levels)
             elif kind == "exit" and run.net != 0 and run.levels != (None, None):          # a partial exit: the rest keeps its protective orders
                 self._protect("buy" if run.net > 0 else "sell", abs(run.net), *run.levels)
@@ -327,7 +328,7 @@ def _strategy_class() -> type:
                 if other is not None and other.is_open:
                     self.cancel_order(other)
                 run.levels = (None, None)
-            if run.net == 0:
+            if run.net == 0 and run.inflight == 0:         # flat, and no entry on its way (a reversal sends the exit and the new entry together)
                 run.levels = (None, None)
 
     return BarStrategy
@@ -352,9 +353,9 @@ def _ticks_feed(run: _Run, iid: "InstrumentId", bar_type: "BarType", starts: Seq
             yield [_trade_tick(iid, bar.open, start + 2_000, f"s{i}", precision)]
         side = run.side()
         stop, target = run.levels if side is not None else (None, None)
-        if not fast and side is not None and stop is not None and stop_first(side, stop, target, bar).ambiguous:
+        if not fast and side is not None and stop is not None and first_exit(side, stop, target, bar).ambiguous:
             run.ambiguous += 1
-        points: tuple[SyntheticTick, ...] = bar_to_ticks(bar, side=side, stop=stop, target=target, fast=fast, span_ns=span)
+        points: tuple[SyntheticTick, ...] = bar_to_ticks(bar, stop=stop, target=target, fast=fast, span_ns=span)
         for k, point in enumerate(points[1:]):
             yield [_trade_tick(iid, point.price, start + point.offset_ns, f"{i}x{k}", precision)]
         yield [EngineBarData(bar_type, _price(bar.open, precision), _price(bar.high, precision), _price(bar.low, precision),
@@ -364,16 +365,23 @@ def _ticks_feed(run: _Run, iid: "InstrumentId", bar_type: "BarType", starts: Seq
 @lru_cache(maxsize=1)
 def _ticks_model_class() -> type:
     class TicksAgainstFillModel(FillModel):
-        """Every order fills `ticks` ticks away from the best price, against the trader: the engine's one tick model for any number."""
+        """Every market and stop order fills `ticks` ticks away from the best price, against the trader (zero is allowed): the engine's one slippage model for any number.
+        A limit order never slips and never fills on a touch: `prob_fill_on_limit` is zero, so it fills only when the price trades through it (NinjaTrader 8 default)."""
 
         def __init__(self, ticks: int) -> None:
-            super().__init__()
+            super().__init__(prob_fill_on_limit=0.0)
             self.ticks = ticks
 
         def get_orderbook_for_fill_simulation(self, instrument: Any, order: Any, best_bid: Any, best_ask: Any) -> Any:
-            move = instrument.price_increment.as_double() * self.ticks
+            limit = order.order_type.name == "LIMIT"
+            move = 0.0 if limit else instrument.price_increment.as_double() * self.ticks
             bid = Price(best_bid.as_double() - move, instrument.price_precision)
             ask = Price(best_ask.as_double() + move, instrument.price_precision)
+            if limit:                                       # a limit order fills at its own price, never at a better one: the engine accounts it the way Hokma records it
+                if order.side == OrderSide.SELL:
+                    bid = Price(order.price.as_double(), instrument.price_precision)
+                else:
+                    ask = Price(order.price.as_double(), instrument.price_precision)
             book = OrderBook(instrument_id=instrument.id, book_type=BookType.L2_MBP)
             size = Quantity(1_000_000, instrument.size_precision)
             book.add(BookOrder(side=OrderSide.BUY, price=bid, size=size, order_id=1), 0, 0)
@@ -387,8 +395,8 @@ def _fill_model(rules: FillRules, seed: int) -> Any:
     if rules.model == "probabilistic":
         if rules.next_open_ticks != 1:
             raise SpecError("unsupported_ticks: the probabilistic model moves the price exactly one tick, on half of the fills")
-        return FillModel(prob_slippage=0.5, random_seed=int(seed))
-    return OneTickSlippageFillModel() if rules.next_open_ticks == 1 else _ticks_model_class()(rules.next_open_ticks)
+        return FillModel(prob_fill_on_limit=0.0, prob_slippage=0.5, random_seed=int(seed))
+    return _ticks_model_class()(rules.next_open_ticks)
 
 
 def run_bars(*, bars: Sequence[Bar], instrument: InstrumentSpec, decide: Decide, rules: FillRules, starting_balance: Decimal,
@@ -401,7 +409,7 @@ def run_bars(*, bars: Sequence[Bar], instrument: InstrumentSpec, decide: Decide,
     if not bars:
         raise SpecError("bad_spec: no bars to run")
     inst = instrument
-    starts = [int(b.ts.timestamp()) * 10**9 for b in bars]
+    starts = starts_ns(bars)
     run = _Run(bars, inst, decide, rules, seed, feed, span_ns)
     venue = Venue(inst.venue)
     iid = InstrumentId(Symbol(inst.symbol), venue)

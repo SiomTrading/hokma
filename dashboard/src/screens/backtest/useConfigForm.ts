@@ -5,7 +5,15 @@ import type { Plan } from "./runFlow";
 import type { OptimizeRequest, ParamAxis, RunConfig } from "./types";
 
 /** What a version with no run yet starts with (the owner changes it in the panel). */
-export const DEFAULTS = { instrument: "CONT:NQ", bar: "5m", capital: "100000", fees: "ibkr_futures", contracts: "1", spanDays: 365 };
+export const DEFAULTS = { instrument: "CONT:NQ", bar: "5m", capital: "100000", fees: "ibkr_futures", contracts: "1", slippage: "1", spanDays: 365 };
+/** The most ticks of slippage a run asks for. */
+export const MAX_SLIPPAGE = 100;
+/** The source of the NinjaTrader 8 data that Hokma saved: the one a futures run reads by default when it is in the list. */
+export const NT8_SOURCE = "nt8";
+/** The source a future starts on: the NinjaTrader 8 saved data when the list has it, else the first one whose futures history answers (Yahoo), else none. */
+export const futuresSourceOf = (list: { id: string; futures?: boolean }[] | undefined): string => list?.find((s) => s.id === NT8_SOURCE)?.id ?? list?.find((s) => s.futures)?.id ?? "";
+/** Whether an instrument id is a future (a continuous root or an exact contract). */
+export const isFuture = (instrument: string): boolean => /^(CONT|FUT):/.test(instrument.trim().toUpperCase());
 /** The most contracts a run asks for (the hard cap of the sizers of the factory). */
 export const MAX_CONTRACTS = 10_000;
 /** The parameters that the field Contratos writes: they are never a row of the table, and an optimization leaves them fixed. */
@@ -45,12 +53,35 @@ export interface FormState {
   fees: string;
   /** Whole contracts of every entry: the sizer fixed_contracts with this n. */
   contracts: string;
+  /** Ticks of slippage against the trader on every market and stop fill (a whole number from 0). */
+  slippage: string;
   /** The id of the one source of bars; "" is the one in use today (the first of the list). */
   dataSource: string;
   rows: ParamRow[];
 }
 
 const DAY = 86_400_000;
+
+const toNumber = (text: string): number | null => {
+  const n = Number(text);
+  return text.trim() !== "" && Number.isFinite(n) ? n : null;
+};
+
+const clean = (n: number): string => String(Number(n.toFixed(10)));
+
+/**
+ * The ranges the panel proposes to optimize: PARAMS gives the whole range of each parameter. Each axis keeps up to 5 values around the value of the run (same step), so
+ * pressing Optimizar with nothing touched is a quick first look; there is no limit, the owner widens any range and the grid runs as long as it takes.
+ */
+export function narrowRows(rows: ParamRow[]): ParamRow[] {
+  return rows.map((row) => {
+    if (row.kind !== "int" && row.kind !== "float") return row;
+    const value = toNumber(row.value), low = toNumber(row.low), high = toNumber(row.high), step = toNumber(row.step);
+    if (value === null || low === null || high === null || step === null || step <= 0) return row;
+    const start = Math.max(low, Math.min(value - 2 * step, high - 4 * step));
+    return { ...row, low: clean(start), high: clean(Math.min(high, start + 4 * step)) };
+  });
+}
 
 export function today(): string {
   return new Date().toISOString().slice(0, 10);
@@ -88,8 +119,9 @@ export function initialForm(config: RunConfig | null, axes: ParamAxis[]): FormSt
     capital: String(config?.capital_usd ?? DEFAULTS.capital),
     fees: config?.fee_table ?? DEFAULTS.fees,
     contracts: Number.isInteger(lastSize) && lastSize >= 1 ? String(lastSize) : DEFAULTS.contracts,
+    slippage: config?.slippage_ticks !== undefined && config.slippage_ticks !== null ? String(config.slippage_ticks) : DEFAULTS.slippage,
     dataSource: config?.data_source ?? "",
-    rows,
+    rows: narrowRows(rows),
   };
 }
 
@@ -113,6 +145,10 @@ export interface ConfigForm {
   barProblem: BarProblem | null;
   /** The contracts as a whole number from 1, or null when the field is not one. */
   contracts: number | null;
+  /** The slippage as a whole number of ticks from 0, or null when the field is not one. */
+  slippage: number | null;
+  /** The source a run takes when the owner picked none: the NinjaTrader 8 data for a future when it is in the list, else the one in use today. */
+  source: string;
   setRow: (name: string, patch: Partial<ParamRow>) => void;
   /** The plan of Run with the panel as it is, or null when a number is not one. */
   plan: () => Plan | null;
@@ -130,6 +166,8 @@ export function useConfigForm(
   axes: ParamAxis[] | null,
   /** The source in use today (the one of the list marked as default), which a run takes when the owner picked none. */
   defaultSource = "",
+  /** The source a future starts on when the owner picked none (NinjaTrader 8 saved data, else Yahoo); "" when the list has none of them. */
+  futuresSource = "",
 ): ConfigForm {
   const [state, setState] = useState<FormState>(() => initialForm(config, axes ?? []));
   const seed = `${version?.strategy}@${version?.version}|${axes === null ? "loading" : axes.map((a) => a.name).join(",")}|${config ? "last" : "none"}`;
@@ -148,6 +186,9 @@ export function useConfigForm(
 
   const size = number(state.contracts);
   const contracts = size !== null && Number.isInteger(size) && size >= 1 && size <= MAX_CONTRACTS ? size : null;
+  const ticks = number(state.slippage);
+  const slippage = ticks !== null && Number.isInteger(ticks) && ticks >= 0 && ticks <= MAX_SLIPPAGE ? ticks : null;
+  const source = state.dataSource || (futuresSource && isFuture(state.instrument) ? futuresSource : defaultSource);
   const problem = barProblem(state.bar);
   // The sizer parameters exist in the strategies of the pandas and user flows (their ids start with u_); any other strategy keeps the size its own spec has.
   const sizes = version !== null && version.strategy.startsWith("u_");
@@ -155,8 +196,7 @@ export function useConfigForm(
   const base = (params: Record<string, Value>) => {
     const capital = number(state.capital);
     if (!version || capital === null || capital <= 0 || state.instrument.trim() === "" || state.from === "" || state.to === "" || state.from > state.to) return null;
-    if (problem !== null || contracts === null) return null;
-    const source = state.dataSource || defaultSource;
+    if (problem !== null || contracts === null || slippage === null) return null;
     return {
       strategy_id: version.strategy,
       version: version.version,
@@ -167,6 +207,7 @@ export function useConfigForm(
       capital_usd: capital,
       fee_table: state.fees.trim(),
       params: sizes ? { ...params, sizer: "fixed_contracts", sizer_n: contracts } : params,
+      slippage_ticks: slippage,
       ...(source ? { data_source: source } : {}),
     };
   };
@@ -205,5 +246,5 @@ export function useConfigForm(
     return request ? { mode: "run", base: request } : null;
   };
 
-  return { state, set, pickSymbol, barProblem: problem, contracts, setRow, plan, pointPlan };
+  return { state, set, pickSymbol, barProblem: problem, contracts, slippage, source, setRow, plan, pointPlan };
 }

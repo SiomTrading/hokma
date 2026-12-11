@@ -30,7 +30,7 @@ def run(analyzer: bool, name: str = "T2", watch: list | None = None):
 @requires_engine
 def test_the_result_is_identical_with_and_without_the_switch_off():
     on, off = run(analyzer=True), run(analyzer=False)
-    assert off.fills == on.fills and off.balance_delta == on.balance_delta == D("-114.50")
+    assert off.fills == on.fills and off.balance_delta == on.balance_delta == D("90.50")
     assert off.ambiguous_bars == on.ambiguous_bars == 1 and off.engine_version == on.engine_version
 
 

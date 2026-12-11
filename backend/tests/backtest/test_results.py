@@ -46,8 +46,9 @@ def grouped():
 # ---------------------------------------------------------------------------------------------------------------- B-07
 def test_ambiguous_bars_are_counted_with_their_date_B_07():
     bars = [BarRange(at(0), D("20005"), D("19995")),          # touches neither: stop 19990, target 20010
-            BarRange(at(1), D("20012"), D("19988")),          # touches both: high 20012 >= 20010 and low 19988 <= 19990
-            BarRange(at(2), D("20012"), D("19995"))]          # target only
+            BarRange(at(1), D("20012"), D("19988")),          # reaches both: high 20012 crosses 20010 and low 19988 touches 19990
+            BarRange(at(2), D("20012"), D("19995")),          # target only
+            BarRange(at(3), D("20010"), D("19988"))]          # the high only touches the target: a limit order does not fill, so the target is not reached
     assert ambiguous_bars(bars, side="long", stop=D("19990"), target=D("20010")) == (at(1),)
     assert ambiguous_bars(bars[:1] + bars[2:], side="long", stop=D("19990"), target=D("20010")) == ()       # no ambiguity: zero, still a value
     short = [BarRange(at(0), D("20012"), D("19988"))]
@@ -205,7 +206,7 @@ def test_results_module_imports_nothing_from_the_engine_B_18():
     names = {n.module.split(".")[0] if isinstance(n, ast.ImportFrom) else a.name.split(".")[0]
              for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom)) for a in (n.names if isinstance(n, ast.Import) else [n])
              if not (isinstance(n, ast.ImportFrom) and n.level)}
-    allowed = {"__future__", "hashlib", "json", "math", "os", "collections", "dataclasses", "datetime", "decimal", "pathlib", "typing", "pandas", "hokma"}
+    allowed = {"__future__", "bisect", "hashlib", "json", "math", "os", "collections", "dataclasses", "datetime", "decimal", "pathlib", "typing", "pandas", "hokma"}
     assert names <= allowed, names - allowed          # the standard library, pandas and hokma itself: no statistics or engine library
     assert "hokma" in names
 

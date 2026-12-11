@@ -123,9 +123,9 @@ def test_a_cash_account_does_not_sell_short_and_does_not_buy_more_than_its_cash_
 def test_the_latency_gives_the_next_price_of_the_ticks_after_the_arrival_N_11():
     bar = support.bars_of("T1")[2]                                 # 15:00: open 25637.25, high 25647.00, low 25623.50
     assert engine.latency(bar, "buy", 0).kind == "open" and engine.latency(bar, "buy", 0).price == D("25637.25")
-    # 200 ms after the open tick: the next tick of the bar. A buy meets the high first, a sell the low first
+    # 200 ms after the open tick: the next tick of the bar, the same for a buy and a sell (the path of NinjaTrader 8 goes first to the extreme nearest to the open: the high, 9.75 away; the low is 13.75)
     buy, sell = engine.latency(bar, "buy", 200_000_000), engine.latency(bar, "sell", 200_000_000)
-    assert (buy.kind, buy.price) == ("high", D("25647.00")) and (sell.kind, sell.price) == ("low", D("25623.50"))
+    assert (buy.kind, buy.price) == ("high", D("25647.00")) and (sell.kind, sell.price) == ("high", D("25647.00"))
     # an arrival after the last tick of the bar meets the close
     assert engine.latency(bar, "buy", 120 * 10**9).kind == "close"
     with pytest.raises(SpecError):

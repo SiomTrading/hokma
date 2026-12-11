@@ -107,6 +107,11 @@ def read_rows(path: Path, kind: str) -> list[tuple]:
     return list(zip(*columns))
 
 
+def read_frame(path: Path, kind: str) -> pd.DataFrame:
+    """A file as a table of columns (`ts` a UTC timestamp): one pass in native code, for the readers that take years of minutes."""
+    return _read(path, kind).to_pandas()
+
+
 def write_rows(path: Path, kind: str, rows: list[tuple]) -> Stats:
     """Write rows as they are (sorted by time) to `path`, atomically."""
     table = _table(kind, rows)

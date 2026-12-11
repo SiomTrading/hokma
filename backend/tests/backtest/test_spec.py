@@ -54,9 +54,14 @@ def test_filling_at_the_close_of_the_signal_bar_is_forbidden():                 
     with pytest.raises(ForbiddenFill) as caught:
         FillRules(trade_on_close=True)
     assert caught.value.code == "forbidden_fill"
-    for bad in (dict(stop_first=False), dict(gap_fills_at_open=False), dict(next_open_ticks=0), dict(model="best_price")):
-        with pytest.raises(ForbiddenFill):
-            FillRules(**bad)
+    with pytest.raises(ForbiddenFill):
+        FillRules(model="best_price")
+    for gone in (dict(stop_first=False), dict(gap_fills_at_open=False)):         # one fill model, the one of NinjaTrader 8: the old switches do not exist
+        with pytest.raises(TypeError):
+            FillRules(**gone)
+    assert FillRules(next_open_ticks=0).next_open_ticks == 0                      # the slippage is a setting and zero is allowed
+    with pytest.raises(SpecError):
+        FillRules(next_open_ticks=-1)
     assert make().finalize == "mark_to_market"
 
 

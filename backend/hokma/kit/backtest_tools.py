@@ -93,7 +93,7 @@ def classify(exc: Exception) -> ToolError | None:
     if isinstance(exc, ToolError):
         return exc
     if isinstance(exc, ForbiddenFill):
-        return ClassifiedError("forbidden_fill", str(exc)[:400], ["Use the next open plus one tick or more, stop first, gap at the open"])
+        return ClassifiedError("forbidden_fill", str(exc)[:400], ["Use the fill of NinjaTrader 8: the next open plus the ticks of slippage, never the close of the signal bar and never a best price fill"])
     if isinstance(exc, (researcher.MissingTests, researcher.AttemptBudgetSpent, researcher.EvaluatorChanged)):
         return ClassifiedError(exc.code, str(exc)[:400])
     if isinstance(exc, researcher.ToolNotAllowed):
@@ -176,7 +176,7 @@ def _params(value: Any) -> dict[str, Any]:
     return dict(value)
 
 
-FILL_TYPES = {"next_open_ticks": int, "stop_first": bool, "gap_fills_at_open": bool, "model": str, "reject_prob": (int, float), "trade_on_close": bool}
+FILL_TYPES = {"next_open_ticks": int, "model": str, "reject_prob": (int, float), "trade_on_close": bool}
 
 
 def _fill(value: Any, ticks: int):
@@ -235,8 +235,6 @@ def build_spec(a: Mapping[str, Any]):
     if not all(isinstance(x, str) and _CONTRACT.match(x) and ".." not in x for x in instruments):
         raise ToolError("bad_input", "an instrument is a canonical contract id such as CONT:NQ or FUT:NQ:2026-12")
     start, end = _when(a["start"], "start"), _when(a["end"], "end")
-    if end - start > timedelta(days=MAX_RANGE_DAYS):
-        raise ToolError("bad_input", f"a run covers at most {MAX_RANGE_DAYS} days")
     try:
         bar_seconds(a["bar"])
     except (SpecError, TypeError, AttributeError) as exc:
@@ -451,8 +449,7 @@ def _optimize(**a: Any) -> dict[str, Any]:
     method, objective = a["method"], a["objective"]
     if method not in METHODS or objective not in OBJECTIVES:
         raise ToolError("bad_input", f"method is one of {', '.join(METHODS)} and objective one of {', '.join(OBJECTIVES)}")
-    trials = _whole(a["n_trials"], "n_trials", 1, 1_000_000)
-    limits.check_param("n_combinations" if method == "grid" else "opt_trials", trials)
+    trials = _whole(a["n_trials"], "n_trials", 1, 10**9)
     presweep = a.get("presweep", True)
     if not isinstance(presweep, bool):
         raise ToolError("bad_input", "presweep is true or false")
@@ -601,20 +598,20 @@ RUN_PROPS: dict[str, Any] = {
     "bar": _s("Temporality of this run, any time interval: 1m, 2m, 7m, 45m, 1h, 4h, 1d, 1w... The strategy has none; the owner picks it for each run, and the bars are built from the finest base the provider has. If the data does not reach, the answer says it with the base and the provider."),
     "start": _s("ISO date of the first bar."), "end": _s("ISO date of the end; nothing after it is read."), "capital_usd": {"type": ["number", "string"], "description": "Starting capital in USD."},
     "fee_table": _s("Commission table of a broker, the one the simulated broker reads, for example schwab."),
-    "slippage_ticks": _i("Ticks against on every fill (default 1); equal to fill.next_open_ticks."),
+    "slippage_ticks": _i("Ticks of slippage against the trader on every market and stop fill (default 1, zero is allowed); equal to fill.next_open_ticks."),
     "impact": _s("Market impact model.", enum=["none", "volume_share", "sqrt"]),
     "params": _o("Parameters of the strategy that override its defaults."), "seed": _i("Seed of everything random; the same spec and seed give the same result."),
     "finalize": _s("What happens to a position still open at the end.", enum=["mark_to_market", "close_at_end"]),
     "session": _s("Trade only in this session.", enum=["ETH", "RTH"]),
-    "fill": _o("Fill rules: next_open_ticks, stop_first, gap_fills_at_open, model, reject_prob. A best price fill, a fill at the close of the signal bar or "
-               "the stop after the target are forbidden and come back as forbidden_fill."),
+    "fill": _o("Fill rules: next_open_ticks, model, reject_prob. The fill model is one, the one of NinjaTrader 8 (inside a bar the price goes first to the extreme nearest to the open, "
+               "limits and targets fill only when the price crosses them). A best price fill or a fill at the close of the signal bar are forbidden and come back as forbidden_fill."),
 }
 RUN_REQUIRED = ["instruments", "bar", "start", "end", "capital_usd", "fee_table"]
 SPACE = _o("Optional for a strategy written in pandas: without it the space is its PARAMS (min, max, step). {axes: [{name, kind int|float|choice, low, high, step, choices}], constraints: [{left, op lt|le|gt|ge|ne|eq, right}]}. Data only.")
 
 
-@TOOLSET.tool("backtest_run", "Run a backtest of a strategy over history and save it. The order fills at the next open plus ticks against, the stop first when stop and target "
-              "share a bar. Returns the run id, the result of the run and its statistics from the quant modules. For Ian the tests of the saved spec run first.",
+@TOOLSET.tool("backtest_run", "Run a backtest of a strategy over history and save it. The order fills at the next open plus the ticks of slippage, and inside a bar the price walks like NinjaTrader 8 (nearest extreme first), "
+              "so the level that path reaches first fills when stop and target share a bar. Returns the run id, the result of the run and its statistics from the quant modules. For Ian the tests of the saved spec run first.",
               RUN_PROPS, RUN_REQUIRED, writes=True)
 @safe
 def backtest_run(u, c, a: dict) -> str:

@@ -57,7 +57,6 @@ def random_ohlc(bars: Sequence[Bar], *, seed: int, tick_size: Decimal, n: int | 
     if tick_size <= 0:
         raise PlaceboError("bad_placebo: the tick size is above zero")
     length = len(bars) if n is None else limits.as_int("n", n)
-    limits.check_param("n_observations", length)
     if length < 2:
         raise PlaceboError("bad_placebo: a random series has at least two bars")
     rng = np.random.default_rng(seed)
@@ -110,8 +109,6 @@ def random_signals(n_bars: int, *, n_trades: int, mean_hold: int, seed: int, cou
     never used (it has no next bar), so every trade is closed by a signal before it."""
     n_bars, n_trades, mean_hold, count = (limits.as_int(name, v) for name, v in (("n_observations", n_bars), ("n_trades", n_trades),
                                                                                    ("mean_hold", mean_hold), ("n_combinations", count)))
-    limits.check_param("n_observations", n_bars)
-    limits.check_param("n_combinations", count)
     if min(n_trades, mean_hold, count) < 1 or side not in ("long", "short", "both"):
         raise PlaceboError("bad_placebo: trades, hold and count are at least 1 and side is long, short or both")
     free = (n_bars - 2) - n_trades * mean_hold - (n_trades - 1)            # trades end before the second to last bar: their exit signal is used

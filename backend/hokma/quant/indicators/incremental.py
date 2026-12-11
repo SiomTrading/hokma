@@ -52,25 +52,18 @@ class IncrementalSMA:
 
 
 class IncrementalEMA:
-    """Exponential moving average with constant 2 / (window + 1), seeded with the simple average of the first window values."""
+    """The exponential moving average of NinjaTrader 8 (the one of `hokma.quant.indicators._common.nt8_ema`): c1 = 2 / (window + 1), the first value is the first price and
+    each next one is price * c1 + (1 - c1) * previous. It has a value from the first bar."""
 
     def __init__(self, window: int) -> None:
         self.window = _window(window)
-        self._alpha = 2.0 / (self.window + 1.0)
-        self._seed = 0.0
-        self._n = 0
+        self._c1 = 2.0 / (1 + self.window)
+        self._c2 = 1 - (2.0 / (1 + self.window))
         self.value: float | None = None
 
     def update(self, price: float) -> float | None:
         x = _finite("price", price)
-        if self._n < self.window:
-            self._n += 1
-            self._seed += x
-            if self._n == self.window:
-                self.value = self._seed / self.window
-            return self.value
-        assert self.value is not None
-        self.value += self._alpha * (x - self.value)
+        self.value = x if self.value is None else x * self._c1 + self._c2 * self.value
         return self.value
 
 

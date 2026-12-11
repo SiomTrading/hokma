@@ -200,8 +200,8 @@ def test_the_fill_stage_is_the_engine_under_the_rules_of_hokma():
     bars = support.bars_of("T2")
     driver = runner.StrategyDriver(Fixed(enter_at=2, exit_at=None, sl=Ticks(20), tp=Ticks(20), protective=True), spec(bars), data_of(bars))
     out = runner.run_with(spec(bars), driver, bars)
-    assert [(f.kind, f.price) for f in out.fills] == [("entry", D("25472.00")), ("stop", D("25466.50"))] and out.ambiguous_bars == 1
-    assert out.realized_pnl_usd == D("-114.50")
+    assert [(f.kind, f.price) for f in out.fills] == [("entry", D("25472.00")), ("target", D("25476.75"))] and out.ambiguous_bars == 1       # the high is the nearest extreme of the bar of 05:06
+    assert out.realized_pnl_usd == D("90.50")
 
 
 def test_the_result_stage_builds_trades_curve_and_statistics_from_the_output_of_the_fill_stage():

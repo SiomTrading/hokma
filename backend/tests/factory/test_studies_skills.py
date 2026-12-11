@@ -28,7 +28,7 @@ def test_each_skill_loads_in_the_skill_format_in_english_without_origin(name):
 def test_the_audit_skill_teaches_the_bound_per_year_and_the_house_fill():
     text = (SKILLS / "backtest-audit" / "SKILL.md").read_text(encoding="utf-8")
     assert "2.15, 3.03 and 3.72" in text and "0.57 a year" in text and "square root of the years" in text
-    assert "next open one tick against" in text and "stop first" in text
+    assert "next open plus the ticks of slippage" in text and "NinjaTrader 8" in text
     assert text.count("| ") > 0 and all(phase in text for phase in ("Data integrity", "Specification", "Execution", "Statistics", "Overfitting", "Reporting"))
     assert "0.40" not in text and "0.60" not in text                            # no fixed PBO limit in the prompt
 

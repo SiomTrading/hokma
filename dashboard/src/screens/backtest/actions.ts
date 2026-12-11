@@ -18,7 +18,7 @@ export const ACTION_TEXT_EN: Record<string, string> = {
   reduce_turnover: "Trade less or with a wider target: the costs eat too much of the edge.",
   model_impact: "Add an impact model or reduce the size.",
   charge_financing: "Include the cost of financing or borrowing for the shorts.",
-  use_house_fill: "Use the house fill: next open plus 1 tick, stop first, gap at the open.",
+  use_house_fill: "Use the house fill: the NinjaTrader 8 fill, next open plus the ticks of slippage.",
   run_walk_forward: "Run walk-forward (rolling or anchored) or combinatorial validation.",
   deflate_sharpe: "Compute the deflated Sharpe with the count of the ledger.",
   beat_chance: "The Sharpe does not beat luck for this many trials: fewer variants or more history.",

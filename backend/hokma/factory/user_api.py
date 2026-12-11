@@ -257,7 +257,8 @@ def _window(x: Any, length: int) -> tuple[np.ndarray, int]:
 
 class Indicators:
     """Small causal helpers for the tail of data a rule already received. They are not the library of Hokma: a rule that needs one of those names it
-    in `requests`. Each value uses only the bars up to its own, and the first `length - 1` values are NaN."""
+    in `requests`. Each value uses only the bars up to its own, and the first `length - 1` values of an average that needs a full window are NaN; the exponential
+    average is the one of NinjaTrader 8 and has a value from the first bar."""
 
     @staticmethod
     def sma(x: Any, length: int) -> np.ndarray:
@@ -269,13 +270,19 @@ class Indicators:
 
     @staticmethod
     def ema(x: Any, length: int) -> np.ndarray:
+        """The exponential average of NinjaTrader 8 (the same arithmetic as `hokma.quant.indicators._common.nt8_ema`, copied here because this module imports nothing of
+        Hokma): c1 = 2 / (1 + n), the first value is the first close, then close * c1 + (1 - c1) * previous. It has a value from the first bar."""
         array, n = _window(x, length)
         out = np.full(len(array), np.nan)
-        if len(array) >= n:
-            alpha = 2.0 / (n + 1.0)
-            out[n - 1] = float(np.mean(array[:n]))
-            for i in range(n, len(array)):
-                out[i] = alpha * array[i] + (1.0 - alpha) * out[i - 1]
+        c1 = 2.0 / (1 + n)
+        c2 = 1 - (2.0 / (1 + n))
+        last = float("nan")
+        for i in range(len(array)):
+            v = float(array[i])
+            if v != v:
+                continue
+            last = v if last != last else v * c1 + c2 * last
+            out[i] = last
         return out
 
     @staticmethod

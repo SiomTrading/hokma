@@ -135,8 +135,9 @@ def test_the_library_is_the_indicator_module_and_a_warm_up_is_nan():
         want = registry.describe(name).fn(pd.DataFrame({"close": c}), window=kwargs["length"], last_n=None).value["values"][column]
         got = lib.LIBRARY[kind](c, **kwargs)
         assert got.shape == c.shape and np.allclose(got, np.array(want, dtype=float), equal_nan=True)
-    assert np.isnan(lib.ema(c, 5)[:4]).all() and not np.isnan(lib.ema(c, 5)[4:]).any()
-    assert lib.ema(c[:3], 5).shape == (3,) and np.isnan(lib.ema(c[:3], 5)).all()           # fewer bars than the window: the warm-up, not an error
+    assert not np.isnan(lib.ema(c, 5)).any() and lib.ema(c, 5)[0] == c[0]                    # the average of NinjaTrader 8 has a value from the first bar: the first close
+    assert lib.ema(c[:3], 5).shape == (3,) and not np.isnan(lib.ema(c[:3], 5)).any()       # fewer bars than the window is not an error either
+    assert np.isnan(lib.rsi(c, 14)[:13]).all()                                              # the others still have their warm-up of NaN
     bars = {"open": c, "high": c + 1, "low": c - 1, "close": c, "volume": np.ones(len(c))}
     assert lib.atr(bars, 5)[4:30] == pytest.approx(2.0)
     with pytest.raises(BadStrategy):

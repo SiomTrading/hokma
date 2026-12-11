@@ -74,5 +74,5 @@ def test_the_helpers_of_ind_are_causal_numpy_functions():
     assert list(user_api.ind.sma(x, 2)[1:]) == [1.5, 2.5, 3.5, 4.5] and np.isnan(user_api.ind.sma(x, 2)[0])
     assert user_api.ind.highest(x, 3)[-1] == 5.0 and user_api.ind.lowest(x, 3)[-1] == 3.0
     ema = user_api.ind.ema(x, 3)
-    assert np.isnan(ema[0]) and ema[2] == pytest.approx(2.0) and np.allclose(user_api.ind.ema(x[:4], 3), ema[:4], equal_nan=True)
+    assert list(ema) == [1.0, 1.5, 2.25, 3.125, 4.0625] and np.allclose(user_api.ind.ema(x[:4], 3), ema[:4], equal_nan=True)      # NinjaTrader 8: the first value is the first close, c1 = 0.5
     assert not [n for n in dir(user_api.ind) if n.startswith("_") and not n.startswith("__")]

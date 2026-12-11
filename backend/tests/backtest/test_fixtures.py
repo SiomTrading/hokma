@@ -10,7 +10,7 @@ from hokma.backtest.ticks import Bar
 
 def test_the_four_scenarios_have_different_results_and_different_bars(nq):
     results = {name: D(nq["scenarios"][name]["expected"].get("pnl_usd") or nq["scenarios"][name]["expected"]["long"]["pnl_usd"]) for name in SCENARIOS}
-    assert results == {"T1": D("100.50"), "T2": D("-114.50"), "T3": D("-2059.50"), "T4": D("-49.50")}
+    assert results == {"T1": D("100.50"), "T2": D("90.50"), "T3": D("-2059.50"), "T4": D("-49.50")}
     assert len(set(results.values())) == 4
     starts = {name: bars_of(name)[0].ts for name in SCENARIOS}
     assert len(set(starts.values())) == 4
