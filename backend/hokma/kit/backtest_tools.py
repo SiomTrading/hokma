@@ -337,11 +337,8 @@ def _drop_market_cache(spec: Any) -> None:
     try:
         from hokma.backtest.data_feed import market_symbol
         from hokma.contracts import expiry
-        from hokma.market import api as market_api
+        from hokma.data import ohlcv
 
-        drop = getattr(market_api.get_source(), "drop_cached", None)
-        if drop is None:
-            return
         names: set[str] = set()
         for instrument in spec.instruments:
             if instrument.startswith("CONT:"):
@@ -351,8 +348,7 @@ def _drop_market_cache(spec: Any) -> None:
                 names.update(market_symbol(f"FUT:{root}:{m.year:04d}-{m.month:02d}") for m in expiry.listed_months(root, first, last))
             else:
                 names.add(market_symbol(instrument))
-        for name in names:
-            drop(name)
+        ohlcv.drop_cached(names)
     except Exception:                                                     # noqa: BLE001 - a cache that cannot be dropped only means the run may be served from it
         return
 

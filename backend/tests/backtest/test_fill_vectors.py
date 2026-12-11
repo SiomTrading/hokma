@@ -69,10 +69,9 @@ def test_the_target_of_a_long_is_a_sell_limit_that_the_bar_must_trade_through():
     assert fills.by_order_type(Order("limit", "sell", limit=D("25476.75")), bars_of("T2")[3], RULES, TICK).price == D("25476.75")
 
 
-def test_the_size_limits_of_the_quant_service_apply_to_a_run(monkeypatch):
+def test_the_size_limits_of_the_quant_service_do_not_apply_to_a_run_task_3435(monkeypatch):
     monkeypatch.setitem(limits.PARAM_CAPS, "n_observations", 3)
-    with pytest.raises(BadInput):
-        engine.run(spec(), bars_of("T1"), lambda i, b, s: [], tick_size=TICK, multiplier=MULT, symbol="NQZ5", protective_orders=False)
+    engine.run(spec(), bars_of("T1"), lambda i, b, s: [], tick_size=TICK, multiplier=MULT, symbol="NQZ5", protective_orders=False)      # no cap on the size of a run since 1.8.5
 
 
 @requires_engine

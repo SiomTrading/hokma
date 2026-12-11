@@ -60,7 +60,7 @@ describe("An evaluation that fails or has not counted its neighbors yet", () => 
     await screen.findByText(suggestion());
     await execute(user);
     await tick();
-    expect(await screen.findByText(t("verdict.error.code.data_changed"))).toHaveAttribute("role", "alert");
+    expect(await screen.findByText(t("verdict.error.code.data_changed"), { exact: false })).toHaveAttribute("role", "alert");   // the sentence of the code, then the cause that the server gave
     expect(screen.queryByText(t("verdict.screen.evaluating"))).toBeNull();
     expect(screen.getByRole("button", { name: t("verdict.cfg.execute") })).toBeEnabled();
   });
@@ -73,7 +73,7 @@ describe("An evaluation that fails or has not counted its neighbors yet", () => 
     await screen.findByText(suggestion());
     await execute(user);
     await tick();
-    expect(await screen.findByText(t("verdict.error.generic"))).toHaveAttribute("role", "alert");
+    expect(await screen.findByText(t("verdict.error.generic"), { exact: false })).toHaveAttribute("role", "alert");
   });
 
   it("with total 0 it says it is preparing, never 0 of 0, and then shows the count", async () => {

@@ -11,6 +11,7 @@ import "../desks/desks.css";
 import { ChartTab } from "./ChartTab";
 import { ConfigPanel, keyOf } from "./ConfigPanel";
 import type { Choice } from "./ConfigPanel";
+import { LogTab } from "./LogTab";
 import { OptimizationTab } from "./OptimizationTab";
 import { QuestionsSheet } from "./QuestionsSheet";
 import { ReviewsTab } from "./ReviewsTab";
@@ -22,8 +23,8 @@ import { describeParams } from "./format";
 import { execute } from "./runFlow";
 import type { Phase, Plan } from "./runFlow";
 import { CONFIG_WIDTH_DEFAULT, CONFIG_WIDTH_MIN, loadConfigWidth, saveConfigWidth } from "./configPrefs";
-import { futuresSourceOf, useConfigForm } from "./useConfigForm";
-import type { DataSource, FeeTable, LineId, MonteCarloData, ParamAxis, RunSummary, RunTrades, StrategyRow, ThresholdSet, Verdict, WalkForwardData } from "./types";
+import { futuresSourceOf, isFuture, useConfigForm } from "./useConfigForm";
+import type { DataRange, DataSource, FeeTable, LineId, LogLine, MonteCarloData, ParamAxis, RunSummary, RunTrades, StrategyRow, ThresholdSet, Verdict, WalkForwardData } from "./types";
 import type { CodeRow } from "@/api/strategyCode";
 import "./backtest.css";
 
@@ -35,8 +36,11 @@ export interface Selection {
   version: number;
 }
 
-type TabId = "summary" | "trades" | "chart" | "optimization" | "reviews";
-const TABS: TabId[] = ["summary", "trades", "chart", "optimization", "reviews"];
+type TabId = "summary" | "trades" | "chart" | "optimization" | "reviews" | "log";
+const TABS: TabId[] = ["summary", "trades", "chart", "optimization", "reviews", "log"];
+
+/** The id that one press of Run gives its run: the log lines of that run carry it, and the screen reads only those. */
+const newToken = (): string => `r${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 
 function fromParams(params: Record<string, string>): Selection | null {
   const version = Number(params.version);
@@ -126,6 +130,9 @@ export function BacktestScreen({ params, embed }: Partial<ScreenProps> & { embed
     return () => clearInterval(timer);
   }, [phase, sel]);
   const [fresh, setFresh] = useState<{ runId?: number; optId?: number } | null>(null);
+  // The log of the run that was just started: its token and the lines read so far. The screen follows this token, never the last thing the server has.
+  const [logToken, setLogToken] = useState<string | null>(null);
+  const [logLines, setLogLines] = useState<LogLine[]>([]);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [evalError, setEvalError] = useState<string | null>(null);
   const [tab, setTab] = useState<TabId>("summary");
@@ -156,6 +163,8 @@ export function BacktestScreen({ params, embed }: Partial<ScreenProps> & { embed
     setEvaluating(null);
     setPhase(null);
     setFresh(null);
+    setLogToken(null);
+    setLogLines([]);
     setProgress(null);
     setEvalError(null);
     setQuestionsOpen(false);
@@ -212,7 +221,7 @@ export function BacktestScreen({ params, embed }: Partial<ScreenProps> & { embed
             // The evaluation failed: say why and stop waiting.
             setEvaluating(null);
             setProgress(null);
-            setEvalError(job.error ? jobErrorText(job.error, t) : t("verdict.error.generic"));
+            setEvalError(job.error ? `${jobErrorText(job.error, t)}${job.error.message ? ` (${job.error.message})` : ""}` : t("verdict.error.generic"));
             return;
           }
           jobDone = job.state === "done";
@@ -229,7 +238,7 @@ export function BacktestScreen({ params, embed }: Partial<ScreenProps> & { embed
         if ((jobDone || next.verdict_id !== evaluating.baseId) && !next.evaluating) {
           setEvaluating(null);
           setProgress(null);
-          setFresh(null);
+          setTab((now) => (now === "log" ? "summary" : now));      // the run is over: its results, with the log one tab away
           setLocal(next);
           latest.reload();
           strategies.reload();
@@ -254,22 +263,62 @@ export function BacktestScreen({ params, embed }: Partial<ScreenProps> & { embed
     setEvalError(null);
     setFresh(null);
     setPick(null);
+    const token = newToken();
+    setLogToken(token);
+    setLogLines([]);
+    setTab("log");
+    let blown = false;
     try {
-      const jobId = await execute(plan, {
+      const jobId = await execute({ ...plan, base: { ...plan.base, run_token: token } }, {
+        blown: () => {
+          blown = true;
+        },
         phase: setPhase,
         optimized: (id) => setFresh((now) => ({ ...now, optId: id })),
         ran: (id) => setFresh((now) => ({ ...now, runId: id })),
       });
       setPhase(null);
+      if (blown) {
+        setEvalError(t("verdict.error.accountBlown"));
+        setTab("summary");
+        strategies.reload();
+        return;
+      }
       setEvaluating({ baseId: verdict?.verdict_id ?? null, jobId });
     } catch (cause) {
       setPhase(null);
-      if (!hasCode(cause, "cancelled")) setEvalError(errorText(cause, t("verdict.error.generic")));
+      if (!hasCode(cause, "cancelled")) setEvalError(errorText(cause, hasCode(cause, "run_failed") ? t("verdict.error.runFailed") : t("verdict.error.generic")));
       strategies.reload();
     }
   };
 
   const busy = phase !== null || evaluating !== null;
+  // The lines of the log of this run: read while it runs, and once more when it ends, so the last line (the result or the cause of the error) is never missed.
+  const seen = useRef(0);
+  useEffect(() => {
+    seen.current = 0;
+  }, [logToken]);
+  useEffect(() => {
+    if (!logToken) return;
+    let alive = true;
+    const pull = () =>
+      verdictApi
+        .log(logToken, seen.current)
+        .then((found) => {
+          if (!alive || found.lines.length === 0) return;
+          seen.current = found.last;
+          setLogLines((now) => [...now, ...found.lines]);
+        })
+        .catch(() => undefined);
+    void pull();
+    if (!busy) return () => void (alive = false);
+    const timer = setInterval(() => void pull(), 1200);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [logToken, busy]);
+  const dates = useApiQuery<DataRange>(form.source && isFuture(form.state.instrument) ? paths.dataRange(form.source, form.state.instrument) : null);
   // A run counts only when its trades can be read: the line of the state and the tab Resumen must agree on it.
   const hasRun = runId !== null && !trades.error;
   const noRun = runId === null && (latest.error === undefined || hasCode(latest.error, "no_run") || latest.error.status === 404);
@@ -326,6 +375,7 @@ export function BacktestScreen({ params, embed }: Partial<ScreenProps> & { embed
           onExecute={() => void run(form.plan())}
           feeTables={feeTables.data ?? null}
           sources={dataSources.data ?? null}
+          range={form.source && isFuture(form.state.instrument) ? (dates.data ?? null) : null}
           width={fit.config}
           max={room === null ? undefined : Math.max(CONFIG_WIDTH_MIN, room - MIN_CENTER - ((fit.chatHidden ? CHAT_TAB : chatWidth) + GAPS))}
           onResize={resizeConfig}
@@ -403,7 +453,7 @@ export function BacktestScreen({ params, embed }: Partial<ScreenProps> & { embed
                 ))}
               </div>
               <div className="bt-panel" role="tabpanel" id="bt-panel" aria-labelledby={`bt-tab-${tab}`}>
-                {noRun && tab !== "reviews" && tab !== "optimization" ? <p className="p bt-empty">{t("verdict.screen.noRun")}</p> : null}
+                {noRun && tab !== "reviews" && tab !== "optimization" && tab !== "log" ? <p className="p bt-empty">{t("verdict.screen.noRun")}</p> : null}
                 {tab === "summary" && !noRun ? <SummaryTab summary={summary} trades={trades} runId={runId ?? 0} sources={dataSources.data ?? null} /> : null}
                 {tab === "trades" && !noRun ? <TradesTab trades={trades} /> : null}
                 {tab === "chart" && !noRun ? <ChartTab trades={trades} /> : null}
@@ -416,6 +466,7 @@ export function BacktestScreen({ params, embed }: Partial<ScreenProps> & { embed
                     busy={busy || ownerBlocked}
                   />
                 ) : null}
+                {tab === "log" ? <LogTab lines={logLines} busy={busy} /> : null}
                 {tab === "reviews" ? (
                   <ReviewsTab
                     verdict={verdict}

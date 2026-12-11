@@ -17,7 +17,5 @@ def test_four_parameters_with_16_40_7_and_7_values_list_their_axes_even_though_t
     found = defs()
     axes = contract.axes_of(found)
     assert [a.name for a in axes] == ["fast", "slow", "stop_ticks", "target_ticks"] and [len(a.values) for a in axes] == [16, 40, 7, 7]
-    with pytest.raises((BadInput, BadSpace, SearchError, ValueError)) as err:
-        contract.space_of(found)                                                          # 31,360 points: the grid that would run is refused, with its number
-    assert "31360" in str(err.value)
+    assert contract.space_of(found).size == 31_360                                         # 31,360 points: no cap on the grid (1.8.5), it runs as long as it takes
     assert contract.space_of(found, ("stop_ticks", "target_ticks")).size == 49            # two axes of the table: a grid that runs

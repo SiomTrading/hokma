@@ -200,3 +200,60 @@ def _derived(symbol: str, interval: TimeInterval, *, start: datetime, end: datet
         seen = (base, provider, len(built))
     detail = f"{last.code}: {last.detail}" if last is not None else ""
     raise _insufficient(interval.canonical, seen[0], seen[1], seen[2], detail)
+
+
+NT8_BASES = ("1m", "5m", "15m", "1h", "1D")
+
+
+def load_nt8_continuous(root: str, bar: str, *, start: datetime, end: datetime, as_of: datetime) -> LoadedBars:
+    """The continuous future of `root` from the NinjaTrader 8 minute bars that Hokma saved, joined by the rollovers of the AddOn and back adjusted by difference (task 3435, 1.8.6).
+    The range asked is brought inside what the store holds and the log of the panel says so; the freshness rule of the chain of providers does not apply (a contract that ended
+    last year is not stale, it is a contract). Raises `DataFeedError` when the store has no bars of the root."""
+    from hokma.backtest import runlog
+    from hokma.data import nt8_history, ohlcv
+    from hokma.data import timeframe as tf
+    from hokma.data.providers import NoDataError
+
+    interval = _interval(bar)
+    cut = min(end, as_of)
+    runlog.add(f"Fuente: {nt8_history.NT8_NAME}. Instrumento: {root} continuo. Intervalo {interval.canonical}. Rango pedido: {start.date()} a {cut.date()}.",
+               f"Source: {nt8_history.NT8_NAME}. Instrument: {root} continuous. Interval {interval.canonical}. Range asked: {start.date()} to {cut.date()}.")
+    try:
+        joined = nt8_history.join(root, start, cut)
+    except NoDataError as error:
+        runlog.add(f"La fuente NinjaTrader 8 no tiene barras de {root}.", f"The NinjaTrader 8 source has no bars of {root}.", level="error")
+        raise DataFeedError("no_data", f"{root} (cont.): {error.detail or 'no bars'}") from error
+    for es, en in joined.notes:
+        runlog.add(es, en, level="warn" if "ajust" in es.lower() and "rango" in es.lower() else "info")
+    minutes = joined.frame
+    runlog.add(f"Rango efectivo: {joined.used[0]} a {joined.used[1]}. Barras de 1 minuto cosidas: {len(minutes):,}.".replace(",", "."),
+               f"Effective range: {joined.used[0]} to {joined.used[1]}. 1 minute bars joined: {len(minutes):,}.")
+    session = {"kind": "future", "timezone": "America/New_York", "utc_offset_seconds": -18000, "clock_aligned": False}
+    if interval.canonical in NT8_BASES:
+        frame = nt8_history.fold(minutes, interval.canonical)
+        note = None
+    else:
+        frame, note = pd.DataFrame(), None
+        for base in bases_for(interval):
+            if base not in NT8_BASES:
+                continue
+            built = tf.fold(nt8_history.fold(minutes, base), interval, session, int(cut.timestamp()))
+            if len(built) >= MIN_BUILT_BARS:
+                frame, note = built, f"built_from_{base}:{len(built)}_{interval.canonical}"
+                break
+    span = {"1D": pd.Timedelta(days=1)}.get(interval.canonical, pd.Timedelta(seconds=nt8_history.SECONDS.get(interval.canonical, 60)))
+    if interval.canonical in nt8_history.SECONDS or interval.canonical == "1D":
+        closes = frame.index.normalize() + pd.Timedelta(days=1) if interval.canonical == "1D" else frame.index + span
+        frame = frame[closes <= pd.Timestamp(cut)]
+    if len(frame) < MIN_BUILT_BARS:
+        runlog.add(f"Con el rango {joined.used[0]} a {joined.used[1]} solo hay {len(frame)} barras de {interval.canonical}: se necesitan al menos {MIN_BUILT_BARS}. Amplía el rango.",
+                   f"The range {joined.used[0]} to {joined.used[1]} gives only {len(frame)} bars of {interval.canonical}: at least {MIN_BUILT_BARS} are needed. Widen the range.", level="error")
+        raise _insufficient(interval.canonical, "1m", nt8_history.NT8_NAME, len(frame), f"range {joined.used[0]} to {joined.used[1]}")
+    runlog.add(f"Barras de {interval.canonical} para la corrida: {len(frame):,}.".replace(",", "."), f"Bars of {interval.canonical} for the run: {len(frame):,}.")
+    warnings = ["continuous_adjusted:difference", f"nt8_continuous:{len(joined.segments)}_contracts",
+                "nt8_rollovers:" + ("table_of_the_addon" if nt8_history.rollover_table(root) else "rule_of_ninjatrader")]
+    if joined.asked != joined.used:
+        warnings.append(f"range_adjusted:{joined.asked[0]}..{joined.asked[1]}_to_{joined.used[0]}..{joined.used[1]}")
+    if note:
+        warnings.append(note)
+    return LoadedBars(f"CONT:{root}", bar, frame, data_hash(frame), nt8_history.NT8_NAME, tuple(warnings))

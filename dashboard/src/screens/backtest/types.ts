@@ -364,6 +364,8 @@ export interface RunRequest {
   data_source?: string;
   /** Ticks of slippage against the trader on every market and stop fill; zero is allowed. */
   slippage_ticks?: number;
+  /** The id of this run: the lines of the log carry it, so the screen shows the lines of its own run. */
+  run_token?: string;
 }
 
 export interface OptimizeRequest extends RunRequest {
@@ -374,6 +376,27 @@ export interface OptimizeRequest extends RunRequest {
 export interface RunResult {
   run_id: number;
   status: string;
+  /** Why a run that did not finish failed, in words (the last error line of its log). */
+  message?: string;
+}
+
+/** What a source holds for an instrument (NinjaTrader 8 saved data know their dates; any other source answers known: false). */
+export interface DataRange {
+  known: boolean;
+  source: string;
+  instrument: string;
+  first: string | null;
+  last: string | null;
+  contracts: { contract: string; first: string; last: string; enters: string; how: string }[];
+}
+
+/** One line of the log of the panel. */
+export interface LogLine {
+  seq: number;
+  at: number;
+  token: string | null;
+  level: "info" | "warn" | "error";
+  text: string;
 }
 
 export interface TrialRow {

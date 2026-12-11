@@ -149,10 +149,10 @@ def test_the_size_uses_the_real_price_of_the_contract_and_not_the_adjusted_one()
     assert continuous.panama([ContractBars(SEP, old), ContractBars(DEC, new)], RollRule.days_before(8)).adjustment is Adjustment.DIFFERENCE
 
 
-def test_the_chain_is_limited_by_the_cells_of_the_quant_limits(monkeypatch):
-    monkeypatch.setattr(continuous.limits, "MAX_INPUT_CELLS", 10)
-    with pytest.raises(BadInput):
-        continuous.build(chain(), RollRule.days_before(8))
+def test_the_chain_has_no_cap_on_its_cells_task_3435(monkeypatch):
+    """The cap on the size of the data was removed in 1.8.5: ten years of minutes are a normal request, so a tiny limit changes nothing."""
+    monkeypatch.setattr(continuous.limits, "MAX_INPUT_CELLS", 10, raising=False)
+    assert len(continuous.build(chain(), RollRule.days_before(8)).frame) > 0
 
 
 def test_days_after_the_last_bar_of_the_chain_are_not_a_hole_task_3447():

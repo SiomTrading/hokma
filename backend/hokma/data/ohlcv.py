@@ -80,6 +80,18 @@ DEFAULT_SERVICE = BarService({MARKET_PROVIDER: market_fetcher})
 
 
 # ---------------------------------------------------------------------------------------------------- TA-61, TA-75, OA-10
+def drop_cached(names: "set[str] | list[str]") -> None:
+    """Forget what the market chain kept for these symbols (the run asks the provider again). A source without `drop_cached` (a replay) has nothing to forget. It lives here
+    because the tools of the backtest never import the market package themselves."""
+    from hokma.market import api as market_api
+
+    drop = getattr(market_api.get_source(), "drop_cached", None)
+    if drop is None:
+        return
+    for name in names:
+        drop(name)
+
+
 def bars(symbol: str, interval: str, *, start: datetime, end: datetime, as_of: datetime,
          service: BarService | None = None, clock: Callable[[], datetime] = utcnow,
          max_stale_days: int = freshness.MAX_STALE_DAYS) -> DataResult:

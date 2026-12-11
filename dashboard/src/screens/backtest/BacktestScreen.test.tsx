@@ -76,14 +76,14 @@ describe("Registration and navigation (OPT-21, 1.5.0)", () => {
     expect(blocks()).toEqual([]);
   });
 
-  it("choosing a strategy loads its suggestion line and the five tabs, with the summary open", async () => {
+  it("choosing a strategy loads its suggestion line and the six tabs, with the summary open", async () => {
     mockApi(routes());
     renderWithApp(<BacktestScreen {...PROPS} />);
     const select = await screen.findByRole("combobox", { name: t("verdict.select.label") });
     await waitFor(() => expect(within(select).getAllByRole("option").length).toBeGreaterThan(1));
     await userEvent.selectOptions(select, "ema_cross_nq@3");
     expect(await screen.findByText(suggestion())).toBeInTheDocument();
-    expect(tabNames()).toEqual(["summary", "trades", "chart", "optimization", "reviews"].map((k) => t(`verdict.tab.${k}`)));
+    expect(tabNames()).toEqual(["summary", "trades", "chart", "optimization", "reviews", "log"].map((k) => t(`verdict.tab.${k}`)));
     expect(screen.getByRole("tab", { name: t("verdict.tab.summary") })).toHaveAttribute("aria-selected", "true");
     expect(await screen.findByRole("table", { name: t("verdict.tab.summary") })).toBeInTheDocument();
   });

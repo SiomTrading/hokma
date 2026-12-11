@@ -52,7 +52,7 @@ describe("Settings panel", () => {
     await waitFor(() => expect(writes(calls).map((c) => c.path)).toEqual(["/api/verdict/run", "/api/verdict/ema_cross_nq/3/evaluate"]));
     expect(writes(calls)[0]?.body).toEqual({
       strategy_id: "ema_cross_nq", version: 3, instruments: ["CONT:NQ"], bar: "5m", start: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/), end: DAY, capital_usd: 100000, fee_table: "ibkr_futures",
-      params: { fast: 14, slow: 40 }, data_source: "schwab", slippage_ticks: 1,
+      params: { fast: 14, slow: 40 }, data_source: "schwab", slippage_ticks: 1, run_token: expect.stringMatching(/^r[a-z0-9]+$/),
     });
     expect(calls.some((c) => c.path.endsWith("/rerun") || c.path.endsWith("/recompute"))).toBe(false);
     expect(await screen.findByText(t("verdict.screen.evaluating"))).toBeInTheDocument();

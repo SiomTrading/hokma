@@ -6,6 +6,7 @@ import type {
   EvaluateResponse,
   HeatmapResponse,
   JobStatus,
+  LogLine,
   LineId,
   MonteCarloData,
   OptimizeRequest,
@@ -117,6 +118,10 @@ export const verdictApi = {
   conversation: (strategy: string, version: number) =>
     asOwner(() => api.post<BacktestConversation>(`/api/verdict/${enc(strategy)}/${version}/conversation`)),
   job: (jobId: number) => api.get<JobStatus>(`/api/verdict/jobs/${jobId}`),
+  /** Where the independent log file is and its last lines. */
+  logFile: () => api.get<{ path: string; lines: string[] }>("/api/verdict/log/file"),
+  /** The lines of the log of a run after the line `after`. */
+  log: (token: string, after: number) => api.get<{ lines: LogLine[]; last: number }>(`/api/verdict/log?token=${enc(token)}&after=${after}`),
   exclude: (verdictId: number, keys: string[], reason?: string) =>
     asOwner(() => api.post<Verdict>(`/api/verdict/${verdictId}/exclude`, reason ? { keys, reason } : { keys })),
   include: (verdictId: number, keys: string[]) => asOwner(() => api.post<Verdict>(`/api/verdict/${verdictId}/include`, { keys })),
@@ -148,6 +153,8 @@ export const paths = {
   trials: (optId: number) => `/api/verdict/optimizations/${optId}/trials`,
   feeTables: "/api/verdict/fee-tables",
   dataSources: "/api/verdict/data-sources",
+  /** The dates that a source holds for an instrument. */
+  dataRange: (source: string, instrument: string) => `/api/verdict/data-range?source=${enc(source)}&instrument=${enc(instrument)}`,
   /** The strategies the owner approved before 1.5.0 and the ones the reviewer approved (nobody approves them any more): both go to the Optimizer. */
   codeStrategies: "/api/strategy-code?stage=owner_reviewed",
   codeGenerated: "/api/strategy-code?stage=generated",

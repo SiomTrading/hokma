@@ -269,3 +269,11 @@
   .bt-layout .dterm-split { display: none; }
   .bt-chat-tab { writing-mode: horizontal-tb; }
 }
+
+/* The tab Registro (1.8.6): one line per step of the run, errors in the error colour. */
+.bt-log { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-variant-numeric: tabular-nums; }
+.bt-log-line { display: flex; gap: 10px; align-items: baseline; }
+.bt-log-line[data-level="error"] .p { color: var(--err, #c0392b); font-weight: 600; }
+.bt-log-line[data-level="warn"] .p { color: var(--warn, #b7791f); }
+.bt-log-time { flex: none; opacity: 0.6; font-size: 0.85em; }
+.bt-log-bar { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }

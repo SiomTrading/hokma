@@ -184,6 +184,29 @@ def line_of(strategy_id: str, version: int, *, services: Any = None) -> str:
     return _parsed(strategy_id, version, resolve_services(services).database())[0].line
 
 
+def _setup(row: Mapping[str, Any]) -> tuple[Any, ...] | None:
+    """What makes two saved runs the same question: the instrument, the bar, the source of the data and the dates (to the day), or None when the spec cannot be read."""
+    try:
+        spec = json.loads(row["spec_json"])
+        return (tuple(spec["instruments"]), spec["bar"], spec.get("data_source"), str(spec["start"])[:10], str(spec["end"])[:10])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def same_setup(run: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
+    """Whether a saved optimization or walk forward was made on the same instrument, bar, source and dates as the run that is judged. The verdict only joins evidence of one
+    question: an optimization of another source or range (an old one of Yahoo, say) is not the evidence of a run on NinjaTrader 8 data (task 3435, 1.8.6). The last day may differ
+    by one (a run that ends today ends at its own moment)."""
+    a, b = _setup(run), _setup(other)
+    if a is None or b is None:
+        return False
+    if a[:4] != b[:4]:
+        return False
+    from datetime import date
+
+    return abs((date.fromisoformat(a[4]) - date.fromisoformat(b[4])).days) <= 1
+
+
 def gather(strategy_id: str, version: int, *, services: Any = None, bundle: bool = True) -> BridgeInputs:
     """The saved facts of a version of a strategy. `no_spec` and `no_run` when it has no saved spec or no finished run. A missing walk forward or
     optimization is not an error: the bundle is None, the note says why, and the audit leaves what depends on it as unknown.
@@ -202,9 +225,15 @@ def gather(strategy_id: str, version: int, *, services: Any = None, bundle: bool
         raise BridgeError("no_run", f"{strategy_id} version {version} has no finished run: run it first")
     walk = walkforward._latest(db, "walkforward", strategy_id, version)
     opt = walkforward._latest(db, "optimize", strategy_id, version)
+    notes: list[str] = []
+    if walk is not None and not same_setup(run, walk):
+        walk = None                                  # a walk forward of another source or range is not the evidence of this run
+        notes.append("walk_forward_other_setup")
+    if opt is not None and not same_setup(run, opt):
+        opt = None
+        notes.append("optimization_other_setup")
     carlo = walkforward._latest(db, "montecarlo", strategy_id, parent_id=run["id"])
     uses = declares_regimes(parsed)
-    notes: list[str] = []
     found: "EvidenceBundle | None" = None
     if walk is None:
         notes.append("no_walk_forward")

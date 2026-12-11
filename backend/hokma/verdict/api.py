@@ -10,6 +10,7 @@ word come before the ones with ids, because a path is matched in the order it wa
 from __future__ import annotations
 
 import json
+import time
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
@@ -144,6 +145,7 @@ class RunBody(BaseModel):
     params: dict[str, Any] | None = Field(default=None, max_length=32)
     data_source: str | None = Field(default=None, max_length=40)       # the one source of the bars (task 3447); none is the chain of the chart
     slippage_ticks: int | None = Field(default=None, ge=0, le=100)     # ticks of slippage against the trader on every market and stop fill; zero is allowed, none keeps the default (1)
+    run_token: str | None = Field(default=None, max_length=64)         # the id that the panel gives this run: the lines of its log carry it, so the screen shows the lines of its own run (1.8.6)
 
 
 class OptimizeBody(RunBody):
@@ -216,6 +218,42 @@ def _check_source(chosen: str | None) -> None:
         from hokma.kit.tool_registry import ToolError
 
         raise ToolError("bad_input", f"data_source_not_connected: {chosen!r} is not a source connected now; pick one of the list")
+
+
+@router.get("/api/verdict/data-range")
+def data_range(source: str = Query(max_length=40), instrument: str = Query(max_length=60)) -> dict[str, Any]:
+    """The dates that a source holds for an instrument, so the panel can show them and a run asked outside them is brought inside (1.8.6). Only NinjaTrader 8 saved data know their
+    range; any other source answers `known: false`."""
+    from hokma.data import nt8_history
+
+    if source != nt8_history.NT8_SOURCE:
+        return {"known": False, "source": source, "instrument": instrument, "first": None, "last": None, "contracts": []}
+    found = nt8_history.range_of(instrument)
+    if found is None:
+        return {"known": True, "source": source, "instrument": instrument, "first": None, "last": None, "contracts": []}
+    return {"known": True, "source": source, "instrument": instrument, **found}
+
+
+@router.get("/api/verdict/log")
+def run_log(request: Request, after: int = Query(default=0, ge=0), token: str | None = Query(default=None, max_length=64)) -> dict[str, Any]:
+    """The lines of the log of the panel (what a run or an optimization did, with the cause of any failure) after the line `after`; the ones of `token` when it is given."""
+    from hokma.backtest import runlog
+
+    lines = runlog.since(after, token, _language(request))
+    return {"lines": lines, "last": lines[-1]["seq"] if lines else after}
+
+
+@router.get("/api/verdict/log/file")
+def run_log_file(tail: int = Query(default=2000, ge=1, le=20000)) -> dict[str, Any]:
+    """Where the independent log is and its last lines (to copy or send)."""
+    from hokma.backtest import runlog
+
+    path = runlog.log_path()
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()[-tail:]
+    except OSError:
+        lines = []
+    return {"path": str(path), "lines": lines}
 
 
 @router.get("/api/verdict/library")
@@ -408,7 +446,7 @@ def _fresh_args(body: RunBody) -> dict[str, Any]:
     """The arguments of `backtest_run` with the end of the data fixed: a day without time counts whole (it ends at the start of the next day) and never goes past now."""
     from hokma.kit import backtest_tools
 
-    args = body.model_dump(exclude={"space"})
+    args = body.model_dump(exclude={"space", "run_token"})
     if args.get("slippage_ticks") is None:
         args.pop("slippage_ticks", None)
     now = datetime.now(timezone.utc)
@@ -416,7 +454,48 @@ def _fresh_args(body: RunBody) -> dict[str, Any]:
     if len(args["end"].strip()) <= 10:
         end += timedelta(days=1)
     args["end"] = min(end, now).isoformat()
+    _fit_range(args)
     return args
+
+
+def _fit_range(args: dict[str, Any]) -> None:
+    """A range outside the dates that NinjaTrader 8 saved is brought inside them, and the log says it: a run never stops for the dates (1.8.6). Any other source keeps its range."""
+    from hokma.backtest import runlog
+    from hokma.data import nt8_history
+
+    if args.get("data_source") != nt8_history.NT8_SOURCE:
+        return
+    found = nt8_history.range_of(args["instruments"][0])
+    if found is None or found["first"] is None:
+        return
+    from hokma.kit import backtest_tools
+
+    start, end = backtest_tools._when(args["start"], "start"), backtest_tools._when(args["end"], "end")
+    new_start, new_end, notes = nt8_history.effective_range(found["first"], found["last"], start, end)
+    for es, en in notes:
+        runlog.add(es, en, level="warn")
+    args["start"], args["end"] = new_start.isoformat(), new_end.isoformat()
+
+
+def _begin(body: RunBody, what_es: str, what_en: str) -> None:
+    from hokma.backtest import runlog
+
+    runlog.begin(body.run_token)
+    runlog.to_file("info", f"REQUEST {what_en} " + json.dumps(body.model_dump(exclude={"run_token"}), default=str), body.run_token)
+    runlog.add(f"{what_es}: {body.strategy_id} v{body.version}, {', '.join(body.instruments)}, barras de {body.bar}, del {body.start} al {body.end}, fuente {body.data_source or 'por defecto'}, "
+               f"capital {body.capital_usd}.", f"{what_en}: {body.strategy_id} v{body.version}, {', '.join(body.instruments)}, {body.bar} bars, from {body.start} to {body.end}, source {body.data_source or 'default'}, "
+               f"capital {body.capital_usd}.")
+
+
+def _failure_line(exc: Exception) -> None:
+    """The log line of an exception that stopped a run: the cause in words, never a bare code."""
+    from hokma.backtest import runlog
+
+    runlog.error_trace(exc)
+    found = service.failure_of(exc)
+    code, message = (found.http_code, found.message) if found is not None else (type(exc).__name__, str(exc))
+    es, en = runlog.explain(code, message)
+    runlog.add(es, en, level="error")
 
 
 @router.post("/api/verdict/run", dependencies=ASOWNER)
@@ -425,10 +504,29 @@ def run_now(body: RunBody) -> dict[str, Any]:
     end that was asked for. The answer is the one of the tool `backtest_run`; the screen evaluates that run next (SPEC-064 A2)."""
     from hokma.kit import backtest_tools
 
+    from hokma.backtest import runlog
+
     _check_source(body.data_source)
-    args = _fresh_args(body)
-    backtest_tools._drop_market_cache(backtest_tools.build_spec(args))
-    return backtest_tools._run(**args)
+    _begin(body, "Backtest", "Backtest")
+    try:
+        args = _fresh_args(body)
+        backtest_tools._drop_market_cache(backtest_tools.build_spec(args))
+        started = time.monotonic()
+        result = backtest_tools._run(**args)
+        seconds = time.monotonic() - started
+        if result["status"] == "account_blown":
+            runlog.add("La cuenta llegó a cero en este backtest: los resultados se muestran, pero una corrida así no se puede evaluar.", "The account went to zero in this backtest: the results are shown, but a run like that cannot be evaluated.", level="warn")
+        if result["status"] in FINISHED:
+            runlog.add(f"Backtest {result['run_id']} terminado en {seconds:.1f} s: {result['trades']} operaciones, resultado {result['realized_pnl_usd']} USD, costos {sum(float(v) for v in result['costs_usd'].values()):.2f} USD.",
+                       f"Backtest {result['run_id']} done in {seconds:.1f} s: {result['trades']} trades, result {result['realized_pnl_usd']} USD, costs {sum(float(v) for v in result['costs_usd'].values()):.2f} USD.")
+        else:
+            result = {**result, "message": runlog.last_error(body.run_token) or "run_failed"}
+        return result
+    except Exception as exc:                                    # noqa: BLE001 - the cause goes to the log, and the error goes on as it was
+        _failure_line(exc)
+        raise
+    finally:
+        runlog.end()
 
 
 @router.get("/api/verdict/progress/{strategy_id}")
@@ -454,15 +552,28 @@ def optimize_now(body: OptimizeBody) -> dict[str, Any]:
     optimization and its `best` point (SPEC-064 A3)."""
     from hokma.kit import backtest_tools
 
-    _check_source(body.data_source)
-    args = _fresh_args(body)
-    backtest_tools._drop_market_cache(backtest_tools.build_spec(args))
+    from hokma.backtest import runlog
     from hokma.backtest.optimize import SearchCancelled
 
+    _check_source(body.data_source)
+    _begin(body, "Optimización", "Optimization")
     try:
-        return backtest_tools._optimize(**args, space=body.space, method="grid", objective="net_pnl", n_trials=backtest_tools.build_space(body.space).size)
+        args = _fresh_args(body)
+        backtest_tools._drop_market_cache(backtest_tools.build_spec(args))
+        started = time.monotonic()
+        found = backtest_tools._optimize(**args, space=body.space, method="grid", objective="net_pnl", n_trials=backtest_tools.build_space(body.space).size)
+        best = found.get("best") or {}
+        runlog.add(f"Optimización {found['run_id']} terminada en {time.monotonic() - started:.1f} s: {found['trials_run']} combinaciones, {found['failed_trials']} con error. Mejor: {best.get('params')}.",
+                   f"Optimization {found['run_id']} done in {time.monotonic() - started:.1f} s: {found['trials_run']} combinations, {found['failed_trials']} with an error. Best: {best.get('params')}.")
+        return found
     except SearchCancelled as exc:
+        runlog.add("La optimización se detuvo a pedido tuyo.", "The optimization was stopped at your request.", level="warn")
         raise HTTPException(409, detail={"code": "cancelled", "message": str(exc)}) from None
+    except Exception as exc:                                    # noqa: BLE001 - the cause goes to the log, and the error goes on as it was
+        _failure_line(exc)
+        raise
+    finally:
+        runlog.end()
 
 
 # ---- one verdict: take checks out, put them back, recompute ---------------------------------------------------------------------------------------

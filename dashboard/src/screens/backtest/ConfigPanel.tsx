@@ -10,7 +10,7 @@ import { instrumentLabel, instrumentOf } from "./instrument";
 import { placePopup } from "./popupPlace";
 import { MAX_CONTRACTS, MAX_SLIPPAGE } from "./useConfigForm";
 import type { ConfigForm } from "./useConfigForm";
-import type { DataSource, FeeTable, LineId } from "./types";
+import type { DataRange, DataSource, FeeTable, LineId } from "./types";
 
 /** The 4h button the panel always shows next to the favorites of the chart (the "+" opens any other time frame). */
 const EXTRA_BARS = ["4h"];
@@ -41,6 +41,8 @@ interface Props {
   feeTables: FeeTable[] | null;
   /** The sources of bars connected now; null while they load. */
   sources: DataSource[] | null;
+  /** The dates that the chosen source holds for the chosen instrument (null while unknown). */
+  range?: DataRange | null;
   /** The width of the column, which the owner changes by dragging its right edge. */
   width: number;
   /** The widest the column may be right now, from the room the screen has (the results column keeps its minimum). */
@@ -65,7 +67,7 @@ function Section({ title, open = true, className, children }: { title: string; o
 }
 
 /** The left column of the screen (SPEC-064 2.1): strategy, instrument, time frame, dates, parameters, mode, the closed Advanced section and Run. */
-export function ConfigPanel({ form, choices, selected, names: strategyNames = {}, onSelect, noAxes, running, ownerBlocked, onExecute, feeTables, sources, width, max, onResize }: Props) {
+export function ConfigPanel({ form, choices, selected, names: strategyNames = {}, onSelect, noAxes, running, ownerBlocked, onExecute, feeTables, sources, range = null, width, max, onResize }: Props) {
   const { t } = useI18n();
   const { state } = form;
   const known = selected ? choices.some((c) => keyOf(c) === keyOf(selected)) : true;
@@ -151,6 +153,13 @@ export function ConfigPanel({ form, choices, selected, names: strategyNames = {}
           )}
         </Field>
         <p className="p bt-hint">{t("verdict.cfg.source.hint")}</p>
+        {range?.known ? (
+          <p className="p bt-hint" data-line="source-range">
+            {range.first && range.last
+              ? t("verdict.cfg.range", { from: range.first, to: range.last, n: range.contracts.length })
+              : t("verdict.cfg.range.none")}
+          </p>
+        ) : null}
         <Field label={t("verdict.cfg.instrument")}>
           {(p) => (
             <button

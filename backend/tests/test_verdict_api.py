@@ -77,6 +77,16 @@ def interface(name):
     return [n for n, q in fields if not q], [n for n, q in fields if q]
 
 
+def latest_inputs(world, **kw):
+    """What `gather` found, with the walk forward and the optimization taken as the last ones saved: the routes of this file read saved rows by id, whatever dates they were made on
+    (the verdict itself only joins the ones made on the same instrument, bar, source and dates as its run, 1.8.6)."""
+    import dataclasses
+
+    found = world.inputs(**kw)
+    ids = {k: rows(world, "SELECT MAX(id) AS i FROM backtest_runs WHERE kind = :k AND strategy_id = 'cross' AND status IN ('done', 'account_blown')", k=k)[0]["i"] for k in ("walkforward", "optimize")}
+    return dataclasses.replace(found, walkforward_id=found.walkforward_id or ids["walkforward"], optimize_id=found.optimize_id or ids["optimize"])
+
+
 def rows(world, sql, **params):
     return world.rows(sql, **params)
 
@@ -123,6 +133,7 @@ OWNER_CALLS = [
     ("post", "/api/verdict/cross/1/rerun", None),
     ("post", "/api/verdict/run", None),
     ("post", "/api/verdict/optimize", None),
+    ("post", "/api/verdict/cancel/cross", None),
     ("post", "/api/verdict/cross/1/conversation", None),
 ]
 
@@ -164,7 +175,7 @@ def test_evaluate_goes_to_the_queue_and_the_verdict_has_the_shape_the_screen_rea
     assert set(required) <= set(verdict) and {"notices", "evaluating"} <= set(verdict) and set(optional) <= set(verdict)
     assert verdict["verdict_id"] == finished["verdict_id"] and verdict["evaluating"] is None and verdict["advisory"] is True
     assert len(verdict["sentences"]) == 3 and len(verdict["checks"]) == 24 and set(interface("Ideal")[0]) <= set(verdict["ideal"]) and "plateau_mean" in verdict["ideal"]
-    assert verdict["runs"] == {"run": world.inputs().run_id, "walkforward": world.inputs().walkforward_id, "optimize": world.inputs().optimize_id, "montecarlo": None}
+    assert verdict["runs"] == {"run": latest_inputs(world).run_id, "walkforward": latest_inputs(world).walkforward_id, "optimize": latest_inputs(world).optimize_id, "montecarlo": None}
     assert "monte_carlo_missing" in verdict["notices"]
     stored = rows(world, "SELECT actor FROM strategy_verdicts WHERE id = :i", i=verdict["verdict_id"])[0]
     assert stored["actor"] == "owner"
@@ -185,13 +196,13 @@ def test_evaluate_again_runs_a_new_backtest_from_scratch_asks_the_data_again_and
             dropped.append(symbol)
 
     monkeypatch.setattr(market_api, "get_source", lambda: Source())
-    before = world.inputs(bundle=False).run_id
+    before = latest_inputs(world, bundle=False).run_id
     runs_before = count(world, "backtest_runs")
     started = client.post("/api/verdict/cross/1/rerun", headers=OWNER)
     assert started.status_code == 202 and set(started.json()) == {"job_id", "state"}
     done = wait_for_job(client, started.json()["job_id"])
     assert done["state"] == "done" and done["error"] is None and done["verdict_id"], done
-    fresh = world.inputs(bundle=False).run_id
+    fresh = latest_inputs(world, bundle=False).run_id
     assert fresh > before and count(world, "backtest_runs") > runs_before
     old, new = (json.loads(rows(world, "SELECT spec_json FROM backtest_runs WHERE id = :i", i=i)[0]["spec_json"]) for i in (before, fresh))
     today = datetime.now(timezone.utc).date().isoformat()
@@ -366,27 +377,27 @@ def test_new_limits_change_the_verdict_only_when_the_owner_asks_for_the_recalcul
 # ---- what the runs saved ------------------------------------------------------------------------------------------------------------------------------------
 
 def test_the_report_is_html_with_the_header_that_keeps_it_closed(client, world):
-    run_id = world.inputs().run_id
+    run_id = latest_inputs(world).run_id
     answer = get(client, f"/api/verdict/runs/{run_id}/report")
     assert answer.status_code == 200 and answer.headers["content-type"].startswith("text/html")
     assert answer.headers["content-security-policy"] == CSP and answer.headers["x-content-type-options"] == "nosniff" and answer.headers["cache-control"] == "no-store"
     expected = results.report_html(world.result_of(run_id), title=f"cross version 1 run {run_id}")
     assert answer.text == expected and "<script" not in answer.text.lower() and "<svg" in answer.text
-    error(get(client, f"/api/verdict/runs/{world.inputs().walkforward_id}/report"), 404, "no_run")
+    error(get(client, f"/api/verdict/runs/{latest_inputs(world).walkforward_id}/report"), 404, "no_run")
     error(get(client, "/api/verdict/runs/999999/report"), 404, "no_run")
 
 
 def test_the_summary_is_the_one_the_run_saved(client, world):
-    run_id = world.inputs().run_id
+    run_id = latest_inputs(world).run_id
     body = get(client, f"/api/verdict/runs/{run_id}/summary").json()
     saved = json.loads(rows(world, "SELECT summary_json FROM backtest_runs WHERE id = :i", i=run_id)[0]["summary_json"])
     required, _ = interface("RunSummary")
     assert body == saved and set(required) <= set(body) and "trades" not in body and "equity" not in body
-    error(get(client, f"/api/verdict/runs/{world.inputs().optimize_id}/summary"), 404, "no_run")
+    error(get(client, f"/api/verdict/runs/{latest_inputs(world).optimize_id}/summary"), 404, "no_run")
 
 
 def test_the_walk_forward_comes_with_its_own_id_and_the_dates_of_its_windows(client, world):
-    inputs = world.inputs()
+    inputs = latest_inputs(world)
     body = get(client, f"/api/verdict/runs/{inputs.walkforward_id}/walkforward").json()
     saved = json.loads(rows(world, "SELECT summary_json FROM backtest_runs WHERE id = :i", i=inputs.walkforward_id)[0]["summary_json"])["result"]
     assert body["run_id"] == inputs.walkforward_id and saved["run_id"] is None
@@ -401,7 +412,7 @@ def test_the_walk_forward_comes_with_its_own_id_and_the_dates_of_its_windows(cli
 
 
 def test_without_the_bars_the_walk_forward_is_still_answered_with_row_numbers(client, world, monkeypatch):
-    inputs = world.inputs()
+    inputs = latest_inputs(world)
     monkeypatch.setattr(backtest_tools, "services", lambda: type("NoBars", (), {"database": world.services.database, "curves": world.services.curves,
                                                                               "load": staticmethod(lambda spec: (_ for _ in ()).throw(LookupError("no bars")))})())
     body = get(client, f"/api/verdict/runs/{inputs.walkforward_id}/walkforward").json()
@@ -413,7 +424,7 @@ def test_the_map_is_a_svg_with_its_cells_its_best_point_and_the_warnings_of_the_
         raise surface.ClusterUnavailable("cluster_unavailable: the grouping of hokma.quant.portfolio is not available")
 
     monkeypatch.setattr(surface, "_default_cluster", nobody)
-    opt_id = world.inputs().optimize_id
+    opt_id = latest_inputs(world).optimize_id
     answer = get(client, f"/api/verdict/optimizations/{opt_id}/heatmap")
     assert answer.status_code == 200, answer.text
     body = answer.json()
@@ -431,12 +442,12 @@ def test_the_map_is_a_svg_with_its_cells_its_best_point_and_the_warnings_of_the_
     error(get(client, f"/api/verdict/optimizations/{opt_id}/heatmap", params={"x": "fast", "y": "fast"}), 400, "bad_input")
     error(get(client, f"/api/verdict/optimizations/{opt_id}/heatmap", params={"x": "nothing"}), 400, "bad_input")
     error(get(client, f"/api/verdict/optimizations/{opt_id}/heatmap", params={"metric": "something_else"}), 400, "bad_input")
-    error(get(client, f"/api/verdict/optimizations/{world.inputs().run_id}/heatmap"), 404, "no_optimization")
+    error(get(client, f"/api/verdict/optimizations/{latest_inputs(world).run_id}/heatmap"), 404, "no_optimization")
     error(get(client, "/api/verdict/optimizations/999999/heatmap"), 404, "no_optimization")
 
 
 def test_monte_carlo_is_missing_then_runs_with_the_defaults_of_h4_and_is_found_after(client, world):
-    inputs = world.inputs()
+    inputs = latest_inputs(world)
     assert inputs.montecarlo_id is None
     error(get(client, "/api/verdict/runs/999999/montecarlo"), 404, "no_run")
     ran = client.post(f"/api/verdict/runs/{inputs.run_id}/montecarlo", headers=OWNER)
@@ -444,7 +455,7 @@ def test_monte_carlo_is_missing_then_runs_with_the_defaults_of_h4_and_is_found_a
     body = ran.json()
     assert (body["run_id"], body["method"], body["n"], body["seed"]) == (inputs.run_id, "bootstrap", montecarlo.DEFAULT_RUNS, montecarlo.DEFAULT_SEED)
     assert set(interface("MonteCarloData")[0]) <= set(body) and {"sharpe", "cagr"} <= set(body["figures"]) and {"percentile_5", "median", "percentile_95"} <= set(body["figures"]["sharpe"])
-    saved_id = world.inputs().montecarlo_id
+    saved_id = latest_inputs(world).montecarlo_id
     assert saved_id is not None and get(client, f"/api/verdict/runs/{saved_id}/montecarlo").json() == body
     error(client.post(f"/api/verdict/runs/{inputs.walkforward_id}/montecarlo", headers=OWNER), 404, "no_run")
     fresh = evaluated(client, world)
@@ -577,7 +588,7 @@ def test_a3_when_every_trial_fails_it_says_why(client):
 
 def test_a6_trials_of_something_that_is_not_an_optimization_or_does_not_exist_is_404(client, world):
     error(get(client, "/api/verdict/optimizations/999999/trials"), 404, "no_optimization")
-    error(get(client, f"/api/verdict/optimizations/{world.inputs(bundle=False).run_id}/trials"), 404, "no_optimization")
+    error(get(client, f"/api/verdict/optimizations/{latest_inputs(world, bundle=False).run_id}/trials"), 404, "no_optimization")
     assert client.get("/api/verdict/optimizations/1/trials").status_code == 401
 
 
@@ -605,7 +616,7 @@ def test_a4_the_trades_of_a_run_come_with_the_curve_the_sides_and_the_deepest_fa
     first = body["trades"][0]
     assert body["spec"]["instruments"] == ["CONT:NQ"] and body["spec"]["bar"] == "1m" and body["spec"]["params"] == {"fast": 5, "slow": 20}
     assert {"side", "qty", "entry_at", "exit_at", "entry_price", "exit_price", "pnl_usd", "costs_usd", "mae_usd", "mfe_usd", "entry_tag", "exit_tag"} <= set(first)
-    error(get(client, f"/api/verdict/runs/{world.inputs().optimize_id}/trades"), 404, "no_run")
+    error(get(client, f"/api/verdict/runs/{latest_inputs(world).optimize_id}/trades"), 404, "no_run")
     error(get(client, "/api/verdict/runs/999999/trades"), 404, "no_run")
 
 

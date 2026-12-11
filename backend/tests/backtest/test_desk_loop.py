@@ -102,13 +102,11 @@ def test_every_order_of_every_step_passes_the_filter_of_h2_through_the_bridge_AH
     assert blocked.fills == () and blocked.blocked["capital_floor"] >= 1
 
 
-def test_the_number_of_steps_is_capped_by_quant_AH_34(monkeypatch):
+def test_the_number_of_steps_has_no_cap_task_3435(monkeypatch):
     from hokma.quant import limits
-    from hokma.quant.errors import BadInput
 
     monkeypatch.setitem(limits.PARAM_CAPS, "desk_steps", 10)
-    with pytest.raises(BadInput):
-        loop("SWC", plan("SWC", 0, 1))                         # 70 daily steps
+    assert len(loop("SWC", plan("SWC", 0, 1)).steps) > 10                    # 70 daily steps: no cap on the size since 1.8.5
     assert len(loop("SWC", plan("SWC", 0, 1), as_of=DAILY[8].ts).steps) == 9
 
 

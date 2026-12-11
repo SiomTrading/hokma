@@ -124,7 +124,13 @@ def _continuous(root: str, spec: BacktestSpec, fetch: Callable[..., Any] | None,
     """The continuous series of a root: the listed contracts of the window loaded one by one and rolled by volume with the difference
     adjustment (the last prices are the real ones)."""
     from hokma.contracts import expiry
+    from hokma.data import nt8_history
 
+    if spec.data_source == nt8_history.NT8_SOURCE:
+        # The NinjaTrader 8 data are joined as NinjaTrader 8 does (rollover table of the AddOn, back adjusted by difference), not asked contract by contract to the chain of
+        # providers: a contract that ended last year is not stale and the range asked is brought inside the data (task 3435, 1.8.6).
+        loaded = data_feed.load_nt8_continuous(root, spec.bar, start=spec.start, end=spec.end, as_of=spec.as_of)
+        return loaded.frame[["open", "high", "low", "close", "volume"]], loaded.warnings, loaded.source
     first, last = spec.start.date() - timedelta(days=120), spec.end.date() + timedelta(days=120)
     chain: list[ContractBars] = []
     sources: list[str] = []
@@ -747,6 +753,10 @@ def build_result(run_id: int, spec: BacktestSpec, driver: StrategyDriver, out: R
 
 
 def _failed(run_id: int, spec: BacktestSpec, error: StageError, data_hash: str = "") -> BacktestResult:
+    from hokma.backtest import runlog
+
+    es, en = runlog.explain(error.code, error.detail)
+    runlog.add(f"La corrida {run_id} falló en la etapa «{error.stage}». {es}", f"Run {run_id} failed in the stage '{error.stage}'. {en}", level="error")
     version = engine.status().get("engine_version") or "unknown"
     return BacktestResult(run_id, "failed", spec.fingerprint(), data_hash, version, spec.seed, (), EquityCurve((), ()), ZERO, ZERO, {}, 0, {}, {},
                           (f"failed_stage:{error.stage}", f"failed_code:{error.code}"))

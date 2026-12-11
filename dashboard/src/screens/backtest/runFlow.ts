@@ -18,6 +18,8 @@ export interface Hooks {
   optimized: (optId: number) => void;
   /** The new run was saved: its id. */
   ran: (runId: number) => void;
+  /** The account went to zero in the run: its results are shown, but a run like that cannot be audited, so it is not evaluated. */
+  blown: () => void;
 }
 
 /**
@@ -35,7 +37,13 @@ export async function execute(plan: Plan, hooks: Hooks): Promise<number | null> 
   }
   hooks.phase("running");
   const ran = await verdictApi.run({ ...plan.base, params });
+  // A run that did not finish says why and stops here: evaluating then would judge an older run and show its results as if they were this one (1.8.6).
+  if (ran.status !== "done" && ran.status !== "account_blown") throw new ApiError(422, "run_failed", ran.message ?? "");
   hooks.ran(ran.run_id);
+  if (ran.status === "account_blown") {
+    hooks.blown();
+    return null;
+  }
   const started = await verdictApi.evaluate(plan.base.strategy_id, plan.base.version);
   return typeof started?.job_id === "number" ? started.job_id : null;
 }

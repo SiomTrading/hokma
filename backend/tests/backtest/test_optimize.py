@@ -154,19 +154,10 @@ def test_a_single_point_grid_runs_once_and_a_short_budget_is_refused():
         optimize.search(support.spec(), space_ab(), method="grid", n_trials=8, objective="x", presweep=False, evaluate=bowl, ledger=FakeLedger())
 
 
-def test_the_sizes_of_a_search_are_capped_with_the_quant_limits():
-    assert limits.PARAM_CAPS["n_combinations"] == 20_000 and limits.PARAM_CAPS["opt_trials"] == 5_000
-    assert limits.PARAM_CAPS["top_k"] == 1_000 and limits.PARAM_CAPS["refine_steps"] == 100
-    with pytest.raises(BadInput):
-        Axis("x", "int", 1, 20_001)
-    with pytest.raises(BadInput):
-        ParamSpace((Axis("a", "int", 1, 200), Axis("b", "int", 1, 200)))       # 40000 points
-    with pytest.raises(BadInput):
-        optimize.search(support.spec(), space_ab(), method="tpe", n_trials=5_001, objective="x", presweep=False, evaluate=bowl, ledger=FakeLedger())
-    with pytest.raises(BadInput):
-        optimize.search(support.spec(), space_ab(), method="grid", n_trials=9, objective="x", presweep=False, evaluate=bowl, ledger=FakeLedger(), top_k=1_001)
-    with pytest.raises(BadInput):
-        refine(space_ab(), strategy_id="s", hypothesis_id="h", evaluate=bowl, objective="x", n_trials=9, ledger=FakeLedger(), steps=101)
+def test_the_sizes_of_a_search_have_no_cap_task_3435():
+    """Since 1.8.5 an axis, a grid, the trials, top_k and the refine steps are as big as the owner asks; only a method that does not exist is refused."""
+    Axis("x", "int", 1, 20_001)
+    assert ParamSpace((Axis("a", "int", 1, 200), Axis("b", "int", 1, 200))).size == 40_000
     with pytest.raises(SearchError):
         optimize.search(support.spec(), space_ab(), method="random", n_trials=9, objective="x", evaluate=bowl, ledger=FakeLedger())
 

@@ -1291,7 +1291,7 @@ wheels = [
 
 [[package]]
 name = "hokma"
-version = "1.8.5"
+version = "1.8.6"
 source = { editable = "." }
 dependencies = [
     { name = "alpaca-py" },

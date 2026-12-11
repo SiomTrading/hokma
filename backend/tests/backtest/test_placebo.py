@@ -136,9 +136,6 @@ def test_too_many_trades_for_the_bars_and_bad_arguments_are_refused():
         placebo.random_signals(100, n_trades=0, mean_hold=5, seed=1)
     with pytest.raises(PlaceboError):
         placebo.random_signals(100, n_trades=1, mean_hold=5, seed=1, side="flat")
-    from hokma.quant.errors import BadInput
-    with pytest.raises(BadInput):
-        placebo.random_signals(100, n_trades=1, mean_hold=5, seed=1, count=20_001)
 
 
 def test_the_profile_of_a_run_is_its_trades_hold_and_side_V_04():

@@ -189,12 +189,10 @@ def test_when_the_provider_does_not_reach_the_notice_says_the_timeframe_the_base
     assert nothing.value.code in ("insufficient_data", "no_data") and "7m" in str(nothing.value)
 
 
-def test_a_request_above_the_cell_limit_is_refused(monkeypatch):
-    from hokma.quant.errors import BadInput
-
-    monkeypatch.setattr(data_feed.limits, "MAX_INPUT_CELLS", 10)
-    with pytest.raises(BadInput):
-        load(bars_frame())
+def test_a_request_is_never_refused_for_its_size_task_3435(monkeypatch):
+    """No cap on the size of the data since 1.8.5: the cell limit of the quant service does not apply to the bars of a run."""
+    monkeypatch.setattr(data_feed.limits, "MAX_INPUT_CELLS", 10, raising=False)
+    assert len(load(bars_frame()).frame) > 0
 
 
 def test_a_share_or_etf_canonical_id_is_asked_to_the_market_source_as_its_ticker():

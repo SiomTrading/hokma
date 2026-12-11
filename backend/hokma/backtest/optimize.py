@@ -101,6 +101,13 @@ def cancel_search(strategy_id: str) -> bool:
         return True
 
 
+def _extend_total(strategy_id: str, more: int) -> None:
+    with _LIVE_LOCK:
+        live = _LIVE.get(strategy_id)
+        if live is not None:
+            live["total"] += more
+
+
 def _checkpoint(strategy_id: str, *, advance: bool = False) -> None:
     with _LIVE_LOCK:
         live = _LIVE.get(strategy_id)
@@ -108,6 +115,12 @@ def _checkpoint(strategy_id: str, *, advance: bool = False) -> None:
             return
         if advance:
             live["done"] += 1
+            done, total = live["done"], live["total"]
+            if total and (done == total or done % max(1, total // 10) == 0):
+                from hokma.backtest import runlog
+
+                minutes = (time.monotonic() - live["started"]) / 60
+                runlog.add(f"Combinación {done} de {total} ({minutes:.1f} min).", f"Combination {done} of {total} ({minutes:.1f} min).")
         elif live["cancel"]:
             raise SearchCancelled("cancelled: the owner stopped the search")
 
@@ -410,6 +423,9 @@ class _Book:
             self.ledger.record(self.strategy_id, self.hypothesis_id, run_id, point, trial.status, value, error=error)
         self.trials.append(trial)
         self.cache[key] = trial
+        from hokma.backtest import runlog
+
+        runlog.add(f"Combinación {point}: {'error: ' + str(error) if error else 'resultado ' + str(value)}", None, level="error" if error else "info", ui=False)
         _checkpoint(self.strategy_id, advance=True)
         return trial
 
@@ -554,6 +570,11 @@ def search(spec: BacktestSpec, space: ParamSpace, *, method: Literal["grid", "tp
     use_fast = bool(presweep and fast is not None)
     with _LIVE_LOCK:
         _LIVE[spec.strategy_id] = {"done": 0, "total": len(points) if points is not None else n, "started": time.monotonic(), "cancel": False}
+    from hokma.backtest import runlog
+
+    total_points = len(points) if points is not None else n
+    runlog.add(f"Optimización {method} de {spec.strategy_id}: {total_points} combinaciones, objetivo {objective}, {max(1, workers)} procesos en paralelo.",
+               f"Optimization {method} of {spec.strategy_id}: {total_points} combinations, objective {objective}, {max(1, workers)} parallel processes.")
     try:
         return _search(spec, space, method=method, n=n, objective=objective, evaluate=evaluate, presweep=presweep, fast=fast, hypothesis=hypothesis, ledger=ledger,
                        top_k=top_k, steps=steps, points=points, use_fast=use_fast, workers=workers)
@@ -586,6 +607,10 @@ def _search(spec: BacktestSpec, space: ParamSpace, *, method: str, n: int, objec
     if use_fast:
         ranked = sorted((t for t in first.trials if t.objective is not None), key=lambda t: -t.objective)[:top_k]   # stable: ties keep the search order
         official = _Book(ledger, space, spec.strategy_id, hypothesis, "engine")
+        _extend_total(spec.strategy_id, len(ranked))
+        from hokma.backtest import runlog
+
+        runlog.add(f"Se confirman con el motor las {len(ranked)} mejores combinaciones del barrido rápido.", f"The {len(ranked)} best combinations of the fast sweep are confirmed with the engine.")
         for t in ranked:
             official.run(t.params, evaluate)
         trials += official.trials

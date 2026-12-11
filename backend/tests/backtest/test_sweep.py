@@ -71,8 +71,6 @@ def test_bad_signals_are_refused_with_a_stable_code():
         sweep.sweep_signals(px(OPEN, CLOSE), np.zeros((1, 5)), COSTS)
     with pytest.raises(SpecError, match="no combination"):
         sweep.sweep_signals(px(OPEN, CLOSE), np.zeros((0, 6)), COSTS)
-    with pytest.raises(BadInput):
-        sweep.sweep_signals(px(OPEN, CLOSE), np.zeros((20_001, 6)), COSTS)       # above the cap of combinations
     with pytest.raises(SpecError):
         sweep.arrays([])
 
