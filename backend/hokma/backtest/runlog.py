@@ -6,6 +6,7 @@ A line has two texts (Spanish and English): the panel asks for the language of t
 """
 from __future__ import annotations
 
+import contextvars
 import itertools
 import threading
 import time
@@ -20,12 +21,13 @@ from pathlib import Path
 
 MAX_LINES = 600
 FILE_BYTES, FILE_BACKUPS = 5_000_000, 5
-_SECRET = re.compile(r"(?i)(api[_-]?key|token|secret|password|authorization|bearer)(\s*[=:]\s*)\S+")
+_SECRET = re.compile(r"(?i)(api[_-]?key|token|secret|password|authorization|bearer)([\"']?\s*[=:]\s*[\"']?)(?:(?:bearer|basic)\s+)?\S+")
+_BEARER = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=\-]{4,}")        # "Bearer abc": the scheme and the secret that follows it, with or without a key name before
 _FILE: dict[str, Any] = {"logger": None, "path": None}
 _LOCK = threading.Lock()
 _LINES: deque[dict[str, Any]] = deque(maxlen=MAX_LINES)
 _SEQ = itertools.count(1)
-_CURRENT: dict[str, str | None] = {"token": None}
+_TOKEN: contextvars.ContextVar[str | None] = contextvars.ContextVar("hokma_runlog_token", default=None)   # one value for each request: two runs at once do not take each other's lines
 
 
 def log_path() -> Path:
@@ -56,7 +58,7 @@ def _file() -> logging.Logger | None:
 
 def clean(text: str) -> str:
     """No secret goes to the file: a value after key, token, secret, password or authorization is hidden."""
-    return _SECRET.sub(lambda m: m.group(1) + m.group(2) + "***", text)
+    return _BEARER.sub(lambda m: m.group(1) + " ***", _SECRET.sub(lambda m: m.group(1) + m.group(2) + "***", text))
 
 
 def to_file(level: str, text: str, token: str | None = None) -> None:
@@ -70,27 +72,32 @@ def to_file(level: str, text: str, token: str | None = None) -> None:
 
 def error_trace(exc: BaseException) -> None:
     """The exception with its traceback, to the file only."""
-    to_file("error", "EXCEPTION " + "".join(traceback.format_exception(exc)).replace("\n", " // "), _CURRENT["token"])
+    to_file("error", "EXCEPTION " + "".join(traceback.format_exception(exc)).replace("\n", " // "), _TOKEN.get())
 
 
 def begin(token: str | None) -> None:
     """The lines that follow belong to `token` (the run that the panel just started)."""
-    _CURRENT["token"] = token or None
+    _TOKEN.set(token or None)
+
+
+def current_token() -> str | None:
+    """The token of the run that this request is making, or None."""
+    return _TOKEN.get()
 
 
 def end() -> None:
-    _CURRENT["token"] = None
+    _TOKEN.set(None)
 
 
 def add(es: str, en: str | None = None, *, level: str = "info", ui: bool = True) -> None:
     """One line. `level` is info, warn or error. With `ui=False` it goes to the file only (one line per combination of a grid)."""
-    to_file(level, es, _CURRENT["token"])
+    to_file(level, es, _TOKEN.get())
     if not ui:
         return
     with _LOCK:
-        if _LINES and _LINES[-1]["es"] == es and _LINES[-1]["token"] == _CURRENT["token"]:
+        if _LINES and _LINES[-1]["es"] == es and _LINES[-1]["token"] == _TOKEN.get():
             return                                                    # the same line twice in a row (a grid of failed points) says nothing new
-        _LINES.append({"seq": next(_SEQ), "at": time.time(), "token": _CURRENT["token"], "level": level, "es": es, "en": en or es})
+        _LINES.append({"seq": next(_SEQ), "at": time.time(), "token": _TOKEN.get(), "level": level, "es": es, "en": en or es})
 
 
 def since(after: int = 0, token: str | None = None, language: str = "es") -> list[dict[str, Any]]:

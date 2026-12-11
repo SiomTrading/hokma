@@ -556,4 +556,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    import multiprocessing
+
+    multiprocessing.freeze_support()          # a no-op unless the program is frozen; the optimizer grid starts spawned processes on Windows (task 3435) and each one imports this module as __mp_main__
     raise SystemExit(main())

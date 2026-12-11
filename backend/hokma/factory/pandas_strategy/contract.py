@@ -132,19 +132,29 @@ def schema_of(defs: tuple[ParamDef, ...]) -> ParamSchema:
     return ParamSchema(tuple(Param(d.name, d.kind, d.coerce(d.default), d.min, d.max) for d in defs))
 
 
+# A parameter of cost or slippage moves nothing: the engine takes the commission of the fee table and the slippage of `slippage_ticks` of the run (one model, the one of NinjaTrader 8, task 3435, bug 1311).
+ENGINE_COST_NAME = re.compile(r"(?:^|_)(?:slip|slippage|cost|costs|commission|commissions|fee|fees)(?:_|$)", re.IGNORECASE)
+
+
+def engine_replaced(name: str) -> bool:
+    """True for a parameter that stands for a cost or a slippage: the engine replaces it, so it is never an axis to optimize."""
+    return bool(ENGINE_COST_NAME.search(name))
+
+
 def axes_of(defs: tuple[ParamDef, ...]) -> tuple[Any, ...]:
     """PARAMS as the axes of the panel Configuration: one axis for each parameter, from min to max by step. It is a list to show and edit, not a space to run: the cap of
     combinations belongs to the grid that is asked to run (`space_of`), never to the list of the parameters (a strategy with four parameters passes the cap easily)."""
     from hokma.backtest.optimize import Axis
 
-    return tuple(Axis(d.name, d.kind, d.min, d.max, d.step) for d in defs)
+    return tuple(Axis(d.name, d.kind, d.min, d.max, d.step) for d in defs if not engine_replaced(d.name))
 
 
 def space_of(defs: tuple[ParamDef, ...], names: tuple[str, ...] | None = None) -> Any:
     """PARAMS as the search space of the optimizer: one axis for each parameter, from min to max by step. `names` keeps only some of them."""
     from hokma.backtest.optimize import Axis, ParamSpace
 
-    chosen = [d for d in defs if names is None or d.name in names]
+    chosen = [d for d in defs if (names is None and not engine_replaced(d.name)) or (names is not None and d.name in names)]
+    chosen = chosen or [d for d in defs if names is None or d.name in names]
     return ParamSpace(tuple(Axis(d.name, d.kind, d.min, d.max, d.step) for d in chosen))
 
 

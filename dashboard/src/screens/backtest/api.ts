@@ -102,16 +102,40 @@ export function errorText(cause: unknown, fallback: string): string {
 
 /* ---------- Routes ---------- */
 
+/** How a grid ended: its optimization when it finished, nothing when it was cancelled, a message when it failed. */
+export interface GridEnd {
+  run_id: string | null;
+  status: "done" | "cancelled" | "failed";
+  optimization_id: number | null;
+  best: Record<string, number | string | boolean> | null;
+  message?: string;
+}
+
+export interface GridProgress {
+  running: boolean;
+  run_id: string | null;
+  done: number;
+  total: number;
+  seconds: number;
+  cancelling?: boolean;
+  last?: GridEnd | null;
+}
+
 export const verdictApi = {
   strategies: () => api.get<StrategyRow[]>("/api/verdict/strategies"),
   latest: (strategy: string, version: number) => api.get<Verdict>(`/api/verdict/${enc(strategy)}/${version}`),
   evaluate: (strategy: string, version: number) => api.post<EvaluateResponse>(`/api/verdict/${enc(strategy)}/${version}/evaluate`),
   /** A2: a NEW backtest with the setup of the panel and fresh data. Nothing cuts it short: a long range takes minutes (owner). */
   run: (body: RunRequest) => asOwner(() => api.post<RunResult>("/api/verdict/run", body, { timeoutMs: 0 })),
-  /** How far the grid of a strategy has gone while its request is open. */
-  progress: (strategy: string) => api.get<{ running: boolean; done: number; total: number; seconds: number }>(`/api/verdict/progress/${enc(strategy)}`),
-  /** Stop the grid of a strategy before its next point (owner). */
-  cancel: (strategy: string) => asOwner(() => api.post<{ cancelled: boolean }>(`/api/verdict/cancel/${enc(strategy)}`)),
+  /**
+   * How far the grid of a strategy has gone, whoever started it (the screen asks it again when it is opened or reloaded while a grid runs, task 3435). `runId` is the token of
+   * the press of Run; without it the answer is about the most recent grid of the strategy. `last` says how the last grid of the strategy ended.
+   */
+  progress: (strategy: string, runId?: string | null) =>
+    api.get<GridProgress>(`/api/verdict/progress/${enc(strategy)}${runId ? `?run_id=${enc(runId)}` : ""}`),
+  /** Stop the grid of a strategy (the one of `runId` when it is given) before its next point (owner). */
+  cancel: (strategy: string, runId?: string | null) =>
+    asOwner(() => api.post<{ cancelled: boolean }>(`/api/verdict/cancel/${enc(strategy)}${runId ? `?run_id=${enc(runId)}` : ""}`)),
   /** A3: a grid over the axes of the panel (owner). */
   optimize: (body: OptimizeRequest) => asOwner(() => api.post<OptimizeResult>("/api/verdict/optimize", body, { timeoutMs: 0 })),
   /** A7: the conversation of the chat of this version (owner). */

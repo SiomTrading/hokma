@@ -204,7 +204,10 @@ def _pool(packages: Sequence[tuple[int, Mapping[str, Any]]], loader: Callable[[]
           on_result: Callable[[PackageResult], bool]) -> tuple[str | None, int]:
     """Run `packages` in `workers` processes. `on_result` is called in this process for each finished package and answers False to stop.
     Returns (the reason no worker could load the data, or None; the number of workers lost)."""
-    ctx = multiprocessing.get_context("fork")
+    try:
+        ctx = multiprocessing.get_context("fork")
+    except ValueError:                                  # Windows: no fork, so the packages run in this process (task 3435); `run_job` checks first, this keeps the pool itself safe
+        return _serial(packages, loader, work, on_result), 0
     queue = list(packages)
     attempts: dict[int, int] = {}
     lost, respawns, load_reason = 0, 0, None

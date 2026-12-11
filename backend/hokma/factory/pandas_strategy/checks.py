@@ -147,6 +147,11 @@ def dry_run(source: str, *, bar_seconds: int = BAR_SECONDS, seed: int = SEED) ->
     problems, defs = loader.read(source)
     if problems:
         return DryRun(False, problems, {"stage": "format"}, defs, time.monotonic() - started)
+    costs = [d.name for d in defs if contract.engine_replaced(d.name)]
+    if costs:                                                    # task 3435, bug 1311: a cost or slippage parameter moves no result, the engine has one model (the one of NinjaTrader 8)
+        return DryRun(False, [Problem("params_cost", f"PARAMS has {', '.join(costs)}: the backtest takes the commission from the fee table and the slippage from the ticks of the run, so a parameter of cost or slippage changes nothing.",
+                                      "Remove it from PARAMS (and from the code). Costs and slippage are chosen in the panel Backtest, never in the strategy.", field=f"PARAMS.{costs[0]}")],
+                      {"stage": "format"}, defs, time.monotonic() - started)
     text = loader.normalize(source)
     times, columns = sample_bars(seed, SESSIONS, bar_seconds)
     n = len(times)

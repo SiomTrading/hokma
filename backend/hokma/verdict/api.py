@@ -529,21 +529,34 @@ def run_now(body: RunBody) -> dict[str, Any]:
         runlog.end()
 
 
+# What the last grid of each strategy ended with, so a screen that was closed or reloaded while the grid ran finds its result (task 3435, bug 1310). In memory: a restart of Hokma forgets it,
+# and then the screen simply shows what the saved runs say.
+_LAST_SEARCH: dict[str, dict[str, Any]] = {}
+
+
+def _finish_search(strategy_id: str, token: str | None, status: str, **extra: Any) -> None:
+    _LAST_SEARCH[strategy_id] = {"run_id": token, "status": status, "at": time.time(), **extra}
+    while len(_LAST_SEARCH) > 50:
+        _LAST_SEARCH.pop(next(iter(_LAST_SEARCH)))
+
+
 @router.get("/api/verdict/progress/{strategy_id}")
-def search_progress(strategy_id: str) -> dict[str, Any]:
-    """How far the grid of a strategy has gone while its POST is open: {running, done, total, seconds}. The panel reads it to show "Optimizando 12 de 81"."""
+def search_progress(strategy_id: str, run_id: str | None = Query(default=None, max_length=80)) -> dict[str, Any]:
+    """How far the grid of a strategy has gone, whichever screen started it: {running, run_id, done, total, seconds, cancelling, last}. `run_id` is the token of the press of Run (the
+    most recent grid of the strategy when it is not given); `last` is how the last grid of the strategy ended ({run_id, status: done|cancelled|failed, optimization_id, best, message}) or null.
+    The panel reads it to show "Optimizando 12 de 81", and to build that state again when it is opened while a grid is running."""
     from hokma.backtest import optimize
 
-    found = optimize.progress_of(strategy_id)
-    return {"running": found is not None, **(found or {"done": 0, "total": 0, "seconds": 0, "cancelling": False})}
+    found = optimize.progress_of(strategy_id, run_id)
+    return {"running": found is not None, **(found or {"run_id": None, "done": 0, "total": 0, "seconds": 0, "cancelling": False}), "last": _LAST_SEARCH.get(strategy_id)}
 
 
 @router.post("/api/verdict/cancel/{strategy_id}", dependencies=ASOWNER)
-def search_cancel(strategy_id: str) -> dict[str, Any]:
-    """Stop the grid of a strategy before its next point; what it ran stays in the ledger and the open POST answers 409 `cancelled`."""
+def search_cancel(strategy_id: str, run_id: str | None = Query(default=None, max_length=80)) -> dict[str, Any]:
+    """Stop the grid of a strategy (the one of `run_id` when it is given) before its next point; what it ran stays in the ledger and the open POST answers 409 `cancelled`."""
     from hokma.backtest import optimize
 
-    return {"cancelled": optimize.cancel_search(strategy_id)}
+    return {"cancelled": optimize.cancel_search(strategy_id, run_id)}
 
 
 @router.post("/api/verdict/optimize", dependencies=ASOWNER)
@@ -552,11 +565,13 @@ def optimize_now(body: OptimizeBody) -> dict[str, Any]:
     optimization and its `best` point (SPEC-064 A3)."""
     from hokma.kit import backtest_tools
 
-    from hokma.backtest import runlog
+    from hokma.backtest import optimize as search_state, runlog
     from hokma.backtest.optimize import SearchCancelled
 
     _check_source(body.data_source)
     _begin(body, "Optimización", "Optimization")
+    if body.run_token:
+        search_state.open_search(body.strategy_id, body.run_token)       # open for the screens from now on: the data take minutes to load
     try:
         args = _fresh_args(body)
         backtest_tools._drop_market_cache(backtest_tools.build_spec(args))
@@ -565,14 +580,19 @@ def optimize_now(body: OptimizeBody) -> dict[str, Any]:
         best = found.get("best") or {}
         runlog.add(f"Optimización {found['run_id']} terminada en {time.monotonic() - started:.1f} s: {found['trials_run']} combinaciones, {found['failed_trials']} con error. Mejor: {best.get('params')}.",
                    f"Optimization {found['run_id']} done in {time.monotonic() - started:.1f} s: {found['trials_run']} combinations, {found['failed_trials']} with an error. Best: {best.get('params')}.")
+        _finish_search(body.strategy_id, body.run_token, "done", optimization_id=found["run_id"], best=best.get("params"))
         return found
     except SearchCancelled as exc:
         runlog.add("La optimización se detuvo a pedido tuyo.", "The optimization was stopped at your request.", level="warn")
+        _finish_search(body.strategy_id, body.run_token, "cancelled", optimization_id=None, best=None)
         raise HTTPException(409, detail={"code": "cancelled", "message": str(exc)}) from None
     except Exception as exc:                                    # noqa: BLE001 - the cause goes to the log, and the error goes on as it was
         _failure_line(exc)
+        _finish_search(body.strategy_id, body.run_token, "failed", optimization_id=None, best=None, message=(runlog.last_error(body.run_token) or str(exc))[:400])
         raise
     finally:
+        if body.run_token:
+            search_state.close_search(body.run_token)
         runlog.end()
 
 

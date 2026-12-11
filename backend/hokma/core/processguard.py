@@ -37,6 +37,7 @@ SERVER = "server"
 OWNER_CLI = "owner_cli"
 MCP = "mcp"
 PROBE = "probe"
+GRID_CHILD = "grid_child"            # a process of the pool of the optimizer grid that Windows starts with spawn (it has no fork, so it does not inherit the mark of the server); see backtest/gridpool.py
 RULE_CHECK = "rule_check"            # the child that checks a strategy written against the engine (1.2.3): it must import the contract of the engine, and it runs the code only after its static check
 ENTRY_POINTS = {
     "hokma_cli.main": (OWNER_CLI,),                     # `hokma engine` is marked by engine_main, after the launch proof
@@ -44,6 +45,7 @@ ENTRY_POINTS = {
     "hokma.kit.trash_mcp": (MCP,),
     "hokma.core.nativeprobe": (PROBE,),
     "hokma.factory.rule_check": (RULE_CHECK,),
+    "hokma.backtest.gridpool": (GRID_CHILD,),           # only its pool initializer calls `allow`, and only inside a child of multiprocessing
     "scripts.vec_load_smoke": (OWNER_CLI,),            # the developer's scripts of this repository
     "scripts.r1_probe": (OWNER_CLI,),
     "scripts.measure_providers": (OWNER_CLI,),

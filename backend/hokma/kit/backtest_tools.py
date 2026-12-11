@@ -311,7 +311,9 @@ def services():
     from hokma.backtest import runner
     from hokma.factory.spec import default_registry
 
-    return runner.Services(registry=default_registry())
+    made = runner.Services(registry=default_registry())
+    object.__setattr__(made, "recipe_kind", "tools")               # Services is frozen: a process of the grid that starts without fork (Windows) builds these same services again by this mark (backtest/gridpool.py)
+    return made
 
 
 # ------------------------------------------------------------------------------------------------------------------------- the work of each tool

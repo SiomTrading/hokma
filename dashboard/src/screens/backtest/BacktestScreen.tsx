@@ -117,18 +117,8 @@ export function BacktestScreen({ params, embed }: Partial<ScreenProps> & { embed
   const [evaluating, setEvaluating] = useState<{ baseId: number | null; jobId: number | null } | null>(null);
   const [phase, setPhase] = useState<Phase | null>(null);
   const [grid, setGrid] = useState<{ done: number; total: number; seconds: number } | null>(null);
-  // While a grid runs the server says how far it is; a grid of years of minutes takes a long time and the owner must see it moving and be able to stop it.
-  useEffect(() => {
-    if (phase !== "optimizing" || !sel) {
-      setGrid(null);
-      return;
-    }
-    const strategy = sel.strategy;
-    const timer = setInterval(() => {
-      verdictApi.progress(strategy).then((p) => setGrid(p.running ? { done: p.done, total: p.total, seconds: p.seconds } : null)).catch(() => undefined);
-    }, 2000);
-    return () => clearInterval(timer);
-  }, [phase, sel]);
+  // The grid this screen found already running when it was opened or reloaded (its run id): its POST belongs to a screen that is gone, so this one waits for it to end by asking (task 3435, bug 1310).
+  const [attached, setAttached] = useState<string | null>(null);
   const [fresh, setFresh] = useState<{ runId?: number; optId?: number } | null>(null);
   // The log of the run that was just started: its token and the lines read so far. The screen follows this token, never the last thing the server has.
   const [logToken, setLogToken] = useState<string | null>(null);
@@ -170,7 +160,70 @@ export function BacktestScreen({ params, embed }: Partial<ScreenProps> & { embed
     setQuestionsOpen(false);
     setThresholdsOpen(false);
     setPick(null);
+    setAttached(null);
   }, [sel]);
+
+  // Opened (or reloaded, or came back from another screen) while a grid of this strategy runs in the engine: build the state again from the server, with its progress, its log and the Cancel button.
+  useEffect(() => {
+    if (!sel) return;
+    let alive = true;
+    verdictApi
+      .progress(sel.strategy)
+      .then((p) => {
+        if (!alive || !p.running || !p.run_id) return;
+        setAttached(p.run_id);
+        setLogToken(p.run_id);
+        setGrid({ done: p.done, total: p.total, seconds: p.seconds });
+        setPhase((now) => now ?? "optimizing");
+        setTab("log");
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sel?.strategy, sel?.version]);
+
+  // While a grid runs the server says how far it is; a grid of years of minutes takes a long time and the owner must see it moving and be able to stop it. When the grid of an attached screen ends,
+  // its result (the optimization it saved) is shown here: the screen that started it, and its POST, are gone.
+  useEffect(() => {
+    if (phase !== "optimizing" || !sel) {
+      setGrid(null);
+      return;
+    }
+    const strategy = sel.strategy;
+    let alive = true;
+    const tick = () =>
+      verdictApi
+        .progress(strategy, logToken)
+        .then((p) => {
+          if (!alive) return;
+          if (p.running) {
+            setGrid({ done: p.done, total: p.total, seconds: p.seconds });
+            return;
+          }
+          setGrid(null);
+          if (attached === null) return; // a grid of this screen: its own POST ends the phase
+          const end = p.last && p.last.run_id === attached ? p.last : null;
+          setAttached(null);
+          setPhase(null);
+          if (end?.status === "done" && end.optimization_id !== null) {
+            setFresh((now) => ({ ...now, optId: end.optimization_id as number }));
+            setTab("optimization");
+          } else if (end?.status === "failed") {
+            setEvalError(end.message || t("verdict.error.generic"));
+          }
+          strategies.reload();
+          latest.reload();
+        })
+        .catch(() => undefined);
+    const timer = setInterval(tick, 2000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase, sel, logToken, attached]);
 
   // The versions that can be run: the ones that have a finished run, then the approved ones that never ran (their backtest is version 1 of their spec).
   const list = strategies.data ?? [];
@@ -406,7 +459,7 @@ export function BacktestScreen({ params, embed }: Partial<ScreenProps> & { embed
                         : t("verdict.screen.evaluating")}
               </span>
               {phase === "optimizing" && grid && grid.total > 0 ? <progress max={grid.total} value={grid.done} aria-label={t("verdict.screen.optimizing")} /> : null}
-              {phase === "optimizing" && sel ? <Button onClick={() => void verdictApi.cancel(sel.strategy)}>{t("verdict.screen.cancel")}</Button> : null}
+              {phase === "optimizing" && sel ? <Button onClick={() => void verdictApi.cancel(sel.strategy, logToken)}>{t("verdict.screen.cancel")}</Button> : null}
               {phase === null && shownProgress && shownProgress.total > 0 ? <progress max={shownProgress.total} value={shownProgress.done} aria-label={t("verdict.screen.evaluating")} /> : null}
               {phase === null && verdict ? <span className="p">{t("verdict.screen.evaluatingKeep")}</span> : null}
             </div>

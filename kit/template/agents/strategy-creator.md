@@ -66,6 +66,7 @@ entry_long, entry_short, exit_long, exit_short (bool) and `stop` (a PRICE, never
 - It is ordinary Python: write it as you would in any project. The check says which rule broke.
 - A bar may use itself and the bars before it. Never shift(-n), center=True, bfill, iloc[-1], a statistic of the whole column or session: use rolling, ewm, expanding, cumsum. The dry run cuts the table in 30 to 50 places and compares.
 - Keep PARAMS to the few numbers that matter; the optimizer walks them.
+- Never put a cost or a slippage in PARAMS or in the code (commission, fee, cost, slippage, slip, in any unit): the backtest has ONE model, the one of NinjaTrader 8, which takes the commission from the fee table and the slippage from the ticks of the run. A parameter like that moves no result, and the dry run refuses it (`params_cost`).
 - The exponential average is `df["close"].ewm(span=n, adjust=False).mean()`: it is the one of NinjaTrader 8 (the first value is the first close, `close * 2/(1+n) + previous * (1 - 2/(1+n))` after), so a cross falls on the same bar as in NinjaTrader 8. Do not seed it with a simple average.
 - The backtest fills like NinjaTrader 8: the order goes at the next open, a stop fills when the price touches it, a target (a limit order) only when the price crosses it, and inside a bar the price goes first to the extreme nearest to the open. Write the stop and the target as prices on the side that loses and the side that wins: below the close for a long stop and above it for a long target, the other way round for a short.
 

@@ -16,6 +16,7 @@ import dataclasses
 import itertools
 import json
 import math
+import contextvars
 import multiprocessing
 import operator
 import os
@@ -30,7 +31,7 @@ from typing import Any, Literal, Protocol
 
 import pandas as pd
 
-from hokma.backtest import _lib
+from hokma.backtest import _lib, gridpool
 from hokma.backtest._lib import Decide
 from hokma.backtest.engine import RunOutput
 from hokma.backtest.results import ResultError
@@ -79,38 +80,66 @@ class SearchCancelled(SearchError):
     code = "cancelled"
 
 
-# How far each search of a strategy has gone and whether the owner asked to stop it (one search of a strategy at a time is what the panel starts).
+# How far each search has gone and whether the owner asked to stop it. Indexed by the id of the run (the token that the panel gives its press of Run; a search without one gets its own), so two
+# searches of the same strategy do not step on each other's progress; the screen asks by strategy and gets the most recent one (task 3435, bug 1310).
 _LIVE: dict[str, dict[str, Any]] = {}
 _LIVE_LOCK = threading.Lock()
+_RUN_KEY: contextvars.ContextVar[str | None] = contextvars.ContextVar("hokma_search_run", default=None)
 
 
-def progress_of(strategy_id: str) -> dict[str, Any] | None:
-    """How far the open search of a strategy is: points done, points in all and the seconds it has been running; None when there is none."""
+def _live_of(strategy_id: str) -> dict[str, Any] | None:
+    """The open search of this call (its run id), else the most recent one of the strategy. The caller holds the lock."""
+    key = _RUN_KEY.get()
+    if key is not None and key in _LIVE:
+        return _LIVE[key]
+    mine = [v for v in _LIVE.values() if v["strategy"] == strategy_id]
+    return max(mine, key=lambda v: v["started"]) if mine else None
+
+
+def open_search(strategy_id: str, run_id: str) -> None:
+    """Show a search as open from the moment its request arrives (the bars take minutes to load, and a screen that is opened then must find it); `search` goes on with the same entry."""
     with _LIVE_LOCK:
-        live = _LIVE.get(strategy_id)
-        return None if live is None else {"done": live["done"], "total": live["total"], "seconds": round(time.monotonic() - live["started"], 1), "cancelling": live["cancel"]}
+        _LIVE.setdefault(run_id, {"id": run_id, "strategy": strategy_id, "done": 0, "total": 0, "started": time.monotonic(), "cancel": False})
 
 
-def cancel_search(strategy_id: str) -> bool:
-    """Ask the open search of a strategy to stop before its next point. False when there is none."""
+def close_search(run_id: str) -> None:
     with _LIVE_LOCK:
-        live = _LIVE.get(strategy_id)
+        _LIVE.pop(run_id, None)
+
+
+def progress_of(strategy_id: str, run_id: str | None = None) -> dict[str, Any] | None:
+    """How far the open search of a strategy (or the one of this run id) is: points done, points in all, the seconds it has been running and its run id; None when there is none."""
+    with _LIVE_LOCK:
+        if run_id is not None:
+            live = _LIVE.get(run_id)
+            live = live if live is not None and live["strategy"] == strategy_id else None
+        else:
+            mine = [v for v in _LIVE.values() if v["strategy"] == strategy_id]
+            live = max(mine, key=lambda v: v["started"]) if mine else None
         if live is None:
-            return False
-        live["cancel"] = True
-        return True
+            return None
+        return {"run_id": live["id"], "done": live["done"], "total": live["total"], "seconds": round(time.monotonic() - live["started"], 1), "cancelling": live["cancel"]}
+
+
+def cancel_search(strategy_id: str, run_id: str | None = None) -> bool:
+    """Ask the open search of a run id, or every open search of the strategy, to stop before its next point. False when there is none."""
+    with _LIVE_LOCK:
+        found = [v for k, v in _LIVE.items() if v["strategy"] == strategy_id and (run_id is None or k == run_id)]
+        for live in found:
+            live["cancel"] = True
+        return bool(found)
 
 
 def _extend_total(strategy_id: str, more: int) -> None:
     with _LIVE_LOCK:
-        live = _LIVE.get(strategy_id)
+        live = _live_of(strategy_id)
         if live is not None:
             live["total"] += more
 
 
 def _checkpoint(strategy_id: str, *, advance: bool = False) -> None:
     with _LIVE_LOCK:
-        live = _LIVE.get(strategy_id)
+        live = _live_of(strategy_id)
         if live is None:
             return
         if advance:
@@ -326,9 +355,6 @@ def failure_reasons(trials: Sequence[Trial]) -> list[tuple[str, int]]:
     return sorted(counts.items(), key=lambda item: -item[1])
 
 
-_PARALLEL_SCORE: Any = None
-
-
 def _evaluate_point(score: Score, point: Mapping[str, Any]) -> tuple[float | None, int | None, str | None]:
     """One point scored: (objective, run id, error). A run that fails with a recoverable error is a failed trial."""
     run_id: int | None = None
@@ -347,21 +373,9 @@ def _evaluate_point(score: Score, point: Mapping[str, Any]) -> tuple[float | Non
     return value, run_id, error
 
 
-def _run_in_child(point: Mapping[str, Any]) -> tuple[Any, ...]:
-    try:
-        return ("ok", *_evaluate_point(_PARALLEL_SCORE, point))
-    except BaseException as exc:                                  # noqa: BLE001 - the parent raises it: a crash is never a failed trial
-        return ("crash", f"{type(exc).__name__}: {exc}"[:500])
-
-
-def _has_fork() -> bool:
-    """Windows has no fork: the children of the pool inherit the score by fork, so without it a grid runs in one process."""
-    return "fork" in multiprocessing.get_all_start_methods()
-
-
 def grid_workers() -> int:
-    """How many points of a grid run at once: `HOKMA_GRID_WORKERS`, else the cores that are left after one (at most 4); 1 where there is no fork (Windows)."""
-    if not _has_fork():
+    """How many points of a grid run at once: `HOKMA_GRID_WORKERS`, else the cores that are left after one (at most 4); 1 where processes cannot be started at all."""
+    if gridpool.start_method() is None:
         return 1
     raw = os.environ.get("HOKMA_GRID_WORKERS", "").strip()
     if raw.isdigit() and int(raw) >= 1:
@@ -390,43 +404,42 @@ class _Book:
         _checkpoint(self.strategy_id)
         return self._record(point, key, *_evaluate_point(score, point))
 
-    def run_many(self, points: Sequence[Mapping[str, Any]], score: Score, workers: int) -> None:
+    def run_many(self, points: Sequence[Mapping[str, Any]], score: Score, workers: int, recipe: gridpool.Recipe | None = None) -> None:
         """Every point of a grid, `workers` at a time in processes of their own (a point is one engine run: ten years of minutes take minutes, a grid takes hours one by one).
-        The answers are recorded in the order of the points, so the ledger and the result are the same as running them one by one; a stop asked by the owner ends the pool."""
+        The answers are recorded in the order of the points, so the ledger and the result are the same as running them one by one; a stop asked by the owner ends the pool.
+        Where there is fork the children inherit `score`; where there is not (Windows) they build it from `recipe` (gridpool.py). Without a way to start processes, or when the pool
+        fails, the points that are left run here, one by one, and the log says so."""
+        from hokma.backtest import runlog
+
         todo = [p for p in points if self.space.key(p) not in self.cache]
-        if workers > 1 and len(todo) > 1 and not _has_fork():
-            from hokma.backtest import runlog
-            runlog.add("Windows: la grilla corre en un solo proceso.", "Windows: the grid runs in a single process.")
+        method = gridpool.start_method()
+        if workers > 1 and len(todo) > 1 and not gridpool.usable(method, recipe):
+            why = ("Este sistema no puede iniciar procesos para la grilla", "This system cannot start processes for the grid") if method is None else \
+                ("Esta corrida no puede armarse en procesos nuevos (no trae receta)", "This run cannot be built in new processes (it has no recipe)")
+            runlog.add(f"{why[0]}: la grilla corre en un solo proceso.", f"{why[1]}: the grid runs in a single process.", level="warn")
             workers = 1
         if workers <= 1 or len(todo) <= 1:
             for p in todo:
                 self.run(p, score)
             return
-        global _PARALLEL_SCORE
-        _PARALLEL_SCORE = score                                    # the children inherit it by fork: nothing about the data or the strategy travels through a pipe
-        context = multiprocessing.get_context("fork")
-        pool = context.Pool(min(workers, len(todo)))
+        names = self.space.names
+        done = 0
+        stream = gridpool.answers([{n: p[n] for n in names} for p in todo], score=score, recipe=recipe, workers=workers, method=method or "fork",
+                                  check=lambda: _checkpoint(self.strategy_id))
         try:
-            answers = pool.imap(_run_in_child, [{n: p[n] for n in self.space.names} for p in todo])
-            for p in todo:
-                point = {n: p[n] for n in self.space.names}
-                while True:
-                    _checkpoint(self.strategy_id)                  # raises SearchCancelled
-                    try:
-                        answer = answers.next(timeout=1.0)
-                        break
-                    except multiprocessing.TimeoutError:
-                        continue
+            for p, answer in zip(todo, stream):
                 if answer[0] == "crash":
                     raise RuntimeError(answer[1])
+                point = {n: p[n] for n in names}
                 self._record(point, self.space.key(point), *answer[1:])
-            pool.close()
-        except BaseException:
-            pool.terminate()
-            raise
+                done += 1
+        except gridpool.PoolFailed as exc:
+            runlog.add(f"Los procesos de la grilla fallaron ({exc}): las {len(todo) - done} combinaciones que faltan corren en un solo proceso.",
+                       f"The grid processes failed ({exc}): the {len(todo) - done} combinations that are left run in a single process.", level="warn")
         finally:
-            pool.join()
-            _PARALLEL_SCORE = None
+            stream.close()
+        for p in todo[done:]:
+            self.run(p, score)
 
     def _record(self, point: dict[str, Any], key: tuple[Any, ...], value: float | None, run_id: int | None, error: str | None) -> Trial:
         trial = Trial(point, "failed" if error else "done", value, run_id, self.source, error)
@@ -559,9 +572,23 @@ def _refine(space: ParamSpace, book: _Book, score: Score, n_trials: int, steps: 
             break
 
 
+def inert_axes(space: ParamSpace, trials: Sequence[Trial]) -> tuple[str, ...]:
+    """The axes that moved nothing: for each one, every pair of done trials that differ in that axis alone has the same objective, and at least one such pair was tried (task 3435, bug 1311)."""
+    done = [t for t in trials if t.objective is not None]
+    out: list[str] = []
+    for axis in space.names:
+        groups: dict[tuple[Any, ...], list[Any]] = {}
+        for t in done:
+            groups.setdefault(tuple(t.params[n] for n in space.names if n != axis), []).append((t.params[axis], t.objective))
+        pairs = [g for g in groups.values() if len({v for v, _ in g}) > 1]
+        if pairs and all(len({o for _, o in g}) == 1 for g in pairs):
+            out.append(axis)
+    return tuple(out)
+
+
 def search(spec: BacktestSpec, space: ParamSpace, *, method: Literal["grid", "tpe", "refine"], n_trials: int, objective: str, evaluate: Score,
            presweep: bool = True, fast: Callable[[Sequence[Mapping[str, Any]]], Sequence[float | None]] | None = None,
-           hypothesis_id: str | None = None, ledger: Ledger | None = None, top_k: int = DEFAULT_TOP_K, steps: int = REFINE_STEPS, workers: int = 1) -> OptimizationResult:
+           hypothesis_id: str | None = None, ledger: Ledger | None = None, top_k: int = DEFAULT_TOP_K, steps: int = REFINE_STEPS, workers: int = 1, recipe: gridpool.Recipe | None = None) -> OptimizationResult:
     """Search `space` for the best `objective` (maximized). `evaluate(params)` is one engine run; `fast(points)` is the pre-sweep, one score per
     point. With the pre-sweep, the search runs on the fast scores and the `top_k` best points are confirmed with `evaluate`. A grid needs
     `n_trials` of at least its number of valid points: a grid is never cut short without saying so."""
@@ -579,24 +606,33 @@ def search(spec: BacktestSpec, space: ParamSpace, *, method: Literal["grid", "tp
     if points is not None and len(points) > n:
         raise BudgetTooSmall(f"budget_too_small: the grid has {len(points)} valid points and n_trials is {n}")
     use_fast = bool(presweep and fast is not None)
-    with _LIVE_LOCK:
-        _LIVE[spec.strategy_id] = {"done": 0, "total": len(points) if points is not None else n, "started": time.monotonic(), "cancel": False}
     from hokma.backtest import runlog
 
+    run_key = runlog.current_token() or f"{spec.strategy_id}#{time.monotonic_ns():x}"
+    with _LIVE_LOCK:
+        opened = _LIVE.get(run_key)
+        if opened is not None and opened["strategy"] == spec.strategy_id:       # opened when the request arrived: it keeps its start time and a stop that was already asked
+            opened.update(done=0, total=len(points) if points is not None else n)
+        else:
+            _LIVE[run_key] = {"id": run_key, "strategy": spec.strategy_id, "done": 0, "total": len(points) if points is not None else n, "started": time.monotonic(), "cancel": False}
+    key_token = _RUN_KEY.set(run_key)
+
     total_points = len(points) if points is not None else n
-    procs = max(1, workers) if _has_fork() else 1
+    procs = max(1, workers) if gridpool.usable(gridpool.start_method(), recipe) else 1
     runlog.add(f"Optimización {method} de {spec.strategy_id}: {total_points} combinaciones, objetivo {objective}, {procs} procesos en paralelo.",
                f"Optimization {method} of {spec.strategy_id}: {total_points} combinations, objective {objective}, {procs} parallel processes.")
     try:
         return _search(spec, space, method=method, n=n, objective=objective, evaluate=evaluate, presweep=presweep, fast=fast, hypothesis=hypothesis, ledger=ledger,
-                       top_k=top_k, steps=steps, points=points, use_fast=use_fast, workers=workers)
+                       top_k=top_k, steps=steps, points=points, use_fast=use_fast, workers=workers, recipe=recipe)
     finally:
+        _RUN_KEY.reset(key_token)
         with _LIVE_LOCK:
-            _LIVE.pop(spec.strategy_id, None)
+            _LIVE.pop(run_key, None)
 
 
 def _search(spec: BacktestSpec, space: ParamSpace, *, method: str, n: int, objective: str, evaluate: Score, presweep: bool, fast: Callable[[Sequence[Mapping[str, Any]]], Sequence[float | None]] | None,
-            hypothesis: str, ledger: Ledger, top_k: int, steps: int, points: list[dict[str, Any]] | None, use_fast: bool, workers: int) -> OptimizationResult:
+            hypothesis: str, ledger: Ledger, top_k: int, steps: int, points: list[dict[str, Any]] | None, use_fast: bool, workers: int,
+            recipe: gridpool.Recipe | None = None) -> OptimizationResult:
     warnings: list[str] = [] if use_fast or not presweep else ["presweep_not_available"]
     first = _Book(ledger, space, spec.strategy_id, hypothesis, "fast" if use_fast else "engine")
     score: Score = evaluate
@@ -608,7 +644,7 @@ def _search(spec: BacktestSpec, space: ParamSpace, *, method: str, n: int, objec
             score = lambda p: fast([p])[0]                                         # noqa: E731
     rejected = 0
     if method == "grid":
-        first.run_many(points, score, 1 if use_fast else workers)          # the fast scores of a batch are numbers already: only engine runs go to processes
+        first.run_many(points, score, 1 if use_fast else workers, recipe)          # the fast scores of a batch are numbers already: only engine runs go to processes
     elif method == "tpe":
         rejected = _tpe(space, first, score, n, spec.seed)
     else:
@@ -639,6 +675,14 @@ def _search(spec: BacktestSpec, space: ParamSpace, *, method: str, n: int, objec
         warnings.append(f"failed_reason:{reason} (x{times})")
     edge = () if best is None else edge_of_space(space, best.params)
     warnings += [f"edge_of_space:{name}" for name in edge]
+    inert = inert_axes(space, first.trials)
+    if inert:
+        warnings += [f"inert_axis:{name}" for name in inert]
+        from hokma.backtest import runlog
+
+        names = ", ".join(inert)
+        runlog.add(f"Estos ejes no cambiaron el resultado en ninguna combinación: {names}. El motor no los usa (los costos salen de la tabla de comisiones y el deslizamiento de los ticks de la corrida); quítalos de la grilla.",
+                   f"These axes did not change the result in any combination: {names}. The engine does not use them (costs come from the fee table and slippage from the ticks of the run); take them out of the grid.", level="warn")
     if best is None:
         warnings.append("no_valid_trial")
     return OptimizationResult(spec.strategy_id, hypothesis, method, objective, space, tuple(trials), best, ledger.count(spec.strategy_id), hits, edge,
@@ -709,6 +753,25 @@ def engine_objective(output: RunOutput, spec: BacktestSpec, bars: Sequence[Bar],
             daily[day] += float(t.pnl_usd) / float(spec.capital_usd)      # a trade of the engine is net of its costs
     value = metrics.compute(daily, ["sharpe"])["sharpe"].value
     return None if value is None else float(value)
+
+
+def engine_score(spec_json: str, objective: str, services_kind: str) -> Score:
+    """The score of a grid built from plain text and names: what a spawned process of the pool runs once (gridpool.Recipe). The arguments are text so that nothing of Hokma has to be
+    imported to read them (a new process may not load the sensitive modules until it is marked). It rebuilds the spec, loads the services, the bars and the strategy here, in this process,
+    and returns `engine_evaluator` over them."""
+    from hokma.backtest import runner
+
+    spec = runner.spec_from_canonical(json.loads(spec_json))
+    if services_kind == "tools":                                        # the services of the tools of the kit (the registry of the kit): what the panel and the agents run on
+        from hokma.kit.backtest_tools import services as make_services
+
+        services = make_services()
+    elif services_kind == "runner":
+        services = runner.Services()
+    else:
+        raise SearchError(f"bad_search: the services kind {services_kind!r} is not one of tools, runner")
+    data = services.load(spec)
+    return engine_evaluator(spec, lambda params: services.driver(spec, data, params), data.bars, objective)
 
 
 def engine_evaluator(spec: BacktestSpec, build: Callable[[Mapping[str, Any]], EngineStrategy], bars: Sequence[Bar], objective: str) -> Score:
@@ -826,13 +889,16 @@ def optimize(spec: BacktestSpec, space: ParamSpace, *, method: Literal["grid", "
     if objective not in OBJECTIVES:
         raise SearchError(f"the objective is one of {', '.join(OBJECTIVES)}, not {objective!r}")
     _lib.require()
-    services = services or runner.Services()
+    services_kind = getattr(services, "recipe_kind", None)             # "tools" when the tools of the kit made them: a new process builds the same ones (set by backtest_tools.services), else none
+    if services is None:
+        services, services_kind = runner.Services(), "runner"
     db = services.database()
     data = services.load(spec)
     evaluate = engine_evaluator(spec, lambda params: services.driver(spec, data, params), data.bars, objective)
     fast = fast_scorer(spec, services, data, objective) if presweep else None
     result = search(spec, space, method=method, n_trials=n_trials, objective=objective, evaluate=evaluate, presweep=presweep, fast=fast,
-                    ledger=DbLedger(db), workers=grid_workers())
+                    ledger=DbLedger(db), workers=grid_workers(),
+                    recipe=None if services_kind is None else gridpool.Recipe("engine_score", (json.dumps(spec.canonical(), default=str), objective, services_kind)))
     version = engine.status().get("engine_version") or "unknown"
     return dataclasses.replace(result, run_id=save(db, spec, result, engine_version=version))
 
