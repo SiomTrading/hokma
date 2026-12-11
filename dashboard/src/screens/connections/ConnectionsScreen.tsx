@@ -9,6 +9,7 @@ import { ConnectedList } from "./ConnectedList";
 import "./connections.css";
 import { requestFocus, takeLogin, useFocus } from "./focus";
 import { DataSourcePicker } from "./DataSourcePicker";
+import { IbkrAccountDialog } from "./IbkrAccount";
 import { Nt8Card } from "./Nt8Card";
 import { SchwabAccountDialog } from "./SchwabAccount";
 import { SchwabDiagnosticDialog } from "./SchwabDiagnostic";
@@ -18,7 +19,7 @@ import type { SampleProvider, UseKey } from "./types";
 import { UseOrder } from "./UseOrder";
 import { useConnections } from "./useConnections";
 
-type Dialog = { kind: "add"; start: DialogView; nonce: number } | { kind: "account" } | { kind: "diagnostic" } | { kind: "sample"; provider: SampleProvider } | null;
+type Dialog = { kind: "add"; start: DialogView; nonce: number } | { kind: "account"; provider: string } | { kind: "diagnostic" } | { kind: "sample"; provider: SampleProvider } | null;
 
 /** Connections: the "Add" button, what is connected, and the order of use of each kind of data. */
 export function ConnectionsScreen() {
@@ -115,7 +116,7 @@ export function ConnectionsScreen() {
               onReload={reload}
               onStoreMissing={() => state.setStoreAvailable(false)}
               onOpen={open}
-              onViewAccount={() => setDialog({ kind: "account" })}
+              onViewAccount={(provider) => setDialog({ kind: "account", provider })}
               onDiagnostic={() => setDialog({ kind: "diagnostic" })}
               onSample={(provider) => setDialog({ kind: "sample", provider })}
             />
@@ -144,7 +145,7 @@ export function ConnectionsScreen() {
           onStoreMissing={() => state.setStoreAvailable(false)}
         />
       ) : null}
-      {dialog?.kind === "account" ? <SchwabAccountDialog onClose={close} /> : null}
+      {dialog?.kind === "account" ? dialog.provider === "ibkr" ? <IbkrAccountDialog onClose={close} /> : <SchwabAccountDialog onClose={close} /> : null}
       {dialog?.kind === "diagnostic" ? <SchwabDiagnosticDialog onClose={close} /> : null}
       {dialog?.kind === "sample" ? <SchwabSampleDialog onClose={close} provider={dialog.provider} /> : null}
     </Pane>

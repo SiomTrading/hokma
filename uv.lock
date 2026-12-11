@@ -23,6 +23,15 @@ required-markers = [
 overrides = [{ name = "pip-system-certs", marker = "sys_platform == 'never'" }]
 
 [[package]]
+name = "aeventkit"
+version = "3.0.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/2c/ef/d7243c7634fcd40f8c080d4c606cfd4366b63cfeecb525d2551f16dd5295/aeventkit-3.0.1.tar.gz", hash = "sha256:906f850e18f3f88bb9eb02d1c9296a791ee02fa0db1a3c8568a086289f26145a", size = 33891, upload-time = "2026-10-19T13:05:08.306Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/41/d5/87ccf8fdbac60797b089f1442efc18f0a660ac6cebeaacf1b0307dac115f/aeventkit-3.0.1-py3-none-any.whl", hash = "sha256:b167b04317b80e4e9163445da44e843114adc74695aef32c515abd75a159efab", size = 37076, upload-time = "2026-10-19T13:05:07.324Z" },
+]
+
+[[package]]
 name = "aiodns"
 version = "4.0.4"
 source = { registry = "https://pypi.org/simple" }
@@ -237,6 +246,15 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/d0/5f/c113a99128a7f670688a931aebed290dcced9ec59501682ceeb6fe75a2c8/alpaca_py-0.45.0.tar.gz", hash = "sha256:89b39e29b734e3bb13832691126366b4508998511e42f66159faa547f9493256", size = 127005, upload-time = "2026-11-05T09:12:29.655Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/05/32/5aeaa0ca00e9bd1caba768eadb9c72bada3e136d0a2b3a6a8552a6d6f080/alpaca_py-0.45.0-py3-none-any.whl", hash = "sha256:49d1969520f93f0f3f194a595b4ac8dc180e9e7e1eb84b5b8fd5bd641f217dd2", size = 150030, upload-time = "2026-11-05T09:12:30.821Z" },
+]
+
+[[package]]
+name = "anest-asyncio"
+version = "2.0.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/be/f4/e7e791f777b60a02baf8134a4d5ae3355a229716004742b7bd38bee40952/anest_asyncio-2.0.0.tar.gz", hash = "sha256:01f09e29bc48e47136319582c33bc07826450f033b285d89e01b271af73f0015", size = 10675, upload-time = "2026-10-14T23:59:53.144Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/fe/d1/0d0985c664acf9e791ca27c622f7a75fb403d0801f6b888825862cc6713b/anest_asyncio-2.0.0-py3-none-any.whl", hash = "sha256:b9c866b7ca604d93360f579e0bb001f7560ccde06849bd7b0624ff011ffa288b", size = 9110, upload-time = "2026-10-14T23:59:51.867Z" },
 ]
 
 [[package]]
@@ -1273,7 +1291,7 @@ wheels = [
 
 [[package]]
 name = "hokma"
-version = "1.8.1"
+version = "1.8.2"
 source = { editable = "." }
 dependencies = [
     { name = "alpaca-py" },
@@ -1287,6 +1305,7 @@ dependencies = [
     { name = "ffn" },
     { name = "financedatabase" },
     { name = "financetoolkit" },
+    { name = "ib-async" },
     { name = "keyring" },
     { name = "nautilus-trader", marker = "platform_machine != 'x86_64' or sys_platform != 'darwin'" },
     { name = "numpy" },
@@ -1329,6 +1348,7 @@ requires-dist = [
     { name = "ffn", specifier = "==1.4.1" },
     { name = "financedatabase", specifier = "==2.5.2" },
     { name = "financetoolkit", specifier = "==2.3.5" },
+    { name = "ib-async", specifier = "==3.1.0" },
     { name = "keyring", specifier = "==25.7.0" },
     { name = "nautilus-trader", marker = "platform_machine != 'x86_64' or sys_platform != 'darwin'", specifier = "==1.231.0" },
     { name = "numpy", specifier = "==2.5.4" },
@@ -1566,6 +1586,22 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/d0/a7/5391f6db94bf16289ca63ce2632eef2eba7b9991e701016ac66f04539d47/humanize-4.17.0.tar.gz", hash = "sha256:1d6a36c453dbfbb3f0b34601d2e0b4ce5d48d780305cd45714843f0068fde6ac", size = 90688, upload-time = "2026-11-12T12:33:34.37Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/0c/74/bb970f876202aa0e8c4a1e9904f0b3482e73c752512962b7e957091d5acf/humanize-4.17.0-py3-none-any.whl", hash = "sha256:02d0899527760efe18011944f882df4970943b4cdff7b5a0ba7fed43a576ef98", size = 133715, upload-time = "2026-11-12T12:33:32.955Z" },
+]
+
+[[package]]
+name = "ib-async"
+version = "3.1.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "aeventkit" },
+    { name = "anest-asyncio" },
+    { name = "protobuf" },
+    { name = "typing-extensions", marker = "python_full_version < '3.13'" },
+    { name = "tzdata" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/c7/22/5419efdf748f51ffc661264f2a9c2c272adba942f718e2f2746456dd4282/ib_async-3.1.0.tar.gz", hash = "sha256:3d8027356d95f6a442ba78967c466aa23b9f19a2d3e455bf400a219ff689fcb4", size = 330555, upload-time = "2026-12-07T19:55:01.349Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/88/51/902b8605434e4764036413f0e46666e2f7d3b0b48b0db14fa3460c4391a0/ib_async-3.1.0-py3-none-any.whl", hash = "sha256:6d87d9a4c3b76a8d42cf9bfbb009e0f844cd47849bc9003df7c44af5a1c58900", size = 586273, upload-time = "2026-12-07T19:55:00.239Z" },
 ]
 
 [[package]]

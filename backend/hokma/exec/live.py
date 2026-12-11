@@ -51,6 +51,7 @@ SOURCES: dict[str, dict[str, Any]] = {
     "schwab": {"available": True, "source": "the equity of the Trader API, read every few seconds and when the account stream says something happened"},
     "alpaca": {"available": True, "source": "the equity of the Alpaca account (GET /v2/account), read every few seconds"},
     "ninjatrader": {"available": True, "source": "the NetLiquidation of the NinjaTrader 8 account, pushed by the Hokma AddOn"},
+    "ibkr": {"available": True, "source": "the NetLiquidation and the daily P&L of the IBKR account, streamed by IB Gateway"},
     "internal": {"available": True, "source": "the internal broker takes no orders: it has nothing open to freeze"},
 }
 

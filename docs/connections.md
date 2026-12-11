@@ -29,8 +29,8 @@ the delayed history and fallback of a user with no broker ("Con retraso"), exact
 
 Crypto is always Coinbase. Forex and news are Finnhub: Finnhub no longer serves stocks, ETFs or options. Futures: Schwab when it is connected (services
 `LEVELONE_FUTURES` and `CHART_FUTURES`, key `/NQ` or an exact contract `/NQZ26`, rollover by field 34); an account without futures data loses only that
-symbol and says so; with no Schwab, SiomTrading Futures. Never both, never a silent move. Interactive Brokers has its entry (a `broker`, off, type
-`gateway`) and no adapter yet: its adapter is its own spec (I1, the TWS protocol, is not verified).
+symbol and says so; with no Schwab, SiomTrading Futures. Never both, never a silent move. Interactive Brokers is the third source: it streams over
+the one session with IB Gateway (see "Interactive Brokers" below), and only when the owner chose it as the data source.
 Alpaca option quotes (no broker) come by its msgpack stream (`wss://stream.data.alpaca.markets/v1beta1/indicative`, bid and ask only, no greeks, 200
 quotes on the free plan); the field names of a quote are assumed from the usual Alpaca message. The calendar of Alpaca (`GET /v2/calendar`, one function in
 `market/alpaca_hours.py`) is NOT verified against its documentation: if it fails the chart has no shading and open or closed is "unknown".
@@ -112,3 +112,27 @@ The free plan gives indicative prices and estimated greeks, and the answers say 
 
 Real WebSocket latency of the free Finnhub plan, and the drops and limits of the Coinbase feed need real accounts:
 run `scripts/measure_providers.py` by hand.
+
+## Interactive Brokers
+
+Interactive Brokers (IBKR) connects through IB Gateway, the program of IBKR that runs on the owner's computer. Hokma talks to it with the TWS API over a
+local socket (`127.0.0.1`, port 4002 in paper mode and 4001 in live mode) through the one session of `hokma.broker.ibkr.session`; nothing leaves the computer
+except what Gateway itself sends to IBKR. The library (`ib_async`) is imported only in `hokma/broker/ibkr/_lib.py`. The protocol facts, with what is not
+verified yet, are in `backend/hokma/broker/ibkr/PROTOCOL.md`.
+
+* **Card steps.** Install IB Gateway (the card downloads the official installer and opens it), save the IBKR username and the account number, choose Paper or
+  Live, open Gateway and sign in, then Add. The username and the account number live only in the credential store (keyring); the card and every answer show the
+  mask, for example `••••0001`. Logs, the database and the repository never hold them: the session compares fingerprints.
+* **Mode.** Paper by default. Switching to Live asks for a confirmation and leaves the orders switch of the IBKR broker off until the owner turns it on. The
+  mode is applied when the session starts and when it changes.
+* **Account check.** If Gateway is signed in to another account than the saved one, the state is `connections.ibkr_wrong_account`, nothing is subscribed and no
+  order goes out.
+* **Data.** Shares, futures (a root such as `/NQ` resolves to the front contract and rolls over by itself; an exact contract is asked by its contract id),
+  options (the chain moves cell by cell with the IV and greeks IBKR sends), 1 minute candles and history, all by streaming. Nothing polls: only the heartbeat
+  of the session is periodic. A symbol the account has no permission for says so and only that symbol is affected.
+* **Profit and loss and balances.** Hokma does not compute them: it reads the account values, the daily P&L and the position P&L that IBKR streams. A value IBKR
+  did not send is `None`, never 0.
+* **Drops.** IB Gateway restarts once a day if the owner set it, and asks for a manual sign in about once a week. Hokma treats each as an ordinary drop:
+  `reconnecting`, then live again, with the same band and notices as any broker (no silent fallback to another source). Switching IBKR off or removing it
+  closes the session.
+* **Orders.** See "Brokers" in `EXECUTION.md`: they go through the same connector contract as the other brokers.

@@ -9,7 +9,7 @@ export const USES: readonly UseKey[] = ["equity", "bars", "options", "future", "
 export type KeyState = "saved" | "missing" | "not_required";
 export type ConnectionState = "not_connected" | "connected" | "reconnecting" | "error";
 export type DataState = "live" | "delayed";
-export type AuthKind = "key" | "oauth";
+export type AuthKind = "key" | "oauth" | "gateway";
 export type SessionState = "signed_in" | "expiring" | "expired" | "signed_out";
 
 /** Session of a provider that signs in with OAuth (Schwab). Never carries a token, a full account number or a hash. */
@@ -70,6 +70,9 @@ export interface TestResult {
   first_data: boolean;
   error_code: string | null;
   message: string;
+  /** Gateway providers: the first price and the moment it arrived. A missing value is never shown as zero. */
+  price?: number | null;
+  at?: string | null;
 }
 
 /** Answer of `POST /api/connections/{id}/add`: when the test fails `added` is false and the new key was dropped. */
@@ -173,5 +176,49 @@ export interface SchwabAccountPanel {
   /** Orders switch of the Schwab broker (Broker tab). False when it does not exist. */
   orders_enabled?: boolean;
   orders?: SchwabOrder[];
+  as_of?: string;
+}
+
+/** Mode of the IB Gateway connection. It is not a secret: it lives in the settings of the engine. */
+export type IbkrMode = "paper" | "live";
+
+/** What the engine knows about IB Gateway on this computer, in the order the steps need it. */
+export type IbkrGatewayStatus = "not_installed" | "closed" | "api_off" | "read_only" | "wrong_mode" | "wrong_account" | "ready";
+
+/** `GET /api/connections/ibkr/gateway`. The account comes only as a mask. */
+export interface IbkrGateway {
+  status: IbkrGatewayStatus;
+  mode: IbkrMode;
+  account_mask: string | null;
+  port: number;
+  /** The mode IB Gateway is open in when it is not the chosen one. */
+  other_mode?: string;
+}
+
+/** Answer of `POST /api/connections/ibkr/gateway/install`. */
+export interface IbkrInstallAnswer {
+  status: string;
+  message: string;
+}
+
+/** One account of `GET /api/connections/ibkr/account`: the values come from the broker; a missing one is a dash. */
+export interface IbkrAccountEntry {
+  account_ref: string;
+  mask: string;
+  cash?: number | null;
+  equity?: number | null;
+  buying_power?: number | null;
+}
+
+/** Positions and orders have the same fields as the account panel of the other brokers; each may name its account. */
+export type IbkrPosition = SchwabPosition & { account_ref?: string };
+export type IbkrOrder = SchwabOrder;
+
+export interface IbkrAccountPanel {
+  accounts: IbkrAccountEntry[];
+  positions?: IbkrPosition[];
+  orders?: IbkrOrder[];
+  /** Orders switch of this broker (Broker tab). False when it does not exist. */
+  orders_enabled?: boolean;
   as_of?: string;
 }

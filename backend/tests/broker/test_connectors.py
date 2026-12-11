@@ -51,12 +51,12 @@ def alpaca(desks_db, connections):
 
 @pytest.fixture
 def ibkr(desks_db, connections):
-    gateway = hc.ibkr_install()
+    rig = hc.ibkr_install()
     account_id = ibkr_module.sync_accounts(db=desks_db)[0]
     with desks_db.read() as u:
         broker = IbkrBroker(u.broker, hc._row(u, "ibkr"))
-        yield SimpleNamespaceOf(broker=broker, id=account_id, gateway=gateway, db=desks_db)
-    ibkr_module.set_transport(None)
+        yield SimpleNamespaceOf(broker=broker, id=account_id, rig=rig, fake=rig.fake, session=rig.session, db=desks_db)
+    rig.close()
 
 
 @pytest.fixture
@@ -111,7 +111,7 @@ def test_no_identifier_reaches_the_database_or_an_answer_and_the_account_is_foun
 
 def test_account_ref_is_the_place_in_the_provider_list_and_the_mask_is_four_dots_and_the_last_four(ibkr):
     assert ibkr.broker.account_ref(ibkr.id) == "A1"
-    assert ibkr.broker.mask_of(ibkr.id) == "\u2022\u2022\u2022\u20224455"
+    assert ibkr.broker.mask_of(ibkr.id) == "\u2022\u2022\u2022\u20220001"
 
 
 def test_reset_and_create_account_are_not_supported(alpaca):
@@ -246,107 +246,123 @@ def test_alpaca_an_account_of_other_keys_is_not_listed(alpaca):
 
 # --------------------------------------------------------------------------------------------------------------------- ibkr
 
-def test_ibkr_balance_positions_and_orders_with_the_figures_of_the_recording(ibkr):
+def placed(ibkr, name="PlaceOrderRequest"):
+    return ibkr.fake.requests(name)
+
+
+def test_ibkr_balance_positions_and_orders_with_the_figures_of_the_fake_gateway(ibkr):
+    ibkr.fake.add_manual_order("SPY", "BUY", 5, 400.0)                  # an order the owner put by hand in IBKR: the session loads the open orders at connection
+    ibkr.fake.drop_clients()
+    assert wait_until_true(lambda: ibkr.session.is_live and ibkr.fake.connections >= 2)
     balance = ibkr.broker.balance(ibkr.id)
-    assert (balance.cash, balance.equity, balance.buying_power) == (12000.5, 15500.25, 48000.0)
-    found = {p.asset_type: p for p in ibkr.broker.positions(ibkr.id)}
-    assert (found["STK"].qty, found["STK"].avg_price, found["STK"].contract_id) == (10.0, 150.0, "EQ:AAPL")
-    option = found["OPT"]
-    assert (option.qty, option.short_qty, option.multiplier, option.contract_id) == (-2.0, 2.0, 100.0, "OPT:AAPL:2026-12-18:C:200")
+    assert (balance.cash, balance.equity, balance.buying_power) == (60000.25, 100000.5, 200000.0)
+    (position,) = ibkr.broker.positions(ibkr.id)
+    assert (position.symbol, position.qty, position.avg_price, position.contract_id, position.asset_type) == ("SPY", 10.0, 480.0, "EQ:SPY", "EQUITY")
+    assert (position.market_value, position.open_pl, position.multiplier, position.mask) == (5001.1, 201.1, None, "\u2022\u2022\u2022\u20220001")
+    assert wait_until_true(lambda: ibkr.broker.orders(ibkr.id))
     (order,) = ibkr.broker.orders(ibkr.id)
-    assert (order.order_id, order.status, order.limit_price, order.qty, order.side) == (hc.IBKR_ORDER, "WORKING", 100.0, 1.0, "buy")
-    assert order.data["order_ref"] == "hk-ref \u2022\u2022\u2022\u20224455"        # the identifier inside a text became its mask
-    assert ibkr.broker.get_order(ibkr.id, "5") is None
+    assert (order.status, order.limit_price, order.qty, order.side, order.type, order.contract_id) == ("WORKING", 400.0, 5.0, "buy", "limit", "EQ:SPY")
+    assert order.stop_price is None and order.account_ref == "A1" and order.mask == "\u2022\u2022\u2022\u20220001"
+    assert ibkr.broker.get_order(ibkr.id, order.order_id).order_id == order.order_id and ibkr.broker.get_order(ibkr.id, "5") is None
 
 
-def test_ibkr_places_an_equity_order_with_the_conid_it_asked_for(ibkr):
-    answer = ibkr.broker.place_order(ibkr.id, hc.neutral())
-    assert answer == {"order_id": hc.IBKR_ORDER, "status": "WORKING"}
-    (search,) = [c for c in ibkr.gateway.calls if c[1] == "/iserver/secdef/search"]
-    assert search[2] == {"symbol": "AAPL", "secType": "STK"}
-    (post,) = [c for c in ibkr.gateway.calls if c[0] == "POST" and c[1].endswith("/orders")]
-    (body,) = post[2]["orders"]
-    assert body == {"acctId": hc.IBKR_SENTINEL, "conid": 265598, "secType": "265598:STK", "orderType": "LMT", "side": "BUY", "quantity": 1,
-                    "tif": "GTC", "outsideRTH": False, "price": 100, "cOID": "hk-" + "a" * 37}
+def wait_until_true(predicate, timeout: float = 5.0) -> bool:
+    from live_support import wait_until
+
+    return wait_until(predicate, timeout)
+
+
+def test_ibkr_a_field_the_gateway_does_not_give_is_none_and_never_zero(desks_db, connections):
+    from ibkr_fake_gateway import IbkrFakeGateway
+
+    fake = IbkrFakeGateway()
+    fake.account_values[hc.IBKR_SENTINEL] = [("NetLiquidation", "100.5", "USD")]               # no cash and no buying power from IBKR
+    fake.positions[hc.IBKR_SENTINEL] = []
+    rig = hc.ibkr_install(fake)
+    try:
+        account_id = ibkr_module.sync_accounts(db=desks_db)[0]
+        with desks_db.read() as u:
+            broker = IbkrBroker(u.broker, hc._row(u, "ibkr"))
+            balance = broker.balance(account_id)
+            assert (balance.equity, balance.cash, balance.buying_power) == (100.5, None, None)
+            assert broker.positions(account_id) == [] and broker.orders(account_id) == []
+            fake.set_account_value(hc.IBKR_SENTINEL, "NetLiquidation", "99000.00")
+            assert wait_until_true(lambda: broker.balance(account_id).equity == 99000.0)       # the stream moves the value, nobody asks for it again
+    finally:
+        rig.close()
+
+
+def test_ibkr_places_an_equity_order_with_the_contract_it_found(ibkr):
+    answer = ibkr.broker.place_order(ibkr.id, hc.neutral("EQ:SPY", limit="490.5"))
+    assert answer["status"] == "WORKING" and answer["order_id"].isdigit()
+    (sent_order,) = placed(ibkr)
+    assert (sent_order.contract.symbol, sent_order.contract.conId, sent_order.order.orderType, sent_order.order.lmtPrice, sent_order.order.tif) == \
+        ("SPY", 756733, "LMT", 490.5, "GTC")
+    assert sent_order.order.account == hc.IBKR_SENTINEL and sent_order.order.action == "BUY" and sent_order.order.orderRef == "hk-" + "a" * 41
+    assert sent_order.order.transmit is True and sent_order.order.outsideRth is False
 
 
 def test_ibkr_stop_limit_and_an_option_use_their_own_fields(ibkr):
-    ibkr.gateway.routes[("GET", "/iserver/secdef/info")] = (200, [{"conid": "700123", "maturityDate": "20261218", "right": "C", "strike": 200.0,
-                                                                 "multiplier": "100"}, {"conid": "700999", "maturityDate": "20261218", "right": "P", "strike": 200.0}])
-    ibkr.broker.place_order(ibkr.id, hc.neutral("OPT:AAPL:2026-12-18:C:200", tif="day", limit="5.5", kind="stop_limit", stop="5", asset_type="option"))
-    (post,) = [c for c in ibkr.gateway.calls if c[0] == "POST" and c[1].endswith("/orders")]
-    (body,) = post[2]["orders"]
-    assert (body["secType"], body["orderType"], body["price"], body["auxPrice"], body["tif"]) == ("700123:OPT", "STP LMT", 5.5, 5, "DAY")
-    info = [c for c in ibkr.gateway.calls if c[1] == "/iserver/secdef/info"]
-    assert len(info) == 1
+    ibkr.broker.place_order(ibkr.id, hc.neutral("OPT:SPY:2026-12-18:C:500", tif="day", limit="5.5", kind="stop_limit", stop="5", asset_type="option"))
+    (sent_order,) = placed(ibkr)
+    assert (sent_order.contract.secType, sent_order.contract.conId, sent_order.order.orderType, sent_order.order.lmtPrice, sent_order.order.auxPrice,
+            sent_order.order.tif) == ("OPT", 900001, "STP LMT", 5.5, 5.0, "DAY")
 
 
 def test_ibkr_reduce_only_is_cut_to_the_position_it_really_holds(ibkr):
-    ibkr.broker.place_order(ibkr.id, hc.neutral("EQ:AAPL", qty="25", side="sell", effect="close", reduce_only=True, kind="market", limit=None))
-    (post,) = [c for c in ibkr.gateway.calls if c[0] == "POST" and c[1].endswith("/orders")]
-    assert post[2]["orders"][0]["quantity"] == 10
-
-
-def test_ibkr_a_question_of_the_gateway_is_not_answered_and_the_order_is_refused(ibkr):
-    ibkr.gateway.routes[("POST", f"/iserver/account/{hc.IBKR_SENTINEL}/orders")] = (200, hc.fixture("ibkr_reply_question.json"))
-    assert ibkr.broker.place_order(ibkr.id, hc.neutral()) == {"order_id": None, "status": "REJECTED", "reason": "needs_confirmation"}
-    assert [c for c in ibkr.gateway.calls if "/reply/" in c[1]] == []
+    ibkr.broker.place_order(ibkr.id, hc.neutral("EQ:SPY", qty="25", side="sell", effect="close", reduce_only=True, kind="market", limit=None))
+    (sent_order,) = placed(ibkr)
+    assert sent_order.order.totalQuantity == "10" and sent_order.order.action == "SELL"
 
 
 @pytest.mark.parametrize("order, reason", [
-    (hc.neutral(stop_loss="90"), "unsupported"),
     (hc.neutral("CRY:BTC-USD", asset_type="crypto"), "no_instrument"),
     (hc.neutral("EQ:ZZZZ"), "no_instrument"),                      # the gateway finds no contract
+    (hc.neutral("OPT:SPY:2027-01-15:C:500", asset_type="option"), "no_instrument"),
 ])
 def test_ibkr_refuses_without_sending_an_order(ibkr, order, reason):
-    ibkr.gateway.routes[("POST", "/iserver/secdef/search")] = (200, [])
     assert ibkr.broker.place_order(ibkr.id, order) == {"order_id": None, "status": "REJECTED", "reason": reason}
-    assert [c for c in ibkr.gateway.calls if c[0] == "POST" and c[1].endswith("/orders")] == []
+    assert placed(ibkr) == []
 
 
-def test_ibkr_without_the_gateway_reports_unavailable_and_sends_nothing(ibkr):
-    ibkr.gateway.down = True
-    ibkr.gateway.calls.clear()
+def test_ibkr_without_the_session_reports_unavailable_at_once_and_sends_nothing(ibkr):
+    ibkr.fake.stop()
+    assert wait_until_true(lambda: not ibkr.session.is_live)
     assert ibkr.broker.status() == {"status": "unavailable"}
-    for call in (lambda: ibkr.broker.place_order(ibkr.id, hc.neutral()), lambda: ibkr.broker.cancel_order(ibkr.id, hc.IBKR_ORDER),
-                 lambda: ibkr.broker.replace_order(ibkr.id, hc.IBKR_ORDER, hc.neutral())):
+    for call in (lambda: ibkr.broker.place_order(ibkr.id, hc.neutral("EQ:SPY")), lambda: ibkr.broker.cancel_order(ibkr.id, "1000"),
+                 lambda: ibkr.broker.replace_order(ibkr.id, "1000", hc.neutral("EQ:SPY"))):
         with pytest.raises(ConnectorError) as error:
             call()
         assert error.value.code == "unavailable"
-    assert ibkr.gateway.calls == []
     balance = ibkr.broker.balance(ibkr.id)
-    assert balance.cash is None and balance.equity is None
-
-
-def test_ibkr_a_gateway_with_nobody_signed_in_sends_nothing(ibkr):
-    ibkr.gateway.routes[("GET", "/iserver/auth/status")] = (200, hc.fixture("ibkr_auth_status_out.json"))
-    assert ibkr.broker.status() == {"status": "not_signed_in"}
-    with pytest.raises(ConnectorError) as error:
-        ibkr.broker.place_order(ibkr.id, hc.neutral())
-    assert error.value.code == "not_signed_in"
-    assert [c for c in ibkr.gateway.calls if c[0] in ("POST", "DELETE")] == []
-    ibkr.gateway.routes[("GET", "/iserver/auth/status")] = (401, {"error": "not authenticated"})
-    assert ibkr.broker.status() == {"status": "not_signed_in"}
+    assert balance.cash is None and balance.equity is None and balance.buying_power is None
+    ibkr.fake.restart()
+    assert wait_until_true(lambda: ibkr.session.is_live)
+    assert placed(ibkr) == []                                          # an order refused while the session was down does not go out when it comes back
 
 
 def test_ibkr_cancel_replace_and_preview(ibkr):
-    assert ibkr.broker.cancel_order(ibkr.id, hc.IBKR_ORDER) == {"order_id": hc.IBKR_ORDER, "status": "CANCELED"}
-    assert ibkr.broker.replace_order(ibkr.id, hc.IBKR_ORDER, hc.neutral(qty="2", limit="101")) == {"order_id": hc.IBKR_ORDER, "status": "WORKING"}
-    (modify,) = [c for c in ibkr.gateway.calls if c[1].endswith(f"/order/{hc.IBKR_ORDER}") and c[0] == "POST"]
-    assert modify[2]["quantity"] == 2 and modify[2]["price"] == 101 and "cOID" not in modify[2]
-    preview = ibkr.broker.preview_order(ibkr.id, hc.neutral())
-    assert preview["orderStrategy"]["orderBalance"] == {"orderValue": 1001.0, "projectedCommission": 1.0}   # "1,001.00 USD" and "1.00 USD"
-    assert [c for c in ibkr.gateway.calls if c[1].endswith("/orders") and c[0] == "POST"] == []             # a preview is not an order
-    ibkr.gateway.routes[("DELETE", f"/iserver/account/{hc.IBKR_SENTINEL}/order/{hc.IBKR_ORDER}")] = (200, {"error": "not found"})
-    with pytest.raises(NotSupported):
-        ibkr.broker.cancel_order(ibkr.id, hc.IBKR_ORDER)
+    oid = ibkr.broker.place_order(ibkr.id, hc.neutral("EQ:SPY", limit="490"))["order_id"]
+    answer = ibkr.broker.replace_order(ibkr.id, oid, hc.neutral("EQ:SPY", qty="2", limit="491", fingerprint="b" * 64))
+    assert answer == {"order_id": oid, "status": "WORKING", "filled_qty": "0"}
+    state = ibkr.fake.order_state(int(oid))
+    assert (state["order"].lmtPrice, state["order"].totalQuantity) == (491.0, "2") and len(placed(ibkr)) == 2        # the same order id, changed in place
+    preview = ibkr.broker.preview_order(ibkr.id, hc.neutral("EQ:SPY"))
+    assert preview["orderStrategy"]["orderBalance"] == {"orderValue": None, "projectedCommission": 1.0} and preview["initMarginChange"] == 1250.5
+    assert len(ibkr.fake.orders) == 1                                                                             # a preview is not an order
+    assert ibkr.broker.cancel_order(ibkr.id, oid) == {"order_id": oid, "status": "CANCELED"}
+    assert ibkr.fake.order_state(int(oid))["status"] == "Cancelled"
+    with pytest.raises(NotSupported, match="the order is not working"):
+        ibkr.broker.cancel_order(ibkr.id, oid)
     for bad in ("abc", "1; DROP", "../1", "9" * 30):
         with pytest.raises(ConnectorError):
             ibkr.broker.cancel_order(ibkr.id, bad)
 
 
 def test_ibkr_an_account_the_gateway_does_not_list_is_not_found(ibkr):
-    ibkr.gateway.routes[("GET", "/portfolio/accounts")] = (200, [{"id": "DUOTHER0001"}])
+    ibkr.fake.accounts = ["DU0000002"]
+    ibkr.fake.drop_clients()                                           # Gateway signed in to another account: the session reconnects on it
+    assert wait_until_true(lambda: ibkr.session.managed_accounts() == ["DU0000002"])
     with pytest.raises(ConnectorError) as error:
         ibkr.broker.positions(ibkr.id)
     assert error.value.code == "account_not_listed"
@@ -481,9 +497,10 @@ def test_a_replace_goes_through_the_same_checks_as_a_new_order_alpaca(alpaca):
 
 
 def test_a_replace_goes_through_the_same_checks_as_a_new_order_ibkr(ibkr):
-    ibkr.broker.replace_order(ibkr.id, hc.IBKR_ORDER, hc.neutral("EQ:AAPL", qty="25", side="sell", effect="close", reduce_only=True, kind="market", limit=None))
-    (modify,) = [c for c in ibkr.gateway.calls if c[1].endswith(f"/order/{hc.IBKR_ORDER}") and c[0] == "POST"]
-    assert modify[2]["quantity"] == 10
-    ibkr.gateway.calls.clear()
-    assert ibkr.broker.replace_order(ibkr.id, hc.IBKR_ORDER, hc.neutral("EQ:MSFT", side="sell", reduce_only=True))["reason"] == "reduce_only_nothing"
-    assert [c for c in ibkr.gateway.calls if c[0] == "POST"] == []
+    oid = ibkr.broker.place_order(ibkr.id, hc.neutral("EQ:SPY", limit="490"))["order_id"]
+    ibkr.broker.replace_order(ibkr.id, oid, hc.neutral("EQ:SPY", qty="25", side="buy", effect="open", kind="limit", limit="489"))
+    assert ibkr.fake.order_state(int(oid))["order"].totalQuantity == "25"
+    sell = hc.neutral("EQ:SPY", qty="25", side="sell", effect="close", reduce_only=True, kind="limit", limit="500")
+    assert ibkr.broker.replace_order(ibkr.id, oid, sell) == {"order_id": None, "status": "REJECTED", "reason": "unsupported"}        # not the side of the order
+    assert ibkr.broker.replace_order(ibkr.id, oid, hc.neutral("EQ:MSFT", side="sell", reduce_only=True))["reason"] == "reduce_only_nothing"
+    assert len(placed(ibkr)) == 2

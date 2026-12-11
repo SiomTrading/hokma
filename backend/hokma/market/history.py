@@ -46,6 +46,7 @@ HISTORY_CLASSES = {
     "coinbase": ("crypto",),
     "finnhub": ("forex",),                 # Finnhub no longer serves stocks, ETFs or crypto (SPEC-016 3.6 rule 3 and 4)
     "schwab": ("equity", "future"),        # futures: `/NQ` through `symbols.to_provider`; the REF only documents pricehistory for stocks, so it is tried and Yahoo follows
+    "ibkr": ("equity", "future"),          # futures: the front contract of the root, asked of the one IBKR session; the bars of one contract only reach back as far as it has traded
 }
 # Classes where the broker is the ONLY source of the candles (SPEC-016 3.7: nothing else answers, not even Yahoo). A class that is not here is
 # asked of the broker first and, when the broker has no bars, the next source answers and the chart says its own name.
@@ -229,7 +230,7 @@ def _finnhub(fetch: HttpGet, secret: str, symbol: str, asset: str, base: str, no
 
 
 SCHWAB_MINUTES = {"1m": 1, "5m": 5, "15m": 15, "1h": 30}          # Schwab has no 60 minute bar: 1h is 30 minutes folded in two
-CLOCK_ALIGNED = frozenset({"schwab", "alpaca"})                              # providers that send every session as it comes (SPEC-016 3.4)
+CLOCK_ALIGNED = frozenset({"schwab", "alpaca", "ibkr"})                              # providers that send every session as it comes (SPEC-016 3.4)
 _HOUR_CLOCK = clock_session(NEW_YORK)
 
 
@@ -289,7 +290,63 @@ def _schwab(fetch: HttpGet, secret: str, symbol: str, asset: str, base: str, now
     return _fold_to_hours(out) if base == "1h" else out
 
 
-FETCHERS = {"alpaca": _alpaca, "coinbase": _coinbase, "finnhub": _finnhub, "schwab": _schwab}
+IBKR_BAR_SIZE = {"1m": "1 min", "5m": "5 mins", "15m": "15 mins", "1h": "1 hour", "1D": "1 day"}
+IBKR_SECONDS = 90.0                                               # the most a history answer is waited for
+
+
+def _ibkr_duration(base: str) -> str:
+    """The span of `SPAN_DAYS` in the words of the API of TWS: days up to a year, years beyond it (a count of days over 365 is not accepted)."""
+    days = SPAN_DAYS[base]
+    return f"{days} D" if days <= 365 else f"{-(-days // 365)} Y"
+
+
+def _ibkr_candle_time(base: str, start_ms: int) -> int:
+    """Seconds of a bar. A daily bar comes as a date (midnight UTC): its candle starts at midnight New York of that day, as the other broker's."""
+    seconds = start_ms // 1000
+    if base == "1D" and seconds % 86400 == 0:
+        day = datetime.fromtimestamp(seconds, timezone.utc).date()
+        return int(datetime(day.year, day.month, day.day, tzinfo=NEW_YORK).timestamp())
+    return seconds
+
+
+def _ibkr(fetch: HttpGet, secret: str, symbol: str, asset: str, base: str, now: float) -> list[Candle]:
+    """`reqHistoricalData` through the one IBKR session (no HTTP): the span of `SPAN_DAYS`, the extended hours (every session IBKR has), TRADES. A future is
+    asked by the nearest contract that has not expired (`reqContractDetails`). `fetch` and `secret` are unused: the session and the socket belong to
+    `hokma.broker.ibkr`. A session that is not live, a contract IBKR does not know or no answer is skipped for a while, never a guess."""
+    from hokma.broker.ibkr import session as ibkr_session
+    from hokma.market.adapters import ibkr as feed
+
+    mapped = symbol_map.to_provider("ibkr", symbol, asset)
+    if mapped is None:
+        raise MarketError(UNKNOWN_SYMBOL, 404)
+    session = ibkr_session.get_session()
+    try:
+        if asset == "future":
+            found = session.run_blocking(session.contract_details(
+                feed.future_target("/" + mapped.lstrip("/"), datetime.fromtimestamp(now, NEW_YORK).date()).spec), IBKR_SECONDS)
+            front = feed.front_of(found, datetime.fromtimestamp(now, NEW_YORK).date())
+            if front is None:
+                raise MarketError(UNKNOWN_SYMBOL, 404)
+            spec = front.spec
+        else:
+            spec = feed.equity_spec(mapped)
+        bars = session.history_blocking(spec, _ibkr_duration(base), IBKR_BAR_SIZE[base], "TRADES", False, "", IBKR_SECONDS)
+    except MarketError:
+        raise
+    except ibkr_session.SessionError as error:
+        raise MarketError(UNKNOWN_SYMBOL if error.code == "unknown_contract" else UPSTREAM, 404 if error.code == "unknown_contract" else 502) from None
+    except Exception:                                                # noqa: BLE001  (not live, a timeout, a drop: skipped for a while)
+        raise MarketError(UPSTREAM, 502) from None
+    out = []
+    for bar in bars:
+        item = _candle(_ibkr_candle_time(base, bar.start_ms), bar.open, bar.high, bar.low, bar.close, bar.volume)
+        if item:
+            out.append(item)
+    out.sort(key=lambda candle: candle.t)
+    return out
+
+
+FETCHERS = {"alpaca": _alpaca, "coinbase": _coinbase, "finnhub": _finnhub, "schwab": _schwab, "ibkr": _ibkr}
 
 
 # ---------- the series around the bars ----------
@@ -326,7 +383,7 @@ class ConnectedSource:
         self._fetch = fetch
         self._fetchers = fetchers if fetchers is not None else FETCHERS
         self._limiters = {pid: RateLimiter(limit=limit, window=60.0) for pid, limit in
-                          {"alpaca": 150, "coinbase": 240, "finnhub": 50, "schwab": 100}.items()}
+                          {"alpaca": 150, "coinbase": 240, "finnhub": 50, "schwab": 100, "ibkr": 20}.items()}
         self._memory: dict[tuple, float] = {}              # (provider, symbol, base) -> epoch until which it is skipped
         self._denied: dict[str, float] = {}                # provider -> epoch until which its refusal is remembered
 

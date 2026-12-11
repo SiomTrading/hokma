@@ -125,7 +125,7 @@ def test_a_provider_with_keys_but_no_session_is_not_eligible(monkeypatch):
             return list(get_catalog().default_priority[use])
 
         def is_enabled(self, provider_id):
-            return True
+            return provider_id != "ibkr"                            # IB Gateway is a broker with an adapter now: a connected one would take Alpaca's place
 
         def has_key(self, provider_id):
             return True
@@ -160,8 +160,8 @@ class Config:
     loaded = True
 
     def __init__(self, keys=None, off=(), order=None, signed=True) -> None:
-        self.keys, self.off, self._order, self.signed = keys if keys is not None else {"schwab": SCHWAB_KEYS}, off, order or {}, signed
-        self.catalog = get_catalog()
+        self.keys, self.off, self._order, self.signed = keys if keys is not None else {"schwab": SCHWAB_KEYS}, (*off, "ibkr"), order or {}, signed
+        self.catalog = get_catalog()                                      # IBKR is a broker with no key: it stays off here, it has its own tests (test_ibkr_source)
 
     def is_enabled(self, provider_id):
         return provider_id not in self.off

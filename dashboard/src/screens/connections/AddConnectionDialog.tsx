@@ -4,6 +4,7 @@ import { Button, Field, IconButton, Input, Modal, Pill } from "@/design";
 import { useI18n } from "@/i18n";
 import { codeText, connectionErrorText, connectionsApi, isStoreUnavailable } from "./api";
 import type { KeyPayload, MailState } from "./api";
+import { IbkrSteps } from "./IbkrSteps";
 import { MailCard } from "./MailCard";
 import { GuideFail, ProviderGuide } from "./ProviderGuide";
 import { SchwabSteps } from "./SchwabSteps";
@@ -12,7 +13,7 @@ import type { AddAnswer, ConnectionCard, DataState } from "./types";
 /** Gmail is not a provider of the catalog: it is listed with them and has its own card. */
 export const MAIL_ID = "mail";
 /** The order of the list of 4.2 (pantalla 2). A provider that is not here goes after them. */
-const LIST_ORDER = ["schwab", "alpaca", "finnhub", "siomtrading_futures", MAIL_ID, "coinbase"];
+const LIST_ORDER = ["schwab", "alpaca", "ibkr", "finnhub", "siomtrading_futures", MAIL_ID, "coinbase"];
 
 /** What the dialog shows: the list, the form of one provider, or its guide without fields. */
 export type DialogView =
@@ -127,7 +128,9 @@ export function AddConnectionDialog({ start, cards, mail, onClose, onCard, onRel
               ) : null}
             </div>
           </>
-        ) : card === undefined ? null : card.auth === "oauth" ? (
+        ) : card === undefined ? null : card.auth === "gateway" ? (
+          <IbkrSteps key={card.id} card={card} start={view.step ?? 1} onBack={back} onClose={onClose} onCard={onCard} onReload={onReload} onStoreMissing={onStoreMissing} />
+        ) : card.auth === "oauth" ? (
           <SchwabSteps key={card.id} card={card} start={view.step ?? 1} onBack={back} onClose={onClose} onCard={onCard} onReload={onReload} onStoreMissing={onStoreMissing} />
         ) : (
           <KeyForm card={card} onBack={back} onClose={onClose} onCard={onCard} onReload={onReload} onStoreMissing={onStoreMissing} />

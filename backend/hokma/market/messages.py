@@ -38,6 +38,16 @@ CONNECTION_CODES: dict[str, Callable[[], str]] = {
     "connections.schwab_expired": lambda: t("connections.error.schwab_expired"),
     "connections.schwab_denied": lambda: t("connections.error.schwab_denied"),
     "connections.no_login": lambda: t("connections.error.no_login"),
+    "connections.ibkr_denied": lambda: t("connections.error.ibkr_denied"),
+    "connections.ibkr_gateway_closed": lambda: t("connections.error.ibkr_gateway_closed"),
+    "connections.ibkr_competing_session": lambda: t("connections.error.ibkr_competing_session"),
+    "connections.ibkr_wrong_account": lambda: t("connections.error.ibkr_wrong_account"),
+    "connections.ibkr_not_installed": lambda: t("connections.error.ibkr_not_installed"),
+    "connections.ibkr_download_failed": lambda: t("connections.error.ibkr_download_failed"),
+    "connections.ibkr_open_failed": lambda: t("connections.error.ibkr_open_failed"),
+    "connections.ibkr_bad_login": lambda: t("connections.error.ibkr_bad_login"),
+    "connections.ibkr_no_login": lambda: t("connections.error.ibkr_no_login"),
+    "connections.ibkr_confirm_live": lambda: t("connections.error.ibkr_confirm_live"),
 }
 
 # What an adapter reports in `SourceStatus.code` when it stops for good, as a catalog code.

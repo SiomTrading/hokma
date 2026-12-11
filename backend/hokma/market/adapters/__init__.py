@@ -10,6 +10,7 @@ from collections.abc import Callable
 from hokma.market.adapters.alpaca import AlpacaSource
 from hokma.market.adapters.coinbase import CoinbaseSource
 from hokma.market.adapters.finnhub import FinnhubSource
+from hokma.market.adapters.ibkr import IbkrSource
 from hokma.market.adapters.polling import PollingLiveSource
 from hokma.market.adapters.schwab import SchwabSource
 from hokma.market.adapters.siomtrading_futures import SiomTradingFuturesSource
@@ -24,6 +25,7 @@ ADAPTERS: dict[str, AdapterFactory] = {
     "finnhub": lambda spec, secret, url: FinnhubSource(spec, secret or "", url),
     "siomtrading_futures": lambda spec, secret, url: SiomTradingFuturesSource(spec, secret or "", url),
     "schwab": lambda spec, secret, url: SchwabSource(spec),            # the session lives in hokma.schwab.auth, not here
+    "ibkr": lambda spec, secret, url: IbkrSource(spec),                # the session lives in hokma.broker.ibkr.session, not here
 }
 
 
@@ -31,5 +33,5 @@ def register_adapter(provider_id: str, factory: AdapterFactory) -> None:
     ADAPTERS[provider_id] = factory
 
 
-__all__ = ["ADAPTERS", "AdapterFactory", "AlpacaSource", "CoinbaseSource", "FinnhubSource", "PollingLiveSource",
+__all__ = ["ADAPTERS", "AdapterFactory", "AlpacaSource", "CoinbaseSource", "FinnhubSource", "IbkrSource", "PollingLiveSource",
            "SchwabSource", "SiomTradingFuturesSource", "register_adapter"]

@@ -47,7 +47,11 @@ def to_provider(provider_id: str, symbol: str, asset_class: str | None, today: d
             return "/" + FUTURE.match(symbol).group(1)               # the root (guide 7.10); an exact contract is `/NQZ26` (`schwab_future`)
         return symbol.replace("-", "/") if asset_class == "equity" and EQUITY.match(symbol) else None
     if provider_id == "ibkr":
-        # Interactive Brokers: the plain ticker (the contract definition is the adapter's, I1 is not verified); class shares are written by it
+        # Interactive Brokers: the plain ticker for shares and `/` + the root for futures (as Schwab writes it); the exact contract (conId, class shares) is the adapter's
+        if asset_class == "future":
+            if parse_schwab_future(symbol) is not None:
+                return symbol
+            return "/" + FUTURE.match(symbol).group(1) if FUTURE.match(symbol) else None
         return symbol if asset_class == "equity" and EQUITY.match(symbol) else None
     if provider_id == "finnhub":
         return _finnhub(symbol, asset_class)

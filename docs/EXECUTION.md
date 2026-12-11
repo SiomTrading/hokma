@@ -39,6 +39,13 @@ The simulated broker trades a real market: a market order fills at the ask (buy)
 limit order waits for the stream. Without a fresh quote it refuses (`no_market_price`). A desk moves to a real account (Schwab, Alpaca, IBKR, crypto)
 by changing only its assigned account. Every fill of every broker is written once in the book (`book_entries`).
 
+Interactive Brokers (IBKR) takes orders through IB Gateway on the owner's computer, over the one session of Hokma, and only when the orders switch of the
+broker is on (off by default, and off again after a change to Live). An entry with a stop and a target goes as a bracket: the entry, the stop and the target are
+sent together, and the stop and the target are one OCO group, so when one fills IBKR cancels the other (that cancellation is unverified on a paper account, see
+`backend/hokma/broker/ibkr/PROTOCOL.md`). Shares, options and futures are supported; a future is always one month contract whose multiplier and tick must
+match the contract sheet of Hokma, never a continuous contract. A refusal is a stable code (`ibkr_<code>`, `ibkr_precaution`, `ibkr_read_only`), never the
+text of IBKR, and an order that arrives while the session is not live is refused at once: nothing is queued for later.
+
 ## Emergency switch
 
 A task of the scheduler reads the desks that have emergency thresholds, and pauses a desk that passes them (percent or USD). If the task stops, a

@@ -4,7 +4,7 @@ Keys live ONLY in the system credential store (Windows Credential Manager, macOS
 through `keyring`, service `hokma-market`, one entry per provider. When there is no usable store nothing is saved:
 there is no file fallback and no environment variable, ever.
 
-`<data>/connections.json` holds only what is not secret: which providers are switched on and the priority order.
+`<data>/connections.json` holds only what is not secret: which providers are switched on, the priority order and the IB Gateway mode.
 """
 import json
 import logging
@@ -22,6 +22,8 @@ STATE_FILE = "connections.json"
 SETTINGS_VERSION = 2
 # Providers that Hokma no longer offers (1.0.8). Their saved key and their traces in `connections.json` are removed once.
 RETIRED_PROVIDERS = ("databento", "massive")
+IBKR_MODES = ("paper", "live")
+IBKR_DEFAULT_MODE = "paper"
 
 log = logging.getLogger("hokma.connections")
 
@@ -90,6 +92,7 @@ class ConnectionSettings:
         self._enabled: dict[str, bool] = {}
         self._priority: dict[str, list[str]] = {}
         self._data_source: str | None = None            # the broker the user chose as the source of live data (SPEC-016 3.6)
+        self._ibkr_mode: str | None = None               # "paper" or "live": which IB Gateway port Hokma uses; not a secret
         self.version = 0                                 # of the file read; 0 when there is none
         self.unreadable = False                          # the file exists but could not be read or parsed
         self.load()
@@ -117,6 +120,8 @@ class ConnectionSettings:
                            if isinstance(v, list)} if isinstance(priority, dict) else {})
         source = raw.get("data_source")
         self._data_source = source if isinstance(source, str) else None
+        mode = raw.get("ibkr_mode")
+        self._ibkr_mode = mode if mode in IBKR_MODES else None
         # 1.0.9: the candles of stocks and ETFs follow their own order (`bars`). A file written by 1.0.8 has none, so it
         # gets the saved `equity` order once, in memory, so the candles keep coming from the same source. The file is
         # not rewritten here: the copy is saved the next time anything is saved.
@@ -167,6 +172,16 @@ class ConnectionSettings:
         self._data_source = provider_id
         self._save()
 
+    def ibkr_mode(self) -> str:
+        """The IB Gateway mode the owner chose; `paper` until he picks another."""
+        return self._ibkr_mode or IBKR_DEFAULT_MODE
+
+    def set_ibkr_mode(self, mode: str) -> None:
+        if mode not in IBKR_MODES:
+            raise ValueError("mode must be paper or live")
+        self._ibkr_mode = mode
+        self._save()
+
     def set_order(self, asset_class: str, order: list[str]) -> None:
         self._priority[asset_class] = list(order)
         self._save()
@@ -186,6 +201,8 @@ class ConnectionSettings:
         saved = {"version": SETTINGS_VERSION, "enabled": self._enabled, "priority": self._priority}
         if self._data_source is not None:
             saved["data_source"] = self._data_source              # only when the user has a chosen broker: older files stay as they were
+        if self._ibkr_mode is not None:
+            saved["ibkr_mode"] = self._ibkr_mode                  # only after the owner chose a mode
         body = json.dumps(saved, indent=2)
         fd, temp = tempfile.mkstemp(prefix=".connections-", dir=path.parent)
         try:

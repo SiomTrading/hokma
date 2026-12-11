@@ -82,9 +82,9 @@ def test_the_list_of_a_broker_and_the_brackets_it_refuses():
         supported_types("nowhere")
     stop_limit = buy(NQ, 1, limit=D(25000), stop=D(25010))
     assert to_proposal(stop_limit, desk_id=1, line="DT", broker_kind="schwab").order_type == "stop_limit"
-    for kind in ("ibkr", "crypto"):
-        with pytest.raises(BridgeError):
-            to_proposal(buy(NQ, 1, sl=Ticks(20)), desk_id=1, line="DT", broker_kind=kind, sheet=SHEET, price=ENTRY)
+    with pytest.raises(BridgeError):
+        to_proposal(buy(NQ, 1, sl=Ticks(20)), desk_id=1, line="DT", broker_kind="crypto", sheet=SHEET, price=ENTRY)
+    assert to_proposal(buy(NQ, 1, sl=Ticks(20)), desk_id=1, line="DT", broker_kind="ibkr", sheet=SHEET, price=ENTRY).stop_loss == D("25466.75")
     assert to_proposal(buy(NQ, 1, sl=Ticks(20)), desk_id=1, line="DT", broker_kind="schwab", sheet=SHEET, price=ENTRY).stop_loss == D("25466.75")
 
 

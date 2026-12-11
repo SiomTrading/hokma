@@ -1,7 +1,7 @@
 """Option chain of US stocks and ETFs, read only, from Schwab or from the Alpaca key the student saved in Connections
 (SPEC-014 and SPEC-015).
 
-The source comes from the order of the use "options" of Connections (Schwab first by default). A source that is not
+The source comes from the order of the use "options" of Connections (Schwab, Interactive Brokers, Alpaca by default). A source that is not
 connected, is switched off or is not on the desk is skipped; when the first one fails (an ended session, a limit, a server
 error) the next one answers in the same call, and `source` says which one did. Without any, the code is `no_connection`.
 
@@ -9,6 +9,12 @@ error) the next one answers in the same call, and `source` says which one did. W
 host is `schwab/http.py`). Prices and greeks are Schwab's (`price_feed: "schwab"`, `greeks: "provider"`); Prob. ITM and the
 intrinsic value are Hokma's, as in 1.0.8. Its failures leave as `schwab.auth`, `schwab.rate_limited` and `schwab.upstream`.
 Whether the market is open comes from `GET /markets` (holidays included) when Schwab is connected.
+
+**Interactive Brokers** (5.6, through the one IBKR session, no HTTP): expirations and strikes come from `reqSecDefOptParams`; the prices, the open
+interest, the implied volatility and the greeks are the ones IBKR streams for each contract (`price_feed: "ibkr"`, `greeks: "provider"`), read from
+the stream lines of the session and never calculated here. A chain that moves is the hub's job (`option_subs`): `structure` gives it the strikes with
+no prices and the stream fills the cells. The REST chain and the agent tool read the first values of at most `IBKR_LINES` contracts nearest the price,
+open their lines, wait for the answers and close them.
 
 **Alpaca** (two sources, always with the same key; headers only, never in a URL, a log or an answer):
 
@@ -70,8 +76,15 @@ MAX_LIMIT = 200
 STRIKE_CHOICES = (4, 6, 8, 10, 12, 14, 16, 20, 30, 50)
 DEFAULT_STRIKES = 14
 MINUTES_PER_YEAR = 525600
-SCHWAB, ALPACA = "schwab", "alpaca"
-DEFAULT_ORDER = (SCHWAB, ALPACA)
+SCHWAB, ALPACA, IBKR = "schwab", "alpaca", "ibkr"
+DEFAULT_ORDER = (SCHWAB, IBKR, ALPACA)
+IBKR_NAME = "Interactive Brokers"
+IBKR_LINES = 40                                          # contracts whose first values are read from the stream (a line each; IBKR gives 100 lines)
+IBKR_READ_SECONDS = 4.0                                  # the most the first values are waited for
+IBKR_QUIET_SECONDS = 0.7                                 # silence after every contract spoke: the rest has nothing to say
+IBKR_CALL_SECONDS = 20.0
+IBKR_SCAN = "scan:"                                      # the key of a line opened only to read first values
+DELAYED_TYPES = (3, 4)                                   # market data types of IBKR: delayed and delayed frozen
 NO_FALLBACK = ("bad_request", "not_equity", "desk")       # the next source would refuse the same way
 RATE_CODES = ("rate_limited", "schwab.rate_limited")
 HOURS_SECONDS = 300
@@ -342,6 +355,15 @@ def _schwab_ready(service) -> bool:
     return bool(auth.is_connected())
 
 
+def _ibkr_ready(service) -> bool:
+    """IBKR can answer: switched on and a session that is live (cheap, in memory)."""
+    if not service.is_enabled(IBKR):
+        return False
+    from hokma.broker.ibkr import session as ibkr_session
+
+    return ibkr_session.get_session().is_live
+
+
 def _providers(desk_id: int | None) -> list[str]:
     """The sources that can serve the chain now, in the order of the use "options" of Connections: connected, switched on
     and (for a desk chart) used by the desk. Raises `no_connection`, or `desk` when one is connected but the desk does not use it."""
@@ -356,6 +378,8 @@ def _providers(desk_id: int | None) -> list[str]:
     for provider in wanted:
         if provider == SCHWAB:
             usable = _schwab_ready(service)
+        elif provider == IBKR:
+            usable = _ibkr_ready(service)
         elif provider == ALPACA:
             usable = service.is_enabled(ALPACA) and service.has_key(ALPACA)
         else:
@@ -577,6 +601,167 @@ def _market_hours_open() -> bool | None:
         if isinstance(section, dict) and product in section:
             return bool(analytics.market_hours(payload, now, market, product)["is_open"])
     return None
+
+
+# ---------------------------------------------------------------------------------------------- Interactive Brokers
+
+def _ibkr_run(make: Callable[[Any], Any], timeout: float = IBKR_CALL_SECONDS) -> Any:
+    """Run a coroutine of the IBKR session from this worker thread: `make(session)` builds it. Whatever fails is the short `upstream` code."""
+    from hokma.broker.ibkr import session as ibkr_session
+
+    session = ibkr_session.get_session()
+    try:
+        return session.run_blocking(make(session), timeout)
+    except OptionsError:
+        raise
+    except Exception:                                    # noqa: BLE001  (a closed session, a timeout, an answer IBKR did not give)
+        raise _fail("upstream", 502) from None
+
+
+def _ibkr_chain(symbol: str, today: date) -> dict:
+    """The expirations, strikes and multiplier of the options of a share (`reqSecDefOptParams`), cached 15 minutes. IBKR answers one entry per
+    exchange: the SMART one (the whole market) when there is one, else the one with most expirations. Nothing found: empty lists."""
+    from hokma.market.adapters import ibkr as feed
+
+    def build() -> dict:
+        async def go(session):
+            spec = feed.equity_spec(symbol)
+            infos = await session.contract_details(spec)
+            if not infos or not infos[0].spec.con_id:
+                return []
+            return await session.option_params(spec.symbol, infos[0].spec.con_id, "STK")
+
+        chains = _ibkr_run(go)
+        pick = next((c for c in chains if c.exchange == "SMART"), None) or max(chains, key=lambda c: len(c.expirations), default=None)
+        if pick is None:
+            return {"expirations": [], "strikes": [], "multiplier": DEFAULT_MULTIPLIER, "root": feed.equity_spec(symbol).symbol}
+        days = sorted({d for d in (_day_of(f"{e[:4]}-{e[4:6]}-{e[6:8]}") for e in pick.expirations) if d is not None and d >= today})
+        return {"expirations": days, "strikes": sorted(pick.strikes), "multiplier": _whole_of(pick.multiplier) or DEFAULT_MULTIPLIER,
+                "root": feed.equity_spec(symbol).symbol}
+
+    return _cached(("ibkr-chain", symbol, today.isoformat()), CONTRACT_SECONDS, build)
+
+
+def _ibkr_contract(root: str, day: date, kind: str, strike: float, multiplier: int) -> dict:
+    """One contract of a chain in the form `_contract` gives for Alpaca; its symbol is the OCC key the hub follows. IBKR gives no open interest date."""
+    symbol = f"{root:<6}{day:%y%m%d}{'C' if kind == 'call' else 'P'}{int(round(strike * 1000)):08d}"
+    return {"symbol": symbol, "type": kind, "strike": strike, "expiration": day, "size": multiplier, "open_interest": None,
+            "open_interest_date": None, "in_money": None}
+
+
+def _ibkr_quote(tick: Any) -> dict:
+    """The values of one stream as the quote of 1.0.8 (the keys of `_schwab_quote`). Every number is IBKR's own: the implied volatility is its fraction, the
+    greeks are its model's; what it did not send is None. Intrinsic value is left to `_cell`."""
+    bid, ask = tick.bid, tick.ask
+    both = bid is not None and ask is not None and bid > 0 and ask > 0
+    mid = round((bid + ask) / 2.0, 4) if both else None
+    volume = tick.volume if tick.volume is not None else tick.option_volume
+    return {"bid": bid, "ask": ask, "mid": mid, "spread_pct": round((ask - bid) / mid * 100.0, 2) if both else None,
+            "bid_exchange": None, "ask_exchange": None, "last": traded(tick.last), "last_exchange": None, "volume": _whole_of(volume),
+            "delta": tick.delta, "gamma": tick.gamma, "theta": tick.theta, "vega": tick.vega, "iv": tick.iv,
+            "quote_time": _iso(tick.ts_ms / 1000.0), "intrinsic": None}
+
+
+def _ibkr_read(contracts: list[dict]) -> dict[str, Any]:
+    """The first values of the contracts (the first `IBKR_LINES` of the list), by symbol, read from their streams: a line is opened for each, the session
+    answers with ticks, and the lines are closed. It waits until every contract has a price and a delta, or every one has spoken and gone quiet,
+    or `IBKR_READ_SECONDS` pass. A contract IBKR refuses has no entry."""
+    from functools import partial
+
+    from hokma.market.adapters import ibkr as feed
+
+    wanted = {c["symbol"]: feed.option_spec(c["symbol"]) for c in contracts[:IBKR_LINES]}
+    wanted = {key: spec for key, spec in wanted.items() if spec is not None}
+    if not wanted:
+        return {}
+
+    async def go(session) -> dict[str, Any]:
+        import asyncio
+
+        loop = asyncio.get_running_loop()
+        heard: dict[str, Any] = {}
+        refused: set[str] = set()
+        changed = asyncio.Event()
+
+        def hear(key: str, tick: Any) -> None:
+            heard[key] = tick
+            changed.set()
+
+        def refuse(key: str, issue: Any) -> None:
+            refused.add(key)
+            changed.set()
+
+        def complete(key: str) -> bool:
+            tick = heard.get(key)
+            return key in refused or (tick is not None and tick.delta is not None
+                                      and any(v is not None for v in (tick.bid, tick.ask, tick.last)))
+
+        for key, spec in wanted.items():
+            session.subscribe_market(IBKR_SCAN + key, spec, partial(hear, key), partial(refuse, key))
+        end = loop.time() + IBKR_READ_SECONDS
+        try:
+            while not all(complete(k) for k in wanted):
+                remaining = end - loop.time()
+                if remaining <= 0:
+                    break
+                everyone = all(k in heard or k in refused for k in wanted)
+                changed.clear()
+                try:
+                    await asyncio.wait_for(changed.wait(), min(remaining, IBKR_QUIET_SECONDS) if everyone else remaining)
+                except (TimeoutError, asyncio.TimeoutError):
+                    if everyone:
+                        break
+        finally:
+            for key in wanted:
+                session.unsubscribe_market(IBKR_SCAN + key)
+        return {k: v for k, v in heard.items() if k not in refused}
+
+    return _ibkr_run(go, IBKR_READ_SECONDS + IBKR_CALL_SECONDS)
+
+
+def _ibkr_groups(symbol: str, days: list[date], count: int | None, spot: float | None, today: date, read: bool) -> tuple[list[dict], bool]:
+    """The expiration groups of a share from IBKR, one per day: every strike IBKR lists, trimmed to `count` around the price. `read`: also the first
+    values of the contracts nearest the price (one read for all the days); without it the cells have no prices and the stream fills them.
+    Returns the groups and whether IBKR said the data is delayed."""
+    chain = _ibkr_chain(symbol, today)
+    plan: list[tuple[date, list[float], dict[tuple[float, str], dict]]] = []
+    for day in days:
+        wanted = _window(chain["strikes"], spot, count) if day in chain["expirations"] else []
+        plan.append((day, wanted, {(s, kind): _ibkr_contract(chain["root"], day, kind, s, chain["multiplier"])
+                                   for s in wanted for kind in ("call", "put")}))
+    ticks: dict[str, Any] = {}
+    if read:
+        pool = sorted((c for _, _, found in plan for c in found.values()),
+                      key=lambda c: (abs(c["strike"] - spot) if spot is not None else 0.0, c["expiration"], c["type"]))
+        ticks = _ibkr_read(pool)
+    groups = []
+    for day, wanted, found in plan:
+        if not wanted:
+            groups.append({"date": day.isoformat(), "days": (day - today).days, "multiplier": chain["multiplier"], "iv": None,
+                           "expected_move": None, "rows": [], "feed": None, "truncated": False})
+            continue
+        years = years_to_expiry(day)
+        by_strike: dict[float, dict] = {s: {"strike": s, "call": None, "put": None} for s in wanted}
+        for (strike, kind), contract in found.items():
+            tick = ticks.get(contract["symbol"])
+            if tick is not None:
+                contract["open_interest"] = _whole_of(tick.open_interest)
+            by_strike[strike][kind] = _cell(contract, _ibkr_quote(tick) if tick is not None else {}, spot, years)
+        groups.append(_group(day, today, chain["multiplier"], [by_strike[s] for s in wanted], spot, years, IBKR, False))
+    return groups, any(t.market_data_type in DELAYED_TYPES for t in ticks.values())
+
+
+def _ibkr_bar(symbol: str) -> dict:
+    """The bar above the chain from the quote the hub holds (the stream of IBKR, the same one the chart shows). Without one it is not made up."""
+    streamed = _hub_quote(symbol)
+    if streamed is None or streamed.last is None:
+        raise _fail("upstream", 502)
+    net = streamed.last - streamed.prev_close if streamed.prev_close else None
+    return {"symbol": symbol, "last": streamed.last, "last_exchange": None, "net_change": net, "bid": streamed.bid, "bid_exchange": None,
+            "ask": streamed.ask, "ask_exchange": None, "bid_size": _whole_of(streamed.bid_size), "ask_size": _whole_of(streamed.ask_size),
+            "volume": _whole_of(streamed.volume), "open": streamed.open, "high": streamed.high, "low": streamed.low,
+            "as_of": _iso(streamed.ts_ms / 1000), "delayed": streamed.delayed}
+
 
 
 def _alpaca_open(creds: "_Creds") -> bool | None:
@@ -921,7 +1106,28 @@ def options_chain(symbol: Any, expiration: Any = None, type: Any = None, min_day
                 "truncated": data["truncated"], "spot": _underlying_price(symbol, desk_id), "as_of": None,
                 "market_open": _alpaca_open(creds), "creds": creds}
 
-    got = _serve(providers, {SCHWAB: from_schwab, ALPACA: from_alpaca})
+    def from_ibkr() -> dict:
+        spot = _underlying_price(symbol, desk_id)
+        chain = _ibkr_chain(symbol, today)
+        days = [d for d in chain["expirations"] if (d == exact if exact else low_days <= (d - today).days <= high_days)]
+        kinds = (type,) if type else ("call", "put")
+        every = [_ibkr_contract(chain["root"], d, kind, s, chain["multiplier"]) for d in days for s in chain["strikes"] for kind in kinds]
+        # the contracts nearest the price are the ones that are read: a stream line each, so the rest is told as cut
+        every.sort(key=lambda c: (abs(c["strike"] - spot) if spot is not None else 0.0, c["expiration"], c["type"]))
+        ticks = _ibkr_read(every)
+        rows = []
+        for c in every:
+            tick = ticks.get(c["symbol"])
+            if tick is None:
+                continue
+            rows.append({"symbol": c["symbol"], "type": c["type"], "strike": c["strike"], "expiration": c["expiration"].isoformat(),
+                         "days": (c["expiration"] - today).days, **_ibkr_quote(tick), "open_interest": _whole_of(tick.open_interest),
+                         "open_interest_date": None})
+        return {"source": IBKR_NAME, "price_feed": "ibkr", "greeks": "provider", "note": None, "rows": rows,
+                "truncated": len(every) > IBKR_LINES, "spot": spot, "as_of": None,
+                "delayed": any(t.market_data_type in DELAYED_TYPES for t in ticks.values()), "market_open": None, "creds": None}
+
+    got = _serve(providers, {SCHWAB: from_schwab, ALPACA: from_alpaca, IBKR: from_ibkr})
     rows = got["rows"]
     rows.sort(key=lambda r: (r["expiration"], r["strike"], r["type"]))
 
@@ -947,8 +1153,8 @@ def options_chain(symbol: Any, expiration: Any = None, type: Any = None, min_day
            "as_of": _latest([r["quote_time"] for r in rows]) or _iso_ms(got["as_of"]) or _iso(_now()),
            "scanned": len(rows), "matched": len(matched), "notes": notes,
            "contracts": [{k: r[k] for k in names} for r in matched[:keep]]}
-    if got["source"] == "Schwab":
-        out["delayed"] = got["delayed"]                         # "Con retraso" (5.6): isDelayed or underlying.delayed
+    if "delayed" in got:
+        out["delayed"] = got["delayed"]                         # "Con retraso" (5.6): Schwab's isDelayed or underlying.delayed, IBKR's market data type 3 or 4
     return _scrubbed(out, got["creds"]) if got["creds"] else out
 
 
@@ -990,7 +1196,13 @@ def expirations(symbol: Any, desk_id: int | None = None) -> dict:
 
         return _scrubbed(_cached(("expirations", creds.ident, symbol, today.isoformat()), CONTRACT_SECONDS, build), creds)
 
-    return _serve(providers, {SCHWAB: from_schwab, ALPACA: from_alpaca})
+    def from_ibkr() -> dict:
+        chain = _ibkr_chain(symbol, today)
+        return {"symbol": symbol, "source": IBKR_NAME, "expirations": [
+            {"date": d.isoformat(), "days": (d - today).days, "multiplier": chain["multiplier"]}
+            for d in chain["expirations"] if (d - today).days <= EXPIRATION_DAYS]}
+
+    return _serve(providers, {SCHWAB: from_schwab, ALPACA: from_alpaca, IBKR: from_ibkr})
 
 
 # ---------------------------------------------------------------------------------------------- dashboard: chain
@@ -1115,6 +1327,12 @@ def structure(symbol: Any, dates: Any, spot: float | None = None, provider: str 
     groups, delayed = [], False
     creds = _credentials(None) if provider == ALPACA else None
     market_open = _market_hours_open() if provider == SCHWAB else None
+    if provider == IBKR:                                        # every strike IBKR lists, no prices: the stream of the hub fills the cells
+        groups, delayed = _ibkr_groups(symbol, [_date(x, "expirations") for x in days], None, spot, today, False)
+        for group in groups:
+            group.pop("truncated", None)
+            group.pop("feed", None)
+        return {"underlying": symbol, "groups": groups, "delayed": delayed, "today": today.isoformat(), "market_open": None}
     for day in [_date(x, "expirations") for x in days]:
         if provider == ALPACA:                                  # every strike of the day, with the first prices of the snapshot (indicative on the free plan)
             group, data = _one_expiration(creds, symbol, day, None, spot, today), {}
@@ -1177,7 +1395,19 @@ def chain(symbol: Any, dates: Any, strikes: Any = None, desk_id: int | None = No
                or _iso(_now()), "notes": notes, "expirations": groups}
         return _scrubbed(out, creds)
 
-    return _serve(providers, {SCHWAB: from_schwab, ALPACA: from_alpaca})
+    def from_ibkr() -> dict:
+        spot = _hub_spot(symbol)                                # the centre is the price of the stream; without one, the chart's own
+        if spot is None:
+            spot = _underlying_price(symbol, desk_id)
+        groups, delayed = _ibkr_groups(symbol, parsed, count, spot, today, True)
+        for g in groups:
+            g.pop("truncated")
+            g.pop("feed")
+        times = [c["quote_time"] for g in groups for r in g["rows"] for c in (r["call"], r["put"]) if c]
+        return {"underlying": symbol, "underlying_price": spot, "source": IBKR_NAME, "price_feed": "ibkr", "greeks": "provider",
+                "market_open": None, "as_of": _latest(times) or _iso(_now()), "notes": [], "delayed": delayed, "expirations": groups}
+
+    return _serve(providers, {SCHWAB: from_schwab, ALPACA: from_alpaca, IBKR: from_ibkr})
 
 
 # ---------------------------------------------------------------------------------------------- dashboard: underlying
@@ -1255,6 +1485,8 @@ def underlying(symbol: Any) -> dict:
             try:
                 if provider == SCHWAB:
                     return _schwab_bar(symbol)
+                if provider == IBKR:
+                    return _ibkr_bar(symbol)
                 creds = _credentials(None)
                 status, text = _call(f"{DATA_HOST}/v2/stocks/{urllib.parse.quote(symbol, safe='')}/snapshot?feed=iex", creds)
                 if status == 200:

@@ -166,6 +166,8 @@ class _Probe:
     data_at: float | None = None
     acked_at: float | None = None
     reconnects: int = 0
+    price: float | None = None                           # the first quote the test saw (last, else mark): a gateway test shows it
+    quote_ms: int | None = None
 
 
 class ProviderRuntime:
@@ -822,8 +824,12 @@ class MarketHub:
         with the fields of the day exactly as the source gives them. Nothing is fabricated from it: no Tick."""
         now = time.monotonic()
         for probe in runtime.probes:
-            if probe.upstream == quote.symbol and probe.data_at is None:
-                probe.data_at = now
+            if probe.upstream == quote.symbol:
+                if probe.data_at is None:
+                    probe.data_at = now
+                if probe.price is None:                      # the first quote may carry only bid and ask: the price is the first one that has a last or a mark
+                    probe.price = quote.last if quote.last is not None else quote.mark
+                    probe.quote_ms = quote.ts_ms if probe.price is not None else None
         self._quotes[(runtime.id, quote.symbol)] = quote
         self.options.on_spot(runtime, quote.symbol, quote.last)
         feed = runtime.by_upstream.get(quote.symbol)
@@ -1465,13 +1471,13 @@ class MarketHub:
                     break                                      # three failed attempts in a row: say so now
                 if runtime.state == "error":
                     return self._test_failure(runtime, runtime.error_code or "connections.unreachable")
-                if probe.data_at is not None:
-                    return self._test_success(runtime, spec, probe.data_at - started, True)
+                if probe.data_at is not None and (spec.auth != "gateway" or probe.price is not None):
+                    return self._test_success(runtime, spec, probe.data_at - started, True, probe)    # a gateway test also waits for the price it shows
                 if probe.acked_at is not None and time.monotonic() - probe.acked_at >= ACK_GRACE:
                     return self._test_success(runtime, spec, probe.acked_at - started, False)
                 await asyncio.sleep(0.02)
             if probe.data_at is not None:
-                return self._test_success(runtime, spec, probe.data_at - started, True)
+                return self._test_success(runtime, spec, probe.data_at - started, True, probe)
             network = runtime.state == "reconnecting" and runtime.last_code in ("network", "timeout", "dropped", "closed")
             return self._test_failure(runtime, "connections.unreachable" if network else "connections.timeout")
         finally:
@@ -1500,7 +1506,16 @@ class MarketHub:
         finally:
             self._broadcast_connection(runtime)
 
-    def _test_success(self, runtime: ProviderRuntime, spec: ProviderSpec, seconds: float, first_data: bool) -> dict:
+    def _test_success(self, runtime: ProviderRuntime, spec: ProviderSpec, seconds: float, first_data: bool,
+                      probe: _Probe | None = None) -> dict:
+        result = self._test_result(runtime, spec, seconds, first_data)
+        if spec.auth == "gateway":                         # the card says "Live data received: SPY {price} at {time}": `at` is the time of the quote in epoch ms
+            result["price"] = probe.price if probe is not None else None
+            result["at"] = probe.quote_ms if probe is not None else None
+        return result
+
+    @staticmethod
+    def _test_result(runtime: ProviderRuntime, spec: ProviderSpec, seconds: float, first_data: bool) -> dict:
         return {"ok": True, "state": "connected", "data_state": runtime.data_state if runtime.state == "connected"
                 else spec.data_state, "latency_ms": max(0, int(seconds * 1000)), "symbol": spec.test_symbol,
                 "first_data": first_data, "error_code": None, "message": ""}

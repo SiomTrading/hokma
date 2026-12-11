@@ -33,7 +33,7 @@ _INTENT_TO_ENGINE = {"trailing": "trailing_stop"}
 _LISTS = ("bracket", "oco")
 # The order types each broker kind takes in live: the translation tables of its connector (exec.submit, alpaca, ibkr and crypto take these four).
 _BROKER_TYPES: dict[str, tuple[str, ...]] = {kind: PROPOSAL_TYPES for kind in ("sim", "schwab", "alpaca", "ibkr", "crypto")}
-NO_BRACKET = ("ibkr", "crypto")                  # their connectors refuse stop_loss and take_profit ("brackets are not supported", "a spot account takes no bracket")
+NO_BRACKET = ("crypto",)                        # a spot account takes no bracket ("a spot account takes no bracket"); IBKR sends the bracket in live
 
 
 class BridgeError(ValueError):

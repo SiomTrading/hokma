@@ -290,15 +290,15 @@ def test_there_is_one_lock_and_one_counter_for_each_kind_and_alpaca_has_no_extra
 # ---------------------------------------------------------------------------------------------------- A12
 
 
-def test_a12_alpaca_accepts_a_loss_rule_in_restriction_and_ibkr_still_refuses_it_with_the_same_sentence(ready):
+def test_a12_alpaca_accepts_a_loss_rule_in_restriction_and_a_kind_with_no_reader_still_refuses_it_with_the_same_sentence(ready):
     from account_links_support import link_principal
 
-    assert pnl.has_reader("alpaca") and not pnl.has_reader("ibkr") and not pnl.has_reader("crypto")
+    assert pnl.has_reader("alpaca") and pnl.has_reader("ibkr") and not pnl.has_reader("crypto")
     with ready.db.write() as u:
         alpaca = u.broker.create_broker("alpaca", "Alpaca")
         a = u.broker.create_account(alpaca.id, "Alpaca paper", 25000)
-        ibkr = u.broker.create_broker("ibkr", "IBKR")
-        b = u.broker.create_account(ibkr.id, "IBKR paper", 25000)
+        crypto = u.broker.create_broker("crypto", "Crypto")
+        b = u.broker.create_account(crypto.id, "Crypto A", 25000)
         link_principal(u, ready.desk_id, a.id)
         link_principal(u, ready.desk_id, b.id)
     account_rules.set_rule(ready.desk_id, a.id, "daily_loss", 100, OWNER, mode="restriction", on_trip="block_entries", db=ready.db)
@@ -307,7 +307,7 @@ def test_a12_alpaca_accepts_a_loss_rule_in_restriction_and_ibkr_still_refuses_it
             with pytest.raises(BrokerError) as e:
                 account_rules.set_rule(ready.desk_id, b.id, "daily_loss", 100, OWNER, mode="restriction", on_trip="block_entries", db=ready.db)
             assert e.value.code == "live_freeze_unavailable" and e.value.status == 409
-            assert e.value.message == t("pnl.err.unavailable", account=str(b.id), kind="ibkr")
+            assert e.value.message == t("pnl.err.unavailable", account=str(b.id), kind="crypto")
 
 
 def test_the_screen_view_of_an_alpaca_account_says_pending_then_the_source_alpaca(linked):

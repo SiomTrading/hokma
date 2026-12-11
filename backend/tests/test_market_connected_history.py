@@ -34,8 +34,8 @@ class Config:
     loaded = True
 
     def __init__(self, keys: dict[str, str] | None = None, off: tuple[str, ...] = (), order: dict | None = None) -> None:
-        self.keys, self.off, self._order = keys or {}, off, order or {}
-        self.catalog = get_catalog()
+        self.keys, self.off, self._order = keys or {}, (*off, "ibkr"), order or {}
+        self.catalog = get_catalog()                                      # IBKR is a broker with no key: it stays off here, it has its own tests (test_ibkr_source)
 
     def is_enabled(self, provider_id: str) -> bool:
         return provider_id not in self.off

@@ -98,6 +98,8 @@ class Ctx:
         self.host_re = re.compile(r"(?<![a-z0-9.-])(?:" + "|".join(host_re) + r")(?![a-z0-9-])", re.I) if host_re else None
         pats = list(self.brokers.get("url_patterns", []))
         self.url_re = re.compile("|".join(f"(?:{p})" for p in pats), re.I) if pats else None
+        libs = [re.escape(x) for x in self.brokers.get("libraries", []) if isinstance(x, str) and x]
+        self.lib_re = re.compile(BROKER_LIB_IMPORT.format(libs="|".join(libs)), re.I) if libs else None
 
     def _build_vars(self) -> dict[str, str]:
         env = os.environ
@@ -117,6 +119,12 @@ class Ctx:
 
     def var(self, name: str) -> str | None:
         return self._vars.get(name.upper())
+
+
+# Code that imports a library that talks to a broker (`libraries` of hardblock_brokers.json): `import x`, `from x import y`, `import os, x` and the
+# loaders by a literal name. Names built at run time are not seen, as with the modules of Hokma (see sensitive_import).
+BROKER_LIB_IMPORT = (r"(?:(?<![\w.])(?:import|from)\s+(?:[\w.]+(?:\s+as\s+\w+)?\s*,\s*)*(?:{libs})(?![\w])"
+                     r"|(?:import_module|__import__|find_spec)\s*\(\s*['\"](?:{libs})(?![\w]))")
 
 
 def load_brokers(path: str = BROKERS_FILE) -> dict:
@@ -2482,6 +2490,8 @@ def check_code_markers(code: str, ctx: Ctx) -> None:
         raise Block("secrets", short(m.group(0) if m else "data folder"))
     if ctx.host_re and ctx.host_re.search(code) or ctx.url_re and ctx.url_re.search(code):
         raise Block("real_money", "broker host")
+    if ctx.lib_re and ctx.lib_re.search(code):
+        raise Block("real_money", "broker library")
     check_sensitive_import(code)
     check_code_integrity(code, ctx)
 

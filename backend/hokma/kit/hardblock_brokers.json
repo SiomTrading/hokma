@@ -299,10 +299,12 @@
       "reason": "User preferences, read only (SPEC-015)"
     }
   ],
+  "libraries_note": "Python libraries that talk to a broker: an agent's code that imports them is the same as calling the broker by hand (real_money). Interactive Brokers (SPEC-042): ib_async, ib_insync and ibapi.",
+  "libraries": ["ib_async", "ib_insync", "ibapi"],
   "url_patterns": [
     "(?:api\\.exchange\\.coinbase\\.com|api\\.coinbase\\.com|api\\.international\\.coinbase\\.com)/\\S*orders?\\b",
     "(?:api[1-4]?\\.binance\\.(?:com|us)|fapi\\.binance\\.com|dapi\\.binance\\.com)/\\S*order\\b",
-    "(?:localhost|127\\.0\\.0\\.1):7496\\b",
+    "(?:localhost|127\\.0\\.0\\.1):(?:4001|4002|7496|7497)\\b",
     "iserver/account/[^/\\s]+/orders?\\b"
   ]
 }

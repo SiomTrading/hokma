@@ -14,6 +14,13 @@
     POST   /api/connections/schwab/login/open     {url}  ->  {opened}
     POST   /api/connections/schwab/login/finish   {redirect_url}  ->  {card, test}   (10 per minute)
     GET    /api/connections/schwab/account         ->  the "View account" panel, plus `orders_enabled`
+    GET    /api/connections/ibkr/gateway           ->  {status, mode, account_mask, install{state, error_code}}
+    POST   /api/connections/ibkr/gateway/install   {}  ->  {install{state, error_code}}   (the download goes on in the background)
+    POST   /api/connections/ibkr/gateway/open      {}  ->  {opened}
+    PUT    /api/connections/ibkr/login             {username, account}  ->  {account_mask}   (the only thing that comes back)
+    PUT    /api/connections/ibkr/mode              {mode: paper|live, confirm}  ->  {mode, orders_enabled}
+    GET    /api/connections/ibkr/account           ->  the "View account" panel of IBKR, plus `orders_enabled`
+    (add, test and remove of IBKR are the generic routes above; its test also answers `price` and `at`, the first quote)
 
 Errors are `{"detail": {"code", "message"}}` with a `connections.*` catalog code. The body of a key request is read by
 hand, so no validation message can ever repeat the key.
@@ -25,7 +32,7 @@ import logging
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 
 from hokma.connections import runtime
-from hokma.connections.service import ServiceError
+from hokma.connections.service import IBKR_ID, ServiceError
 from hokma.core.origin import token_matches
 from hokma.i18n import t
 from hokma.market.cache import RateLimiter
@@ -41,6 +48,7 @@ router = APIRouter(prefix="/api/connections")
 MAX_BODY_BYTES = 2048
 _tests = RateLimiter(limit=20, window=60.0)
 _finishes = RateLimiter(limit=10, window=60.0)
+_installs = RateLimiter(limit=6, window=60.0)
 MAX_URL_CHARS = 1500
 
 
@@ -193,6 +201,8 @@ async def put_enabled(provider_id: str, request: Request, x_hokma_token: str = H
         raise _service_error(error) from None
     hub.forget_error(provider_id)
     await hub.refresh(provider_id)
+    if provider_id == IBKR_ID and not body["enabled"]:
+        await _stop_ibkr()
     return await asyncio.to_thread(hub.card, provider_id)
 
 
@@ -205,6 +215,8 @@ async def test_connection(provider_id: str, x_hokma_token: str = Header(default=
     if not _tests.allow():
         raise _fail(429, "connections.rate_limited")
     hub = await runtime.prepare()
+    if provider_id == IBKR_ID:
+        _apply_ibkr_mode()
     log.info("connection test for %s", provider_id)
     return await hub.test_provider(provider_id)
 
@@ -222,6 +234,8 @@ async def add_connection(provider_id: str, request: Request, x_hokma_token: str 
     if not _tests.allow():
         raise _fail(429, "connections.rate_limited")
     hub = await runtime.prepare()
+    if provider_id == IBKR_ID:
+        _apply_ibkr_mode()
     loop = asyncio.get_running_loop()
 
     async def probe() -> dict:
@@ -256,6 +270,8 @@ async def remove_connection(provider_id: str, request: Request, x_hokma_token: s
         raise _service_error(error) from None
     hub.forget_error(provider_id)
     await hub.refresh(provider_id, restart=True)
+    if provider_id == IBKR_ID:
+        await _stop_ibkr()
     return await asyncio.to_thread(hub.card, provider_id)
 
 
@@ -338,3 +354,178 @@ async def schwab_account(x_hokma_token: str = Header(default=""), token: str = Q
         log.warning("the orders switch of Schwab could not be read: %s", type(exc).__name__)
         data["orders_enabled"] = False
     return data
+
+
+# ------------------------------------------------------------------ Interactive Brokers: IB Gateway, login, mode and account (SPEC-042 P8)
+
+
+def _apply_ibkr_mode() -> None:
+    """The one IBKR session follows the mode saved in `connections.json`. Called in the event loop (the session is not thread safe)."""
+    try:
+        from hokma.broker.ibkr import session as ibkr_session
+
+        ibkr_session.get_session().set_mode(runtime.get_service().ibkr_mode())
+    except Exception as exc:                              # noqa: BLE001  (a session that cannot be built has nothing to apply)
+        log.warning("the IBKR session did not take the saved mode: %s", type(exc).__name__)
+
+
+async def _stop_ibkr() -> None:
+    """IBKR was switched off or removed: the one session closes its link to IB Gateway (nothing reconnects it until someone adds IBKR again)."""
+    try:
+        from hokma.broker.ibkr import session as ibkr_session
+
+        await ibkr_session.get_session().stop()
+    except Exception as exc:                              # noqa: BLE001  (a session that cannot be built has nothing to stop)
+        log.warning("the IBKR session did not stop: %s", type(exc).__name__)
+
+
+def _gateway_error(error) -> HTTPException:
+    return _fail({"connections.ibkr_not_installed": 409, "connections.ibkr_download_failed": 502}.get(error.code, 500), error.code)
+
+
+def _install_card(gateway) -> dict:
+    return {"state": gateway.install_state, "error_code": gateway.install_code}
+
+
+def _ibkr_orders_enabled() -> bool:
+    from hokma.broker import service as broker_service
+    from hokma.db import get_database
+
+    with get_database().read() as u:
+        return any(broker_service.orders_enabled(r) for r in u.broker.list_brokers() if r.kind == IBKR_ID)
+
+
+async def _orders_switch() -> bool:
+    try:
+        return await asyncio.to_thread(_ibkr_orders_enabled)
+    except Exception as exc:                              # noqa: BLE001  (the switch is read only: off when it cannot be read)
+        log.warning("the orders switch of IBKR could not be read: %s", type(exc).__name__)
+        return False
+
+
+@router.get("/ibkr/gateway", summary="IB Gateway on this computer: its state, the mode and the mask of the saved account")
+async def ibkr_gateway(x_hokma_token: str = Header(default=""), token: str = Query(default="")) -> dict:
+    _guard(x_hokma_token, token)
+    await runtime.prepare()
+    from hokma.broker.ibkr import session as ibkr_session
+    from hokma.broker.ibkr.gateway import get_gateway
+
+    service, gateway, session = runtime.get_service(), get_gateway(), ibkr_session.get_session()
+    gateway.watch(session)
+    mode = service.ibkr_mode()
+    status = await asyncio.to_thread(gateway.status, mode, session)
+    return {"status": status, "mode": mode, "account_mask": await asyncio.to_thread(service.ibkr_mask),
+            "install": _install_card(gateway)}
+
+
+@router.post("/ibkr/gateway/install", summary="Download the official IB Gateway installer and open it")
+async def ibkr_gateway_install(request: Request, x_hokma_token: str = Header(default=""),
+                               token: str = Query(default="")) -> dict:
+    _guard(x_hokma_token, token)
+    await _json(request)
+    if not _installs.allow():
+        raise _fail(429, "connections.rate_limited")
+    from hokma.broker.ibkr.gateway import get_gateway
+
+    gateway = get_gateway()
+    gateway.start_install()
+    return {"install": _install_card(gateway)}
+
+
+@router.post("/ibkr/gateway/open", summary="Open IB Gateway (the password and the phone approval are typed in its own window)")
+async def ibkr_gateway_open(request: Request, x_hokma_token: str = Header(default=""),
+                            token: str = Query(default="")) -> dict:
+    _guard(x_hokma_token, token)
+    await _json(request)
+    from hokma.broker.ibkr.gateway import GatewayError, get_gateway
+
+    try:
+        return {"opened": await asyncio.to_thread(get_gateway().open)}
+    except GatewayError as error:
+        raise _gateway_error(error) from None
+
+
+@router.put("/ibkr/login", summary="Save the IBKR username and account number in the credential store (only the mask comes back)")
+async def ibkr_login(request: Request, x_hokma_token: str = Header(default=""), token: str = Query(default="")) -> dict:
+    _guard(x_hokma_token, token)
+    body = await _json(request)
+    await runtime.prepare()
+    try:
+        mask = await asyncio.to_thread(runtime.get_service().put_ibkr_login, body.get("username"), body.get("account"))
+    except ServiceError as error:
+        raise _service_error(error) from None
+    return {"account_mask": mask}
+
+
+@router.put("/ibkr/mode", summary="Paper (port 4002) or Live (port 4001); Live needs confirm and leaves the orders switch off")
+async def ibkr_mode(request: Request, x_hokma_token: str = Header(default=""), token: str = Query(default="")) -> dict:
+    _guard(x_hokma_token, token)
+    body = await _json(request)
+    await runtime.prepare()
+    service = runtime.get_service()
+    try:
+        done = await asyncio.to_thread(service.set_ibkr_mode, body.get("mode"), body.get("confirm"))
+    except ServiceError as error:
+        raise _service_error(error) from None
+    _apply_ibkr_mode()
+    return {"mode": done["mode"], "orders_enabled": await _orders_switch()}
+
+
+def _number(value) -> float | None:
+    return None if value is None else float(value)
+
+
+def _ibkr_position(item) -> dict:
+    spec = item.spec
+    return {"symbol": spec.symbol, "kind": spec.kind, "expiry": spec.expiry, "strike": spec.strike, "right": spec.right,
+            "quantity": _number(item.position), "average_cost": _number(item.average_cost), "market_price": _number(item.market_price),
+            "market_value": _number(item.market_value), "unrealized_pnl": _number(item.unrealized_pnl),
+            "realized_pnl": _number(item.realized_pnl)}
+
+
+IBKR_CLOSED_STATUSES = frozenset({"Filled", "Cancelled", "ApiCancelled", "Inactive"})
+
+
+def _ibkr_order(item) -> dict:
+    return {"order_id": item.order_id, "symbol": item.spec.symbol, "kind": item.spec.kind, "action": item.action,
+            "quantity": _number(item.quantity), "order_type": item.order_type, "limit_price": _number(item.limit_price),
+            "stop_price": _number(item.stop_price), "tif": item.tif, "status": item.status, "filled": _number(item.filled),
+            "remaining": _number(item.remaining)}
+
+
+@router.get("/ibkr/account", summary="The View account panel of IBKR: accounts, balances, positions and open orders")
+async def ibkr_account(x_hokma_token: str = Header(default=""), token: str = Query(default="")) -> dict:
+    _guard(x_hokma_token, token)
+    await runtime.prepare()
+    from datetime import datetime, timezone
+
+    from hokma.broker import external
+    from hokma.broker.ibkr import session as ibkr_session
+
+    service, session = runtime.get_service(), ibkr_session.get_session()
+    if not session.is_live:
+        code = session.status.code
+        raise _fail(409, code if code in CONNECTION_CODES and code.startswith("connections.ibkr_") else "connections.ibkr_gateway_closed")
+    managed = session.managed_accounts()                  # identifiers: they stay in this function, the panel gets the mask and A1, A2...
+    saved = await asyncio.to_thread(service.ibkr_account)
+    chosen = saved if saved in managed else (managed[0] if managed else None)
+    if chosen is not None and not session.account_values(chosen):
+        session.watch_account(chosen)                     # the stream fills the cache; this only waits for its first snapshot
+        for _ in range(30):
+            if session.account_values(chosen):
+                break
+            await asyncio.sleep(0.1)
+    accounts_out = []
+    for n, identifier in enumerate(managed):
+        item = {"account_ref": f"A{n + 1}", "mask": external.mask(identifier), "balances": None, "positions": None, "orders": None}
+        if identifier == chosen:
+            item["balances"] = {"net_liquidation": _number(session.account_value(identifier, "NetLiquidation")),
+                                "total_cash": _number(session.account_value(identifier, "TotalCashValue")),
+                                "buying_power": _number(session.account_value(identifier, "BuyingPower")),
+                                "available_funds": _number(session.account_value(identifier, "AvailableFunds"))}
+            item["positions"] = [_ibkr_position(p) for p in session.positions(identifier)]
+            item["orders"] = [_ibkr_order(o) for o in session.orders()
+                              if o.account in (None, identifier) and o.status not in IBKR_CLOSED_STATUSES]
+        accounts_out.append(item)
+    return {"as_of": datetime.now(timezone.utc).isoformat(timespec="seconds"), "mode": service.ibkr_mode(),
+            "accounts": accounts_out, "orders_enabled": await _orders_switch()}

@@ -57,7 +57,7 @@ def test_equity_is_the_same_and_bars_is_a_copy_of_it(live):
         assert body["groups"]["crypto"] == ["coinbase"]                        # crypto is always Coinbase
         assert "bars" not in body["groups"]                                    # groups keeps its 1.0.8 keys
         assert body["uses"]["options"] == ["schwab", "ibkr", "alpaca"] and body["uses"]["news"] == ["finnhub", "alpaca"]
-        assert body["uses"]["future"] == ["schwab", "siomtrading_futures"]
+        assert body["uses"]["future"] == ["schwab", "ibkr", "siomtrading_futures"]
 
 
 def test_reading_does_not_rewrite_the_file_and_it_stays_in_version_2(live):
@@ -78,7 +78,7 @@ def test_the_first_change_saves_the_copy_and_still_writes_version_2(live):
     write_108(live)
     with live.app() as client:
         assert client.put("/api/connections/priority", headers=AUTH,
-                          json={"asset_class": "future", "order": ["schwab", "siomtrading_futures"]}).status_code == 200
+                          json={"asset_class": "future", "order": ["schwab", "ibkr", "siomtrading_futures"]}).status_code == 200
     saved = json.loads((hokma_data_dir() / "connections.json").read_text())
     assert saved["version"] == 2
     assert saved["priority"]["equity"] == ["finnhub", "alpaca"] and saved["priority"]["bars"] == ["finnhub", "alpaca"]

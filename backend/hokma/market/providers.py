@@ -17,6 +17,8 @@ ASSET_CLASSES = ("equity", "crypto", "forex", "future")
 USES = ("equity", "bars", "options", "future", "crypto", "forex", "news")
 AUTH_KINDS = ("key", "oauth", "gateway")      # gateway: a program on the user's PC (IB's TWS or Gateway), no key in Hokma
 DATA_STATES = ("live", "delayed")
+LOOPBACK_HOSTS = ("127.0.0.1",)               # the only address a gateway provider may have: the program runs on this same machine
+GATEWAY_MODES = ("paper", "live")
 
 
 @dataclass(frozen=True)
@@ -34,9 +36,11 @@ class ProviderSpec:
     url: str | None = None
     host: str | None = None
     port: int | None = None
+    ports: dict = field(default_factory=dict)           # a program on the user's PC listens on one port per mode (IB Gateway: paper and live)
     auth: str = "key"                                  # "key" (a pasted key) or "oauth" (Schwab: keys plus a sign-in)
     stream: dict = field(default_factory=dict)         # the measured values of a streamer session (SPEC-016 2.2, T1)
     role: str | None = None                            # "broker" (Schwab, IB) or "free" (Alpaca): who serves a user's data (SPEC-016 3.6)
+    gateway: dict = field(default_factory=dict)        # a gateway provider: where its program is downloaded from, per system (`download`)
 
 
 @dataclass(frozen=True)
@@ -74,13 +78,17 @@ def parse_catalog(raw: dict) -> ProviderCatalog:
         auth = item.get("auth", "key")
         if auth not in AUTH_KINDS:
             raise ValueError(f"{provider_id}: auth must be one of {AUTH_KINDS}")
+        if auth == "gateway":
+            ports = item.get("ports") or {}
+            if item.get("host") not in LOOPBACK_HOSTS or not all(isinstance(ports.get(m), int) and 0 < ports[m] < 65536 for m in GATEWAY_MODES):
+                raise ValueError(f"{provider_id}: a gateway provider needs a loopback host and a port for paper and live")
         providers[provider_id] = ProviderSpec(
             id=provider_id, name=item["name"], asset_classes=classes, needs_key=bool(item["needs_key"]),
             key_fields=tuple(item.get("key_fields", ())), enabled_by_default=bool(item["enabled_by_default"]),
             data_state=state, delay_seconds=item.get("delay_seconds"), max_symbols=int(item["max_symbols"]),
             test_symbol=item["test_symbol"], url=item.get("url"),
-            host=item.get("host"), port=item.get("port"), auth=auth, stream=dict(item.get("stream", {})),
-            role=item.get("role"),
+            host=item.get("host"), port=item.get("port"), ports=dict(item.get("ports", {})), auth=auth, stream=dict(item.get("stream", {})),
+            role=item.get("role"), gateway=dict(item.get("gateway", {})),
         )
     priority: dict[str, tuple[str, ...]] = {}
     for use in USES:

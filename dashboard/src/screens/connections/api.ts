@@ -1,10 +1,11 @@
 import { api, ApiError } from "@/api";
 import { t } from "@/i18n";
-import type { AddAnswer, ConnectionCard, ConnectionsList, DiagnosticAnswer, FinishAnswer, SampleAnswer, SampleProvider, SchwabAccountPanel, TestResult, UseKey } from "./types";
+import type { AddAnswer, ConnectionCard, ConnectionsList, DiagnosticAnswer, FinishAnswer, IbkrAccountPanel, IbkrGateway, IbkrInstallAnswer, IbkrMode, SampleAnswer, SampleProvider, SchwabAccountPanel, TestResult, UseKey } from "./types";
 
 const enc = encodeURIComponent;
 const base = (id: string) => "/api/connections/" + enc(id);
 const SCHWAB = "/api/connections/schwab";
+const IBKR = "/api/connections/ibkr";
 
 /** The secret fields of a key: `key`, `key_id` + `secret` (Alpaca) or `client_id` + `client_secret` (Schwab). */
 export interface KeyPayload {
@@ -41,6 +42,16 @@ export const schwabApi = {
   /** One measuring run of the data Schwab sends (reads only, no orders): it listens for about `seconds` seconds and saves a file. */
   diagnostic: (seconds: number) =>
     api.post<DiagnosticAnswer>("/api/schwab/diagnostic/streaming", { symbol: "QQQ", seconds }, { timeoutMs: (seconds + 90) * 1000 }),
+};
+
+/** IB Gateway on this computer: its state, the installer, the login that stays in the credential store, the mode and the account panel. The username and the account number go out once and never come back. */
+export const ibkrApi = {
+  gateway: () => api.get<IbkrGateway>(IBKR + "/gateway"),
+  install: () => api.post<IbkrInstallAnswer>(IBKR + "/gateway/install", {}, { timeoutMs: 180_000 }),
+  open: () => api.post<Record<string, unknown>>(IBKR + "/gateway/open", {}),
+  login: (username: string, account: string) => api.put<{ account_mask: string }>(IBKR + "/login", { username, account }),
+  setMode: (mode: IbkrMode, confirm?: boolean) => api.put<{ mode: IbkrMode }>(IBKR + "/mode", confirm === undefined ? { mode } : { mode, confirm }),
+  account: () => api.get<IbkrAccountPanel>(IBKR + "/account"),
 };
 
 /** The anonymous sample of the account: one read of what Schwab or Alpaca answers for the accounts, saved in the downloads folder with every id as XXXX. */

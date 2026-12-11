@@ -4,8 +4,9 @@ import { Button, Dot, Menu, MenuItem, Modal, Pill } from "@/design";
 import { useI18n } from "@/i18n";
 import type { DialogView } from "./AddConnectionDialog";
 import { MAIL_ID, whatText } from "./AddConnectionDialog";
-import { codeText, connectionErrorText, connectionsApi, isStoreUnavailable } from "./api";
+import { codeText, connectionErrorText, connectionsApi, ibkrApi, isStoreUnavailable } from "./api";
 import type { MailState } from "./api";
+import { IbkrLiveConfirm, applyMode, gatewayText, useIbkrGateway } from "./IbkrCard";
 import { daysLeft } from "./session";
 import type { AssetClass, ConnectionCard, DataState, SampleProvider, TestResult } from "./types";
 
@@ -24,7 +25,7 @@ interface Props {
   onReload: () => void;
   onStoreMissing: () => void;
   onOpen: (view: DialogView) => void;
-  onViewAccount: () => void;
+  onViewAccount: (provider: string) => void;
   onDiagnostic: () => void;
   onSample: (provider: SampleProvider) => void;
 }
@@ -90,7 +91,7 @@ interface RowProps {
   onCard: (card: ConnectionCard) => void;
   onStoreMissing: () => void;
   onOpen: (view: DialogView) => void;
-  onViewAccount: () => void;
+  onViewAccount: (provider: string) => void;
   onDiagnostic: () => void;
   onSample: (provider: SampleProvider) => void;
   onRemove: () => void;
@@ -118,6 +119,10 @@ function ProviderRow({ card, focused, onCard, onStoreMissing, onOpen, onViewAcco
   const [busy, setBusy] = useState<"test" | "toggle" | null>(null);
   const [test, setTest] = useState<TestResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const gatewayCard = card.auth === "gateway";
+  const { gateway, refresh: refreshGateway } = useIbkrGateway({ enabled: gatewayCard });
+  const [check, setCheck] = useState<{ text: string; ok: boolean } | null>(null);
+  const [confirmLive, setConfirmLive] = useState(false);
   const dataLabel = (state: DataState) => (state === "live" ? t("connections.data.live") : t("connections.data.delayed"));
   const oauth = card.auth === "oauth";
   const session = card.session ?? null;
@@ -126,7 +131,12 @@ function ProviderRow({ card, focused, onCard, onStoreMissing, onOpen, onViewAcco
   const errorText = expired ? t("connections.err.schwab_expired") : card.state === "error" ? codeText(card.error_code, card.error_message) : "";
   const mask = session?.accounts?.[0]?.mask;
   const days = oauth && (session?.state === "signed_in" || session?.state === "expiring") ? daysLeft(session) : 0;
-  const detail = oauth && mask ? t("connections.schwab.account", { mask }) : whatText(t, card.id);
+  const gatewayMask = gateway?.account_mask ?? null;
+  const detail = oauth && mask
+    ? t("connections.schwab.account", { mask })
+    : gatewayCard && gateway && (card.state === "connected" ? gatewayMask !== null : gateway.status !== "ready")
+      ? gatewayText(card.state === "connected" ? { ...gateway, status: "ready" } : gateway, t)
+      : whatText(t, card.id);
 
   const fail = (cause: unknown) => {
     if (isStoreUnavailable(cause)) onStoreMissing();
@@ -139,6 +149,50 @@ function ProviderRow({ card, focused, onCard, onStoreMissing, onOpen, onViewAcco
     setTest(null);
     try {
       setTest(await connectionsApi.test(card.id));
+    } catch (cause) {
+      fail(cause);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  /** "Check IBKR": asks IB Gateway again and says in one sentence what it found. */
+  const checkGateway = async () => {
+    setBusy("test");
+    setError(null);
+    setCheck(null);
+    try {
+      const value = await ibkrApi.gateway();
+      setCheck({ text: gatewayText(value, t), ok: value.status === "ready" });
+      await refreshGateway();
+    } catch (cause) {
+      fail(cause);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const openGateway = async () => {
+    setBusy("test");
+    setError(null);
+    try {
+      await ibkrApi.open();
+      await refreshGateway();
+    } catch (cause) {
+      fail(cause);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const switchMode = async (mode: "paper" | "live") => {
+    setBusy("toggle");
+    setError(null);
+    try {
+      await applyMode(mode);
+      setConfirmLive(false);
+      setCheck(null);
+      await refreshGateway();
     } catch (cause) {
       fail(cause);
     } finally {
@@ -202,7 +256,21 @@ function ProviderRow({ card, focused, onCard, onStoreMissing, onOpen, onViewAcco
         ) : null}
       </div>
       <RowMenu name={card.name}>
-        {(close) => (
+        {(close) =>
+          gatewayCard ? (
+            <>
+              <MenuItem onClick={() => { close(); onViewAccount(card.id); }}>{t("connections.ibkr.viewAccount")}</MenuItem>
+              <MenuItem disabled={busy !== null} onClick={() => { close(); void checkGateway(); }}>{t("connections.ibkr.check")}</MenuItem>
+              <MenuItem disabled={busy !== null} onClick={() => { close(); void openGateway(); }}>{t("connections.ibkr.open")}</MenuItem>
+              {gateway?.mode !== "paper" ? (
+                <MenuItem disabled={busy !== null || gateway === null} onClick={() => { close(); void switchMode("paper"); }}>{t("connections.ibkr.switchPaper")}</MenuItem>
+              ) : null}
+              {gateway?.mode !== "live" ? (
+                <MenuItem disabled={busy !== null || gateway === null} onClick={() => { close(); setConfirmLive(true); }}>{t("connections.ibkr.switchLive")}</MenuItem>
+              ) : null}
+              <MenuItem onClick={() => { close(); onRemove(); }}>{t("connections.row.remove")}</MenuItem>
+            </>
+          ) : (
           <>
             <MenuItem disabled={busy !== null || !card.available} onClick={() => { close(); void runTest(); }}>
               {busy === "test" ? t("connections.test.running") : t("connections.test")}
@@ -216,7 +284,7 @@ function ProviderRow({ card, focused, onCard, onStoreMissing, onOpen, onViewAcco
             {oauth ? (
               <>
                 <MenuItem onClick={() => { close(); onOpen({ view: "form", id: card.id, mode: "change", step: 2 }); }}>{t("connections.schwab.login")}</MenuItem>
-                <MenuItem onClick={() => { close(); onViewAccount(); }}>{t("connections.schwab.viewAccount")}</MenuItem>
+                <MenuItem onClick={() => { close(); onViewAccount(card.id); }}>{t("connections.schwab.viewAccount")}</MenuItem>
                 <MenuItem onClick={() => { close(); onDiagnostic(); }}>{t("connections.schwab.diagnostic")}</MenuItem>
                 <MenuItem onClick={() => { close(); onSample("schwab"); }}>{t("connections.schwab.sample")}</MenuItem>
               </>
@@ -227,8 +295,17 @@ function ProviderRow({ card, focused, onCard, onStoreMissing, onOpen, onViewAcco
             <MenuItem onClick={() => { close(); onOpen({ view: "guide", id: card.id }); }}>{t("connections.row.guide")}</MenuItem>
             <MenuItem onClick={() => { close(); onRemove(); }}>{t("connections.row.remove")}</MenuItem>
           </>
-        )}
+          )
+        }
       </RowMenu>
+      {check ? (
+        <p className={"conn-result conn-row-wide " + (check.ok ? "ok" : "bad")} role="status" data-testid="ibkr-check-result" data-ok={check.ok ? "true" : "false"}>
+          {check.text}
+        </p>
+      ) : null}
+      {confirmLive ? (
+        <IbkrLiveConfirm mask={gatewayMask} busy={busy !== null} error={error} onConfirm={() => void switchMode("live")} onCancel={() => { setConfirmLive(false); setError(null); }} />
+      ) : null}
       {test ? (
         <p className={"conn-result conn-row-wide " + (test.ok ? "ok" : "bad")} role="status" data-testid="conn-test-result" data-ok={test.ok ? "true" : "false"}>
           {test.ok

@@ -137,7 +137,7 @@ def _covers(entry: str, contract_id: str) -> bool:
     return parts[0] in ("EQ", "ETF", "CRY", "CFD") and parts[1] == entry
 
 
-PROTECTIVE_STOP_KINDS = frozenset({"schwab"})   # brokers whose adapter places the stop with the order (a bracket or an OCO in one submission)
+PROTECTIVE_STOP_KINDS = frozenset({"schwab", "ibkr"})   # brokers whose adapter places the stop with the order (a bracket or an OCO in one submission)
 MIN_STOP_TICKS = Decimal(4)
 MIN_STOP_FRACTION = Decimal("0.0002")            # of the mark
 

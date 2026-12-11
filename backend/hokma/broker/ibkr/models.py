@@ -1,33 +1,43 @@
-"""Typed readers of the answers of the IBKR web API (SPEC-018 B5: OA-72). Nothing here calls the network.
+"""Typed readers of what the IBKR session hands to the connector (the plain records of `records.py`, which come from the API of TWS). Nothing here
+calls the network.
 
-Tolerant reading: a field the reader does not know goes to `extra` (it does not break the parse), a field that is missing is None, and a number
-is read through its shortest text into a Decimal (never a binary float calculation). An account identifier never comes out of a reader: every
-model carries `account_ref` ("A1") and `mask` (four dots and the last four characters), given by a `Masker` that knows the identifiers the
-gateway listed. `public(obj, masker)` makes any raw object safe to keep: the keys that name an account are dropped and the identifiers inside a
-text become their mask.
+A value IBKR did not give is None (never 0) and a number stays a Decimal. An account identifier never comes out of a reader: every model carries
+`account_ref` ("A1") and `mask` (four dots and the last four characters), given by a `Masker` that knows the identifiers Gateway listed.
+`public(obj, masker)` makes any object safe to keep: the keys that name an account are dropped and the identifiers inside a text become their mask.
 """
 from __future__ import annotations
 
-import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
 from hokma.broker.external import MASK_DOTS, Scrubber, mask as mask_of
+from hokma.broker.ibkr import records as rec
+from hokma.contracts import symbols
+from hokma.contracts.identity import MONTH_CODES
 from hokma.exec.money import MoneyError, dec_or_none
 
 ACCOUNT_FIELDS = frozenset({"acct", "acctid", "accountid", "account", "accountvan", "accounttitle", "accountalias", "aliasacct", "displayname", "desc"})
-STATUS = {"presubmitted": "WORKING", "pendingsubmit": "WORKING", "submitted": "WORKING", "pendingcancel": "WORKING", "apipending": "WORKING",
+# The words of the status of the sim broker, from the status text of IBKR. A status IBKR adds later reads as WORKING until it is mapped.
+STATUS = {"pendingsubmit": "WORKING", "apipending": "WORKING", "presubmitted": "WORKING", "submitted": "WORKING", "pendingcancel": "WORKING",
           "filled": "FILLED", "cancelled": "CANCELED", "canceled": "CANCELED", "apicancelled": "CANCELED", "inactive": "REJECTED",
           "rejected": "REJECTED", "expired": "EXPIRED"}
-ORDER_TYPES = {"mkt": "market", "market": "market", "lmt": "limit", "limit": "limit", "stp": "stop", "stop": "stop", "stp lmt": "stop_limit",
-               "stop limit": "stop_limit"}
-_OCC = re.compile(r"([A-Z][A-Z.]{0,5})\s+(\d{6}[CP]\d{8})")
+ORDER_TYPES = {"MKT": "market", "LMT": "limit", "STP": "stop", "STP LMT": "stop_limit"}
+PENDING = frozenset({"PendingSubmit", "ApiPending", ""})        # not yet taken by IBKR
+ALIVE = frozenset({"PreSubmitted", "Submitted", "Filled"})        # taken by IBKR (a transmitted order, or one that already traded)
+FINAL = frozenset({"Filled", "Cancelled", "ApiCancelled", "Inactive"})
+
+
+def plain(value: Decimal) -> Decimal:
+    """A quantity with no decimals when it has none (`10.0` is `10`): the way IBKR is told a whole number of shares or contracts."""
+    whole = value.to_integral_value()
+    return whole if value == whole else value
 
 
 def number(value: Any) -> Decimal | None:
-    """A number of an answer as Decimal; None when it is missing, not a number, or the text has a thousands comma and a currency
+    """A number as Decimal; None when it is missing, not a number, or the text has a thousands comma and a currency
     ("1,001.00 USD" is read as 1001.00)."""
     if isinstance(value, str):
         cleaned = value.replace(",", "").split(" ")[0].strip()
@@ -39,7 +49,7 @@ def number(value: Any) -> Decimal | None:
 
 
 class Masker:
-    """Who an account is outside the connector: `ref` and `mask` of an identifier the gateway listed (the order of the list gives the ref)."""
+    """Who an account is outside the connector: `ref` and `mask` of an identifier Gateway listed (the order of the list gives the ref)."""
 
     def __init__(self, identifiers: list[str], masks: Mapping[str, str] | None = None) -> None:
         self._index = {identifier: n + 1 for n, identifier in enumerate(identifiers)}
@@ -72,63 +82,42 @@ def public(obj: Any, masker: Masker) -> Any:
     return walk(obj)
 
 
-def _known(data: Mapping[str, Any], names: set[str]) -> dict[str, Any]:
-    return {k: v for k, v in data.items() if k not in names and k.lower() not in ACCOUNT_FIELDS}
+# ------------------------------------------------------------------------------------------------------------ instruments
 
 
-@dataclass(frozen=True, slots=True)
-class AuthStatus:
-    authenticated: bool
-    connected: bool
-    extra: dict[str, Any] = field(default_factory=dict)
-
-    @property
-    def ready(self) -> bool:
-        return self.authenticated and self.connected
-
-
-def parse_auth(data: Any) -> AuthStatus:
-    data = data if isinstance(data, Mapping) else {}
-    return AuthStatus(data.get("authenticated") is True, data.get("connected") is True, _known(data, {"authenticated", "connected"}))
-
-
-def parse_account_ids(data: Any) -> list[str]:
-    """The identifiers of `GET /portfolio/accounts` (a list of objects with `id`) or of `GET /iserver/accounts` (`{"accounts": [...]}`).
-    They are for the connector's own use (fingerprint, mask): they never go into a model."""
-    items = data.get("accounts") if isinstance(data, Mapping) else data
-    out: list[str] = []
-    for item in items if isinstance(items, list) else []:
-        value = item.get("id") or item.get("accountId") if isinstance(item, Mapping) else item
-        if isinstance(value, str) and value and value not in out:
-            out.append(value)
-    return out
+def provider_symbol(spec: rec.ContractSpec) -> str | None:
+    """The symbol IBKR gives an instrument written as `symbols.from_provider("ibkr", ...)` reads it: a share as it is, an option as its OCC symbol
+    without padding, a future as its local symbol (`NQZ6`) or, with none, root, month code and last digit of the year."""
+    if spec.kind == rec.EQUITY:
+        return spec.symbol or None
+    if spec.kind == rec.OPTION:
+        if not (spec.expiry and len(spec.expiry) >= 8 and spec.right and spec.strike):
+            return None
+        return f"{spec.symbol}{spec.expiry[2:8]}{spec.right}{int((Decimal(str(spec.strike)) * 1000).to_integral_value()):08d}"
+    if spec.kind == rec.FUTURE:
+        if spec.local_symbol:
+            return spec.local_symbol.replace(" ", "")
+        if spec.expiry and len(spec.expiry) >= 6 and spec.expiry[:6].isdigit():
+            return f"{spec.symbol}{MONTH_CODES[int(spec.expiry[4:6]) - 1]}{spec.expiry[3]}"
+    return None
 
 
-@dataclass(frozen=True, slots=True)
-class Summary:
-    cash: Decimal | None
-    equity: Decimal | None
-    buying_power: Decimal | None
-    currency: str | None
-    account_ref: str | None
-    mask: str | None
-    extra: dict[str, Any] = field(default_factory=dict)
+def contract_id_of(spec: rec.ContractSpec) -> str | None:
+    """The canonical contract id of an instrument of IBKR, or None when Hokma has no id for it."""
+    text = provider_symbol(spec)
+    if text is None:
+        return None
+    try:
+        return symbols.from_provider("ibkr", text)
+    except Exception:                                          # noqa: BLE001  (a symbol Hokma has no id for)
+        return None
 
 
-def _amount(data: Mapping[str, Any], key: str) -> tuple[Decimal | None, str | None]:
-    item = data.get(key)
-    if isinstance(item, Mapping) and item.get("isNull") is not True:
-        return number(item.get("amount")), item.get("currency") if isinstance(item.get("currency"), str) else None
-    return None, None
+def asset_class(spec: rec.ContractSpec) -> str:
+    return {rec.EQUITY: "EQUITY", rec.OPTION: "OPTION", rec.FUTURE: "FUTURE"}.get(spec.kind, spec.kind.upper())
 
 
-def parse_summary(data: Any, identifier: str, masker: Masker) -> Summary:
-    """`GET /portfolio/{account}/summary`: cash is the available funds, equity the net liquidation value."""
-    data = data if isinstance(data, Mapping) else {}
-    cash, currency = _amount(data, "availablefunds")
-    equity, _ = _amount(data, "netliquidation")
-    power, _ = _amount(data, "buyingpower")
-    return Summary(cash, equity, power, currency, masker.ref(identifier), masker.mask(identifier), {})
+# ------------------------------------------------------------------------------------------------------------ positions
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,30 +129,36 @@ class IbkrPosition:
     avg_price: Decimal | None
     market_value: Decimal | None
     unrealized_pnl: Decimal | None
+    day_pnl: Decimal | None
     multiplier: Decimal | None
     put_call: str | None
-    contract_symbol: str | None           # the provider symbol of an option (OCC), when the description carries it
+    contract_id: str | None
     account_ref: str | None
     mask: str | None
     extra: dict[str, Any] = field(default_factory=dict)
 
 
-_POSITION_KEYS = {"conid", "ticker", "contractDesc", "assetClass", "position", "avgPrice", "mktValue", "unrealizedPnl", "multiplier", "putOrCall"}
-
-
-def parse_position(data: Any, masker: Masker) -> IbkrPosition | None:
-    if not isinstance(data, Mapping):
+def parse_position(record: rec.PositionRecord, masker: Masker, single: rec.PnlSingleRecord | None = None) -> IbkrPosition | None:
+    """A line of the portfolio of IBKR. IBKR gives the average cost of an option or a future per contract (price times multiplier); `avg_price` is that
+    cost per unit of price (a change of unit, nothing is worked out) and the number as IBKR gave it stays in `extra["average_cost"]`. `day_pnl` comes
+    from `reqPnLSingle` when it is streamed. A line with no quantity is None."""
+    if not isinstance(record, rec.PositionRecord) or record.position is None:
         return None
-    desc = data.get("contractDesc") if isinstance(data.get("contractDesc"), str) else ""
-    occ = _OCC.search(desc)
-    conid = data.get("conid")
-    return IbkrPosition(int(conid) if isinstance(conid, (int, str)) and str(conid).isdigit() else None,
-                        str(data.get("ticker") or desc.split(" ")[0] or ""), data.get("assetClass") if isinstance(data.get("assetClass"), str) else None,
-                        number(data.get("position")) or Decimal(0), number(data.get("avgPrice")), number(data.get("mktValue")),
-                        number(data.get("unrealizedPnl")), number(data.get("multiplier")),
-                        data.get("putOrCall") if isinstance(data.get("putOrCall"), str) else None,
-                        f"{occ.group(1)}{occ.group(2)}" if occ else None, masker.ref(data.get("acctId")), masker.mask(data.get("acctId")),
-                        public(_known(data, _POSITION_KEYS | {"acctId"}), masker))
+    spec = record.spec
+    multiplier = number(spec.multiplier)
+    if multiplier is None and spec.kind == rec.OPTION:
+        multiplier = Decimal(100)
+    unit = record.average_cost
+    if unit is not None and multiplier and spec.kind in (rec.OPTION, rec.FUTURE):
+        unit = unit / multiplier
+    return IbkrPosition(spec.con_id, provider_symbol(spec) or spec.symbol, asset_class(spec), record.position, unit, record.market_value,
+                        record.unrealized_pnl, None if single is None else single.daily, multiplier, spec.right,
+                        contract_id_of(spec), masker.ref(record.account), masker.mask(record.account),
+                        public({"symbol": spec.symbol, "average_cost": None if record.average_cost is None else str(record.average_cost), "exchange": spec.exchange, "currency": spec.currency, "market_price": None if record.market_price is None
+                                else str(record.market_price), "realized_pnl": None if record.realized_pnl is None else str(record.realized_pnl)}, masker))
+
+
+# --------------------------------------------------------------------------------------------------------------- orders
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,6 +177,7 @@ class IbkrOrder:
     raw_status: str | None
     tif: str | None
     entered_at: str | None
+    contract_id: str | None
     account_ref: str | None
     mask: str | None
     extra: dict[str, Any] = field(default_factory=dict)
@@ -191,39 +187,36 @@ class IbkrOrder:
         return self.status == "WORKING" and bool(self.filled) and self.filled > 0
 
 
-_ORDER_KEYS = {"orderId", "conid", "ticker", "side", "totalSize", "filledQuantity", "remainingQuantity", "origOrderType", "orderType", "price",
-               "auxPrice", "status", "timeInForce", "lastExecutionTime_r"}
+def status_word(text: str | None) -> str:
+    return STATUS.get((text or "").replace(" ", "").lower(), "WORKING")
 
 
-def parse_order(data: Any, masker: Masker) -> IbkrOrder | None:
-    if not isinstance(data, Mapping):
+def iso(ms: int | None) -> str | None:
+    return None if ms is None else datetime.fromtimestamp(ms / 1000, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_order(record: rec.OrderRecord, masker: Masker, fills: list[dict[str, Any]] | None = None) -> IbkrOrder | None:
+    """An order of the cache of the session. `fills` are its executions `{id, qty, price, time, commission, side}` (see `execution_item`); they go to
+    `extra["executions"]`, where the sync of the book reads them."""
+    if not isinstance(record, rec.OrderRecord):
         return None
-    raw = data.get("status") if isinstance(data.get("status"), str) else None
-    kind = str(data.get("origOrderType") or data.get("orderType") or "").lower()
-    order_id, conid = data.get("orderId"), data.get("conid")
-    stamp = data.get("lastExecutionTime_r")
-    return IbkrOrder(None if order_id is None else str(order_id), int(conid) if isinstance(conid, (int, str)) and str(conid).isdigit() else None,
-                     str(data.get("ticker") or ""), str(data.get("side") or "").lower(), number(data.get("totalSize")), number(data.get("filledQuantity")),
-                     number(data.get("remainingQuantity")), ORDER_TYPES.get(kind, kind or "market"), number(data.get("price")),
-                     number(data.get("auxPrice")), STATUS.get((raw or "").lower(), "WORKING"), raw,
-                     data.get("timeInForce") if isinstance(data.get("timeInForce"), str) else None, None if stamp is None else str(stamp),
-                     masker.ref(data.get("acct")), masker.mask(data.get("acct")), public(_known(data, _ORDER_KEYS | {"acct"}), masker))
+    side = {"BUY": "buy", "SELL": "sell"}.get(record.action.upper(), record.action.lower())
+    extra = {"parent_id": record.parent_id, "perm_id": record.perm_id, "oca_group": record.oca_group, "order_ref": record.order_ref,
+             "why_held": record.why_held, "status": record.status,
+             "avg_fill_price": None if record.avg_fill_price is None else str(record.avg_fill_price),
+             "executions": list(fills or [])}
+    limit = record.limit_price if record.order_type in ("LMT", "STP LMT") else None          # the other types carry 0 or "unset" there: that is no price
+    stop = record.stop_price if record.order_type in ("STP", "STP LMT") else None
+    return IbkrOrder(str(record.order_id), record.spec.con_id, provider_symbol(record.spec) or record.spec.symbol, side, record.quantity, record.filled,
+                     record.remaining, ORDER_TYPES.get(record.order_type, record.order_type.lower()), limit, stop,
+                     status_word(record.status), record.status or None, record.tif, None, contract_id_of(record.spec), masker.ref(record.account),
+                     masker.mask(record.account), public(extra, masker))
 
 
-@dataclass(frozen=True, slots=True)
-class OrderReply:
-    """The answer to a placed order: an accepted order (`order_id`), or a question of the gateway that nobody confirmed (`question`, its messages)."""
-    order_id: str | None
-    status: str | None
-    question: bool
-    messages: tuple[str, ...]
-    extra: dict[str, Any] = field(default_factory=dict)
-
-
-def parse_reply(data: Any) -> OrderReply:
-    items = data if isinstance(data, list) else [data]
-    first = next((i for i in items if isinstance(i, Mapping)), {})
-    if "order_id" in first:
-        return OrderReply(str(first["order_id"]), str(first.get("order_status") or "") or None, False, (), {})
-    messages = tuple(str(m)[:200] for m in first.get("message", []) if isinstance(m, str)) if isinstance(first.get("message"), list) else ()
-    return OrderReply(None, None, "id" in first or bool(messages), messages, {})
+def execution_item(fill: rec.FillRecord, commission: Decimal | None) -> dict[str, Any] | None:
+    """One execution as the sync of the book reads it. Quantity and price are IBKR's; a commission IBKR has not sent yet is 0 here and is booked, once,
+    when it arrives. An execution with no quantity or price is None."""
+    if fill.shares is None or fill.price is None or not fill.exec_id:
+        return None
+    return {"id": fill.exec_id, "qty": str(fill.shares), "price": str(fill.price), "time": iso(fill.time_ms),
+            "commission": str(commission if commission is not None else Decimal(0)), "side": "buy" if fill.side.upper() in ("BOT", "BUY") else "sell"}

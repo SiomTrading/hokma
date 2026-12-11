@@ -21,7 +21,10 @@ Sources (one reader each, same contract):
              (SPEC-038). A read gives a reading only while the AddOn is connected, after its snapshot of the account (reading and positions) arrived, and only
              while the reading is not older than MAX_AGE (measured with its `received` stamp). Otherwise the account has "no data from the broker" at ONCE (no
              three reads of grace) and a loss rule in restriction blocks the openings; closing and cancelling go on.
-    others   no reader (IBKR is the next piece): the account shows "no data from the broker" and a loss rule cannot be a restriction there.
+    ibkr     no call either: the one session of Hokma with IB Gateway streams the account (SPEC-042). A read gives a reading only while the session is live and
+             `reqPnL` updated the account inside MAX_AGE; NetLiquidation (reqAccountUpdates) and the daily P&L (reqPnL) are the two numbers of the broker, and
+             the start of the day is their difference of the same moment. Otherwise "no data from the broker" at ONCE, like NinjaTrader.
+    others   no reader: the account shows "no data from the broker" and a loss rule cannot be a restriction there.
 
 Polling here is of ACCOUNT data only, never of market data. Blocking: the readers run in a thread."""
 from __future__ import annotations
@@ -48,7 +51,7 @@ NT8_GRACE = 30.0                # seconds NinjaTrader may be down before the own
 MAX_AGE = READ_SECONDS * (STALE_AFTER + 1)      # a reading older than this is not data either (the reader stopped)
 YIELD_ALERT = 60.0              # seconds of reads that keep giving way to the orders, after their pause ended, before the owner is told
 EXTRA_GAP = 1.0                 # seconds between the reads that a message of the account stream asks for
-READERS = ("schwab", "alpaca", "sim", "ninjatrader")       # the kinds of broker that have a reader of P&L
+READERS = ("schwab", "alpaca", "sim", "ninjatrader", "ibkr")       # the kinds of broker that have a reader of P&L
 ALPACA_READS_PER_MIN = 20       # the cap of the reads of the P&L of Alpaca (2 calls each, 24 a minute at 5 s: one read every 5 s is 12): the rest of the quota stays for the orders
 ALPACA_REST = 30.0              # seconds with no read after a 429 from Alpaca
 
@@ -389,6 +392,87 @@ def read_ninjatrader(db: Database, declared: Callable[[int], float | None] | Non
     return out
 
 
+# ------------------------------------------------------------------------------------------------------------------ IBKR
+
+
+def ibkr_links_of(db: Database) -> dict[str, int]:
+    """{fingerprint: local account id} of the active accounts of IBKR that are linked."""
+    out: dict[str, int] = {}
+    with db.read() as u:
+        for row in u.broker.list_brokers():
+            if row.kind != "ibkr":
+                continue
+            for account in u.broker.list_accounts(row.id):
+                link = u.broker.external_of(account.id) if account.status == "active" else None
+                if link is not None:
+                    out[link.fingerprint] = account.id
+    return out
+
+
+def ibkr_accounts_of(db: Database) -> list[int]:
+    return sorted(ibkr_links_of(db).values())
+
+
+def ibkr_pnl(account_id: int, net_liquidation: float | None, daily: float | None, positions: Any, as_of: str,
+             declared: Callable[[], float | None] | None = None) -> BrokerPnl:
+    """One reading of an IBKR account (SPEC-042). Now is `NetLiquidation` and the day P&L is `dailyPnL` of `reqPnL`, exactly as IBKR gives it; the start of
+    the day is their difference, taken from the same cache (the NinjaTrader pattern: two numbers of the broker, nothing worked out from the book or the
+    prices). With `NetLiquidation` or `dailyPnL` missing there is no start of its own: the one the owner declared is used when there is one, else the day
+    P&L is None and the account is not usable. `positions` are `PositionPnl` already (day P&L of `reqPnLSingle`, open P&L `unrealizedPNL`)."""
+    start = None if net_liquidation is None or daily is None else round(net_liquidation - daily, 4)
+    if start is None and declared is not None:
+        start = declared()
+    day = daily if net_liquidation is not None and daily is not None else _day(net_liquidation, start)
+    return BrokerPnl(account_id, net_liquidation, start, day, tuple(positions), as_of, "ibkr")
+
+
+def read_ibkr(db: Database, declared: Callable[[int], float | None] | None = None) -> dict[int, BrokerPnl]:
+    """The accounts of IBKR from the cache of the session: no call, IB Gateway pushes (`reqPnL`, `reqPnLSingle`, `reqAccountUpdates`). Nothing is read
+    while the session is not live, and an account whose `reqPnL` did not update inside MAX_AGE is not in the answer: the reader counts it as unread at ONCE
+    (no three reads of grace) and a loss rule in restriction blocks the openings; closing and cancelling go on. {local id: reading} for the linked
+    accounts Gateway lists. MAX_AGE is the one of this module: the rate of `reqPnL` is not documented and is to be measured on the paper account
+    (broker/ibkr/PROTOCOL.md)."""
+    from hokma.broker import external
+    from hokma.broker import ibkr as ibkr_broker
+    from hokma.broker.ibkr import models
+    from hokma.broker.ibkr import session as sessions
+
+    session = sessions.get_session()
+    if not session.is_live:
+        return {}
+    mine = ibkr_links_of(db)
+    if not mine:
+        return {}
+    key = external.load_key(ibkr_broker.FINGERPRINT_ENTRY)
+    if key is None:
+        raise RuntimeError("the fingerprint key of IBKR is not available")
+    out: dict[int, BrokerPnl] = {}
+    for identifier in session.managed_accounts():
+        local = mine.get(external.fingerprint(key, identifier))
+        if local is None:
+            continue
+        try:
+            ibkr_broker.ensure_streams(session, identifier)
+        except external.ConnectorError:
+            continue                               # IBKR streams one account at a time: the others have no reading
+        streamed = session.pnl(identifier, MAX_AGE)
+        if streamed is None:
+            continue                               # no update of reqPnL inside MAX_AGE (or none yet): the account counts as unread
+        net = session.account_value(identifier, "NetLiquidation")
+        seen = []
+        for line in session.positions(identifier):
+            if not line.position:
+                continue
+            single = session.pnl_single(identifier, line.spec.con_id) if line.spec.con_id else None
+            seen.append(PositionPnl(models.provider_symbol(line.spec) or line.spec.symbol, float(line.position),
+                                    None if single is None or single.daily is None else float(single.daily),
+                                    None if line.unrealized_pnl is None else float(line.unrealized_pnl)))
+        stamp = datetime.fromtimestamp(time.time() - (time.monotonic() - streamed.updated_at), UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        out[local] = ibkr_pnl(local, None if net is None else float(net), None if streamed.daily is None else float(streamed.daily), seen, stamp,
+                              (lambda a=local: declared(a)) if declared else None)
+    return out
+
+
 _budgets: dict[int, ReadBudget] = {}
 
 
@@ -610,7 +694,7 @@ class PnlReader:
     def __init__(self, db: Database | None = None, board: PnlBoard | None = None, *, clock: Callable[[], float] = time.monotonic,
                  notify: Callable[[str], None] | None = None, schwab: Callable[..., dict[int, BrokerPnl]] | None = None,
                  sim: Callable[..., dict[int, BrokerPnl]] | None = None, alpaca: Callable[..., dict[int, BrokerPnl]] | None = None,
-                 ninjatrader: Callable[..., dict[int, BrokerPnl]] | None = None, spawn: Callable[[Callable[[], None]], None] | None = None,
+                 ninjatrader: Callable[..., dict[int, BrokerPnl]] | None = None, ibkr: Callable[..., dict[int, BrokerPnl]] | None = None, spawn: Callable[[Callable[[], None]], None] | None = None,
                  later: Callable[[float, Callable[[], None]], None] | None = None, nt8_connected: Callable[[], bool] | None = None) -> None:
         self._db = db
         self.board = board or _board
@@ -620,6 +704,7 @@ class PnlReader:
         self._sim = sim or read_sim
         self._alpaca = alpaca or read_alpaca
         self._ninjatrader = ninjatrader or read_ninjatrader
+        self._ibkr = ibkr or read_ibkr
         self._spawn = spawn or self._thread
         self._later = later or self._timer
         self._lock = threading.Lock()
@@ -667,7 +752,7 @@ class PnlReader:
         reading, never a bad one. A read that yielded to the orders (`ReadYielded`, no call made) is not a failure either, in any read."""
         database = self.database
         ids = (sorted(schwab_accounts_of(database).values()) if kind == "schwab" else alpaca_accounts_of(database) if kind == "alpaca"
-               else ninjatrader_accounts_of(database) if kind == "ninjatrader" else sim_accounts_of(database))
+               else ninjatrader_accounts_of(database) if kind == "ninjatrader" else ibkr_accounts_of(database) if kind == "ibkr" else sim_accounts_of(database))
         if not ids:
             return
         with self._reading[kind]:
@@ -677,7 +762,8 @@ class PnlReader:
             skipped: set[int] = set()                                      # accounts not read on purpose (budget, 429): not a failed read
             try:
                 found = (self._schwab(database, declared) if kind == "schwab" else self._alpaca(database, declared, skipped) if kind == "alpaca"
-                         else self._ninjatrader(database, declared) if kind == "ninjatrader" else self._sim(database, ids, declared))
+                         else self._ninjatrader(database, declared) if kind == "ninjatrader" else self._ibkr(database, declared) if kind == "ibkr"
+                         else self._sim(database, ids, declared))
             except ReadYielded:
                 log.debug("the %s read gave way to the orders", kind)
                 self._yielding(kind, ids, True)
@@ -700,6 +786,9 @@ class PnlReader:
                     # NinjaTrader pushes: an account with no fresh reading has no data NOW (no three reads of grace), the loss rules fail closed at once
                     if kind == "ninjatrader":
                         self.board.lose(account_id, at)                    # the board says it at once; Telegram hears only of the disconnection (_nt8_check)
+                    elif kind == "ibkr":                                   # pushed too: no reading inside MAX_AGE is no data now, and the owner is told once
+                        if self.board.lose(account_id, at):
+                            self.tell(t("pnl.lost", account=self._name(account_id), since=_hms(self.board.since(account_id))))
                     elif self.board.bad(account_id, at):
                         self.tell(t("pnl.lost", account=self._name(account_id), since=_hms(self.board.since(account_id))))
 

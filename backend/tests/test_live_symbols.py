@@ -34,7 +34,7 @@ def test_the_shipped_catalog_has_the_five_providers_in_the_default_order():
     assert list(catalog.providers) == ["coinbase", "alpaca", "finnhub", "siomtrading_futures", "schwab", "ibkr"]
     assert catalog.default_priority == {"equity": ("schwab", "ibkr", "alpaca"), "bars": ("schwab", "ibkr", "alpaca"),
                                         "options": ("schwab", "ibkr", "alpaca"), "crypto": ("coinbase",),
-                                        "forex": ("finnhub",), "future": ("schwab", "siomtrading_futures"),
+                                        "forex": ("finnhub",), "future": ("schwab", "ibkr", "siomtrading_futures"),
                                         "news": ("finnhub", "alpaca")}
     assert catalog.providers["schwab"].auth == "oauth" and catalog.providers["schwab"].key_fields == (
         "client_id", "client_secret")

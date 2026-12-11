@@ -59,9 +59,9 @@ def test_the_cards_are_listed_with_their_fields(live):
         assert all("premium" not in c for c in body["connections"])
         assert all(c["key_state"] == "missing" for c in body["connections"] if c["needs_key"])
         assert body["groups"] == {"equity": ["schwab", "ibkr", "alpaca"], "crypto": ["coinbase"],
-                                  "forex": ["finnhub"], "future": ["schwab", "siomtrading_futures"]}
+                                  "forex": ["finnhub"], "future": ["schwab", "ibkr", "siomtrading_futures"]}
         assert body["uses"] == {"equity": ["schwab", "ibkr", "alpaca"], "bars": ["schwab", "ibkr", "alpaca"],
-                                "options": ["schwab", "ibkr", "alpaca"], "future": ["schwab", "siomtrading_futures"],
+                                "options": ["schwab", "ibkr", "alpaca"], "future": ["schwab", "ibkr", "siomtrading_futures"],
                                 "crypto": ["coinbase"], "forex": ["finnhub"], "news": ["finnhub", "alpaca"]}
         assert body["store_available"] is True
         assert by_id["finnhub"]["priority"] == {"forex": 0}                 # Finnhub gives forex and news only (SPEC-016 3.6)
@@ -69,7 +69,8 @@ def test_the_cards_are_listed_with_their_fields(live):
         assert by_id["schwab"]["uses"] == ["equity", "bars", "options", "future"] and by_id["schwab"]["max_symbols"] == 100
         assert by_id["schwab"]["session"]["state"] == "signed_out" and by_id["schwab"]["added"] is False
         assert all(c["auth"] == "key" for c in body["connections"] if c["id"] not in ("schwab", "ibkr"))
-        assert by_id["ibkr"]["auth"] == "gateway" and by_id["ibkr"]["role"] == "broker" and by_id["ibkr"]["available"] is False
+        assert by_id["ibkr"]["auth"] == "gateway" and by_id["ibkr"]["role"] == "broker" and by_id["ibkr"]["available"] is True
+        assert by_id["ibkr"]["needs_key"] is False and by_id["ibkr"]["added"] is False and by_id["ibkr"]["uses"] == ["equity", "bars", "options", "future"]
         assert all("session" not in c for c in body["connections"] if c["id"] != "schwab")
         assert by_id["coinbase"]["added"] is True and by_id["alpaca"]["added"] is False
         assert by_id["finnhub"]["uses"] == ["forex", "news"]
@@ -84,7 +85,10 @@ def test_every_route_needs_the_session_token(live):
                              ("post", "/api/connections/schwab/login/start"),
                              ("post", "/api/connections/schwab/login/open"),
                              ("post", "/api/connections/schwab/login/finish"),
-                             ("get", "/api/connections/schwab/account")):
+                             ("get", "/api/connections/schwab/account"),
+                             ("get", "/api/connections/ibkr/gateway"), ("post", "/api/connections/ibkr/gateway/install"),
+                             ("post", "/api/connections/ibkr/gateway/open"), ("put", "/api/connections/ibkr/login"),
+                             ("put", "/api/connections/ibkr/mode"), ("get", "/api/connections/ibkr/account")):
             assert getattr(client, method)(path).status_code == 401, path
             assert getattr(client, method)(path, headers={"X-Hokma-Token": "nope"}).status_code == 401, path
         assert client.get("/api/connections", headers={"host": "evil.example"}).status_code == 403
@@ -627,7 +631,7 @@ def test_remove_schwab_works_while_the_sign_in_module_is_missing(live, monkeypat
 def test_priority_accepts_bars_options_and_news_and_refuses_an_unknown_use(live):
     with live.app() as client:
         for use, order in (("bars", ["alpaca", "schwab", "ibkr"]), ("options", ["alpaca", "schwab", "ibkr"]),
-                           ("news", ["alpaca", "finnhub"]), ("future", ["schwab", "siomtrading_futures"])):
+                           ("news", ["alpaca", "finnhub"]), ("future", ["schwab", "ibkr", "siomtrading_futures"])):
             response = client.put("/api/connections/priority", json={"asset_class": use, "order": order}, headers=AUTH)
             assert response.status_code == 200, use
             assert response.json()["uses"][use] == order
@@ -811,3 +815,15 @@ def test_a_failing_maintenance_round_does_not_stop_the_next_one(live, fake_auth,
     with live.app() as client:
         client.get("/api/connections", headers=AUTH)
         assert wait_until(lambda: len(rounds) >= 2)
+
+
+def test_ibkr_has_no_key_and_its_card_is_added_only_with_the_saved_login(live):
+    """IB Gateway takes no key: the key routes refuse it, and the add refuses until the owner saved his username and account number."""
+    with live.app() as client:
+        refused = client.put("/api/connections/ibkr/key", json={"key": "abcd1234"}, headers=AUTH)
+        assert refused.status_code == 400 and refused.json()["detail"]["code"] == "connections.bad_key"
+        assert client.delete("/api/connections/ibkr/key", headers=AUTH).status_code == 400
+        no_login = client.post("/api/connections/ibkr/add", json={}, headers=AUTH)
+        assert no_login.status_code == 409 and no_login.json()["detail"]["code"] == "connections.ibkr_no_login"
+        card = cards(client)["ibkr"]
+        assert card["added"] is False and card["enabled"] is False and card["key_state"] == "not_required"

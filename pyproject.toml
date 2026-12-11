@@ -1,6 +1,6 @@
 [project]
 name = "hokma"
-version = "1.8.1"
+version = "1.8.2"
 description = "Hokma: installable harness by SiomTrading"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -55,6 +55,7 @@ dependencies = [
     # backtest answers engine_unavailable (SPEC-020 risk, reported to the owner). Its arm64 macOS wheel targets macOS 26.
     "nautilus_trader==1.231.0; sys_platform != 'darwin' or platform_machine != 'x86_64'",
     "optuna==5.1.0",
+    "ib-async==3.1.0",
 ]
 
 [project.scripts]

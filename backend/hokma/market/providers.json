@@ -30,6 +30,7 @@
     ],
     "future": [
       "schwab",
+      "ibkr",
       "siomtrading_futures"
     ],
     "news": [
@@ -153,7 +154,8 @@
     "ibkr": {
       "name": "Interactive Brokers",
       "asset_classes": [
-        "equity"
+        "equity",
+        "future"
       ],
       "needs_key": false,
       "key_fields": [],
@@ -164,7 +166,40 @@
       "delay_seconds": 0,
       "max_symbols": 100,
       "host": "127.0.0.1",
-      "test_symbol": "SPY"
+      "ports": {
+        "paper": 4002,
+        "live": 4001
+      },
+      "test_symbol": "SPY",
+      "stream": {
+        "client_id": 4242,
+        "heartbeat_seconds": 15,
+        "idle_timeout_seconds": 30,
+        "connect_timeout_seconds": 10,
+        "messages_per_second": 45,
+        "measured_in_i1": false,
+        "pending_i1": [
+          "message limit per second as measured on a real Gateway (45 is the value of the queue, 50 is the documented limit)",
+          "code 10089 (not in the official code table, treated as 354)",
+          "code of the read-only API refusal (321 alone is not enough)",
+          "which code an order held by the order precautions comes with (109, 163, 399, 404 are mapped)",
+          "daily reconnect and weekly second factor of IB Gateway",
+          "how long a paper account takes to share the real data subscriptions",
+          "silent installer mode and default install folders of IB Gateway"
+        ]
+      },
+      "gateway": {
+        "download": {
+          "windows": "https://download2.interactivebrokers.com/installers/ibgateway/stable-standalone/ibgateway-stable-standalone-windows-x64.exe",
+          "linux": "https://download2.interactivebrokers.com/installers/ibgateway/stable-standalone/ibgateway-stable-standalone-linux-x64.sh",
+          "macos_arm": "https://download2.interactivebrokers.com/installers/ibgateway/stable-standalone/ibgateway-stable-standalone-macos-arm.dmg",
+          "macos_intel": "https://download2.interactivebrokers.com/installers/ibgateway/stable-standalone/ibgateway-stable-standalone-macosx-x64.dmg"
+        },
+        "signers": {
+          "windows": {"cn": "Interactive Brokers Group, Inc.", "o": "Interactive Brokers Group, Inc.", "serial": "4251887", "c": "US", "issuer_o": "DigiCert, Inc."},
+          "macos": {"team_id": null}
+        }
+      }
     }
   },
   "polling": {

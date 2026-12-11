@@ -1,8 +1,8 @@
 """Harnesses of the connectors for the conformance suite (SPEC-018 B5: AH-40, DTS-08b, OA-55, OA-72).
 
 Each connector gets its own recorded answers (made-up JSON under `fixtures/`, no network, no real data or key) through the injection point its module offers:
-Alpaca a client whose HTTP session answers the recorded bodies (the real SDK reads them), IBKR a transport function, crypto an exchange object with the
-unified replies. Every recording carries one sentinel string where the account identifier would be; the suite fails when it shows in anything a broker returns.
+Alpaca a client whose HTTP session answers the recorded bodies (the real SDK reads them), IBKR a fake IB Gateway on a loopback port that speaks the real
+protocol (the connector reads it through the one session of Hokma), crypto an exchange object with the unified replies. Every recording carries one sentinel string where the account identifier would be; the suite fails when it shows in anything a broker returns.
 `register` is called by `test_contract_conformance.py` with its own `harness` decorator and `Harness` class.
 """
 from __future__ import annotations
@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 from decimal import Decimal
 from pathlib import Path
-from types import SimpleNamespace
 
 import ccxt
 import requests
@@ -19,16 +18,18 @@ from alpaca.trading.client import TradingClient
 from hokma.broker import alpaca as alpaca_module
 from hokma.broker import crypto as crypto_module
 from hokma.broker import ibkr as ibkr_module
+from hokma.broker.ibkr import session as ibkr_session
 from hokma.broker.alpaca import AlpacaBroker
 from hokma.broker.crypto import CryptoBroker
 from hokma.broker.ibkr import IbkrBroker
+from ibkr_fake_gateway import ACCOUNT1, IbkrFakeGateway
+from live_support import Thread, wait_until
 
 FIXTURES = Path(__file__).parent / "fixtures"
 ALPACA_SENTINEL = "ALPSENT9371"
-IBKR_SENTINEL = "DUSENT4455"
+IBKR_SENTINEL = ACCOUNT1                   # the synthetic paper account of the fake gateway; its mask is four dots and 0001
 CRYPTO_SENTINEL = "CRYSENT7788KEY"
 ALPACA_ORDER = "61e69015-8549-4bfd-b9c3-01e75843f47d"
-IBKR_ORDER = "987654321"
 CRYPTO_ORDER = "OABC12-DEF34-GH56"
 
 
@@ -93,41 +94,35 @@ def alpaca_install(routes: dict | None = None) -> RecordedSession:
 
 # -------------------------------------------------------------------------------------------------------------------- ibkr
 
-class Gateway:
-    """Stands in for the local gateway of IBKR: answers (method, path) with a status and a body and keeps the calls."""
+class IbkrRig:
+    """A fake IB Gateway (backend/tests/ibkr_fake_gateway.py) and the one session of Hokma on it, with the session on a loop thread of its own: the connector
+    is synchronous, as the threads that call it. `close` leaves nothing behind."""
 
-    BASE = "https://localhost:5000/v1/api"
+    def __init__(self, fake: IbkrFakeGateway | None = None, **config) -> None:
+        self.fake = (fake or IbkrFakeGateway()).start()
+        self.thread = Thread()
+        fields = dict(heartbeat=5.0, idle_timeout=10.0, connect_timeout=3.0, messages_per_second=45)
+        fields.update(config)
+        settings = ibkr_session.SessionConfig(ports=(("paper", self.fake.port), ("live", self.fake.port)), **fields)
+        self.session = ibkr_session.IbkrSession(settings, backoff=(0.03, 0.03, 0.06))
+        ibkr_session.set_session(self.session)
+        self.thread.call(self.session.start())
+        assert wait_until(lambda: self.session.is_live), "the session did not reach the fake gateway"
 
-    def __init__(self, routes: dict[tuple[str, str], tuple[int, object]]) -> None:
-        self.routes, self.calls, self.down = routes, [], False
+    def until(self, predicate, timeout: float = 5.0) -> bool:
+        return wait_until(predicate, timeout)
 
-    def __call__(self, method: str, url: str, headers: dict, body: bytes | None) -> tuple[int, str]:
-        from hokma.broker.ibkr.http import UNAVAILABLE, IbkrError
-
-        if self.down:
-            raise IbkrError(UNAVAILABLE)
-        path = url.removeprefix(self.BASE).split("?")[0]
-        self.calls.append((method, path, None if body is None else json.loads(body)))
-        status, reply = self.routes.get((method, path), (404, {"error": "not found"}))
-        return status, "" if reply is None else json.dumps(reply)
-
-
-def ibkr_routes() -> dict:
-    return {("GET", "/iserver/auth/status"): (200, fixture("ibkr_auth_status.json")), ("GET", "/portfolio/accounts"): (200, fixture("ibkr_accounts.json")),
-            ("GET", f"/portfolio/{IBKR_SENTINEL}/summary"): (200, fixture("ibkr_summary.json")),
-            ("GET", f"/portfolio/{IBKR_SENTINEL}/positions/0"): (200, fixture("ibkr_positions.json")),
-            ("GET", "/iserver/account/orders"): (200, fixture("ibkr_orders.json")),
-            ("POST", "/iserver/secdef/search"): (200, fixture("ibkr_secdef_stk.json")),
-            ("POST", f"/iserver/account/{IBKR_SENTINEL}/orders"): (200, fixture("ibkr_reply_placed.json")),
-            ("POST", f"/iserver/account/{IBKR_SENTINEL}/orders/whatif"): (200, fixture("ibkr_whatif.json")),
-            ("POST", f"/iserver/account/{IBKR_SENTINEL}/order/{IBKR_ORDER}"): (200, fixture("ibkr_reply_placed.json")),
-            ("DELETE", f"/iserver/account/{IBKR_SENTINEL}/order/{IBKR_ORDER}"): (200, fixture("ibkr_cancel.json"))}
+    def close(self) -> None:
+        try:
+            self.thread.call(self.session.stop())
+        finally:
+            self.thread.stop()
+            self.fake.stop()
+            ibkr_session.set_session(None)
 
 
-def ibkr_install(routes: dict | None = None) -> Gateway:
-    gateway = Gateway(routes if routes is not None else ibkr_routes())
-    ibkr_module.set_transport(gateway)
-    return gateway
+def ibkr_install(fake: IbkrFakeGateway | None = None, **config) -> IbkrRig:
+    return IbkrRig(fake, **config)
 
 
 # ----------------------------------------------------------------------------------------------------------------- crypto
@@ -226,15 +221,16 @@ def register(harness, Harness) -> None:
     def ibkr_harness(request):
         desks_db = request.getfixturevalue("desks_db")
         request.getfixturevalue("connections")
-        ibkr_install()
+        rig = ibkr_install()
         try:
             account_id = ibkr_module.sync_accounts(db=desks_db)[0]
             with desks_db.read() as u:
                 broker = IbkrBroker(u.broker, _row(u, "ibkr"))
-                yield Harness("ibkr", broker, account_id, (IBKR_SENTINEL,), lambda: broker.place_order(account_id, neutral()),
-                              lambda order_id: None, lambda: None, "AAPL")
+                order = neutral("EQ:SPY", limit="400")
+                yield Harness("ibkr", broker, account_id, (IBKR_SENTINEL,), lambda: broker.place_order(account_id, order), lambda order_id: None,
+                              lambda: None, "SPY")
         finally:
-            ibkr_module.set_transport(None)
+            rig.close()
 
     @harness("crypto")
     def crypto_harness(request):

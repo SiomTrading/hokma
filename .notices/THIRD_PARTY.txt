@@ -26,7 +26,7 @@ Broker connectors (SPEC-018, block B5). Hokma's own code, written on top of thes
 
 - alpaca-py: Apache-2.0 License. Used by the Alpaca connector for orders, positions and the account.
 - ccxt: MIT License. Used by the crypto connector for spot balances and orders at an exchange.
-- IBKR web API documentation (Client Portal Web API): the interface that the IBKR connector speaks to the gateway on the student's own computer.
+- ib_async: BSD-2-Clause License. Used by the Interactive Brokers connector to talk to IB Gateway on the owner's computer (imported only in `hokma/broker/ibkr/_lib.py`).
 
 ---
 

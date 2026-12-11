@@ -8,12 +8,17 @@ import re
 import logging
 from collections.abc import Callable
 
-from hokma.connections.store import RETIRED_PROVIDERS, SETTINGS_VERSION, ConnectionSettings, KeyStore, StoreUnavailable
+from hokma.connections.store import (IBKR_MODES, RETIRED_PROVIDERS, SETTINGS_VERSION, ConnectionSettings, KeyStore,
+                                     StoreUnavailable)
 from hokma.market.providers import USES, ProviderCatalog, ProviderSpec
 
 log = logging.getLogger("hokma.connections")
 KEY_VALUE = re.compile(r"[\x21-\x7e]{4,256}")           # printable ASCII, no spaces, no control characters
 SESSION_SUFFIX = ".session"                              # the OAuth session of a provider: `hokma-market/<id>.session`
+IBKR_LOGIN_ENTRY = "ibkr.login"                          # `hokma-market/ibkr.login`: JSON {"username", "account"}, only to show the mask and check the account
+IBKR_USERNAME = re.compile(r"[A-Za-z0-9_.@-]{3,64}")
+IBKR_ACCOUNT = re.compile(r"[A-Za-z]{1,2}[0-9]{6,9}")
+IBKR_ID = "ibkr"
 
 
 class ServiceError(Exception):
@@ -31,6 +36,7 @@ class ConnectionService:
         self.store = store or KeyStore()
         self.settings = settings or ConnectionSettings()
         self._saved: dict[str, bool] = {}
+        self._ibkr_login = False                         # the IBKR login is in the credential store (never its value)
         self.loaded = False
 
     # ---- what the hub asks (ConnectionConfig) ----
@@ -65,6 +71,10 @@ class ConnectionService:
         """Blocking: learn once which providers have a saved key. Never reads or keeps the values."""
         self._retire_providers()
         self._saved = {pid: self.store.has(pid) for pid, spec in self.catalog.providers.items() if spec.needs_key}
+        if IBKR_ID in self.catalog.providers:
+            self._ibkr_login = self.store.has(IBKR_LOGIN_ENTRY)
+            if self._ibkr_login:
+                self.bind_ibkr()                           # the library of IBKR loads only when someone has connected it
         self.loaded = True
 
     def _retire_providers(self) -> None:
@@ -165,6 +175,137 @@ class ConnectionService:
         except Exception:                                  # noqa: BLE001  (no auth module yet, or it cannot say: not signed in)
             return False
 
+    # ---- IBKR: the login (only for the mask and the account check), the mode and the broker rows ----
+
+    def _ibkr_read(self) -> dict | None:
+        """Blocking. The saved login, or None. It never leaves this object whole: callers take the mask or the fingerprint check."""
+        raw = self.store.get(IBKR_LOGIN_ENTRY)
+        try:
+            value = json.loads(raw) if raw else None
+        except ValueError:
+            return None
+        if isinstance(value, dict) and isinstance(value.get("username"), str) and isinstance(value.get("account"), str):
+            return value
+        return None
+
+    def ibkr_account(self) -> str | None:
+        """Blocking. The saved account number, for the fingerprint check of the session. It stays inside the connector."""
+        saved = self._ibkr_read()
+        return saved["account"] if saved else None
+
+    def ibkr_login_saved(self) -> bool:
+        return self._ibkr_login
+
+    def ibkr_mask(self) -> str | None:
+        """Blocking. `••••1234` of the saved account, or None."""
+        from hokma.broker import external
+
+        account = self.ibkr_account()
+        return external.mask(account) if account else None
+
+    def bind_ibkr(self) -> None:
+        """Teach the one IBKR session which account to expect (it compares fingerprints, never the numbers) and teach the log scrubber the saved
+        identifiers. Nothing is opened. A session that cannot be built leaves a line in the log with the type only."""
+        try:
+            from hokma.broker.ibkr import session as ibkr_session
+
+            ibkr_session.get_session().set_account_check(ibkr_session.fingerprint_check(self.ibkr_account))
+            saved = self._ibkr_read()
+            if saved:
+                ibkr_session.register_secret(saved["account"])
+                ibkr_session.register_secret(saved["username"], "\u2022\u2022\u2022\u2022user")
+        except Exception as exc:                           # noqa: BLE001
+            log.warning("the IBKR session was not bound to the saved account: %s", type(exc).__name__)
+
+    def put_ibkr_login(self, username: object, account: object) -> str:
+        """Save the IBKR username and account number in the credential store. Returns only the mask. Nothing is saved when there is no store."""
+        from hokma.broker import external
+
+        self.spec(IBKR_ID)
+        if (not isinstance(username, str) or not IBKR_USERNAME.fullmatch(username.strip())
+                or not isinstance(account, str) or not IBKR_ACCOUNT.fullmatch(account.strip())):
+            raise ServiceError("connections.ibkr_bad_login", 422)
+        value = {"username": username.strip(), "account": account.strip().upper()}
+        try:
+            self.store.set(IBKR_LOGIN_ENTRY, json.dumps(value, separators=(",", ":")))
+        except StoreUnavailable:
+            raise ServiceError("connections.store_unavailable", 503) from None
+        self._ibkr_login = True
+        self.bind_ibkr()
+        return external.mask(value["account"])
+
+    def delete_ibkr_login(self) -> None:
+        try:
+            self.store.delete(IBKR_LOGIN_ENTRY)
+        except StoreUnavailable:
+            raise ServiceError("connections.store_unavailable", 503) from None
+        self._ibkr_login = False
+
+    def ibkr_mode(self) -> str:
+        return self.settings.ibkr_mode()
+
+    def set_ibkr_mode(self, mode: object, confirm: object = False) -> dict:
+        """`paper` or `live`. Live needs `confirm` and leaves the orders switch of the IBKR broker OFF until the owner turns it on. Returns
+        `{"mode", "changed"}`. The caller applies the new mode to the session (in the event loop)."""
+        if mode not in IBKR_MODES:
+            raise ServiceError("connections.bad_request", 422)
+        self.spec(IBKR_ID)
+        previous = self.settings.ibkr_mode()
+        if mode == "live" and previous != "live" and confirm is not True:
+            raise ServiceError("connections.ibkr_confirm_live", 409)
+        if mode == previous:
+            return {"mode": mode, "changed": False}
+        self.settings.set_ibkr_mode(mode)
+        self._ibkr_broker_config(orders_off=mode == "live")
+        return {"mode": mode, "changed": True}
+
+    def _ibkr_broker_config(self, orders_off: bool = False) -> None:
+        """`brokers.config.paper` of the IBKR broker follows the mode (as Alpaca's follows its key); with `orders_off` the orders switch goes off too.
+        No broker row yet is fine: `mark_added` calls this again after the accounts are opened."""
+        try:
+            from hokma.db import get_database
+
+            paper = self.settings.ibkr_mode() == "paper"
+            with get_database().write() as u:
+                for row in u.broker.list_brokers():
+                    if row.kind != IBKR_ID:
+                        continue
+                    config = {**row.config, "paper": paper}
+                    if orders_off:
+                        config["orders_enabled"] = False
+                    if config != row.config:
+                        u.broker.set_broker_config(row.id, config)
+        except Exception as exc:                           # noqa: BLE001  (the database is not the connection's business)
+            log.warning("the IBKR broker was not updated for the mode: %s", type(exc).__name__)
+
+    def _open_ibkr_accounts(self) -> None:
+        """The IBKR broker and one account per account Gateway lists (idempotent), with its `paper` flag. The orders switch stays off. No
+        credential store for the fingerprint key is `connections.store_unavailable`; any other failure only leaves a line in the log."""
+        from hokma.broker import ibkr as ibkr_broker
+
+        try:
+            ibkr_broker.sync_accounts()
+        except StoreUnavailable:
+            raise ServiceError("connections.store_unavailable", 503) from None
+        except Exception as exc:                           # noqa: BLE001  (never an account in the log: only the type)
+            log.warning("ibkr accounts were not opened as broker accounts: %s", type(exc).__name__)
+        self._ibkr_broker_config()
+
+    def _archive_ibkr_accounts(self) -> None:
+        """Removing IBKR archives its accounts (nothing is deleted) and turns its orders switch off."""
+        try:
+            from hokma.db import get_database
+
+            with get_database().write() as u:
+                for row in u.broker.list_brokers():
+                    if row.kind != IBKR_ID:
+                        continue
+                    u.broker.archive_broker_accounts(row.id)
+                    if row.config.get("orders_enabled"):
+                        u.broker.set_broker_config(row.id, {**row.config, "orders_enabled": False})
+        except Exception as exc:                           # noqa: BLE001
+            log.warning("ibkr broker accounts were not archived: %s", type(exc).__name__)
+
     def add(self, provider_id: str, fields: dict, test: Callable[[], dict]) -> dict:
         """Save the key (when the provider has one), switch it on and run `test()` (blocking, returns the test result
         of the hub). A failed test undoes the change: the new key is dropped and the previous one, if any, is put
@@ -173,6 +314,10 @@ class ConnectionService:
         Schwab (OAuth) is the one exception: its Client ID and Secret are kept when the test fails because there is no
         sign-in yet (the sign-in is the next step); with a live session the same undo rule applies."""
         spec = self.spec(provider_id)
+        if spec.auth == "gateway":
+            if not self.ibkr_login_saved():
+                raise ServiceError("connections.ibkr_no_login", 409)
+            self.bind_ibkr()
         keeps_credentials = spec.auth == "oauth" and not self.signed_in(provider_id)
         previous_key = self.store.get(provider_id) if spec.needs_key else None
         previous_enabled = self.settings.explicit_enabled(provider_id)
@@ -228,6 +373,8 @@ class ConnectionService:
             given = []
         if provider_id == "schwab":
             self._open_schwab_accounts()
+        if provider_id == IBKR_ID:
+            self._open_ibkr_accounts()
         return given
 
     def _open_schwab_accounts(self) -> None:
@@ -254,7 +401,7 @@ class ConnectionService:
 
     def remove(self, provider_id: str) -> None:
         """Forget the provider: a key provider loses its key and is switched off; Coinbase is switched off; Schwab loses
-        its Client ID, Secret and session."""
+        its Client ID, Secret and session; IBKR loses its saved login and its accounts are archived with the orders off."""
         spec = self.spec(provider_id)
         if spec.auth == "oauth":
             try:
@@ -271,6 +418,9 @@ class ConnectionService:
             self._saved[provider_id] = False
             if provider_id == "schwab":
                 self._archive_schwab_accounts()
+        elif spec.auth == "gateway":
+            self.delete_ibkr_login()
+            self._archive_ibkr_accounts()
         elif spec.needs_key:
             self.delete_key(provider_id)
         self.settings.set_enabled(provider_id, False)
