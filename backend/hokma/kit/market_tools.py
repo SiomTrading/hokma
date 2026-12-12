@@ -96,9 +96,44 @@ def _delayed_quote(symbol: str, desk_id: int | None, reason: LookupError) -> dic
             "source": "Interactive Brokers" + (" (delayed)" if delayed else ""), "quality": "indicative" if delayed else "real"}
 
 
+SERVER_DOWN = ("the Hokma server did not answer: the market data of Interactive Brokers lives in the server, so the chat cannot read it until the "
+               "server of Hokma is running and connected [server_unavailable]")
+
+
+def _from_server(method: str, args: tuple) -> tuple[Any, bool]:
+    """(answer, down). In the process of the chat the IBKR session has no socket (it only reads the file of the server): the read is asked of the server, which
+    runs the same code the chart runs (bug 1332). `down` is True when this process is a reader and the server did not answer; (None, False) when this
+    process has the session itself and reads locally. What the server says (LookupError, ValueError) is raised as it is."""
+    from hokma.broker import external
+    from hokma.broker.ibkr import session as ibkr_session
+
+    if not getattr(ibkr_session.get_session(), "forwards_commands", False):
+        return None, False
+    from hokma.broker.ibkr import share
+
+    try:
+        return share.forward(method, args, wait=share.MARKET_WAIT), False
+    except external.ConnectorError as error:
+        if error.code in (external.UNAVAILABLE, "ibkr_unconfirmed"):
+            return None, True
+        raise LookupError(f"no market data: the Hokma server could not read it [{error.code}]") from None
+
+
 def quote(symbol: Any, desk_id: int | None = None) -> dict[str, Any]:
     """Last price, change, the day's high and low, volume, time and source of one symbol."""
     symbol = _symbol(symbol)
+    served, down = _from_server("market_quote", (symbol, desk_id))
+    if served is not None:
+        return served
+    try:
+        return quote_here(symbol, desk_id)
+    except LookupError as error:
+        if down:
+            raise LookupError(f"no market data for {symbol}: {SERVER_DOWN}") from error
+        raise
+
+
+def quote_here(symbol: str, desk_id: int | None) -> dict[str, Any]:
     try:
         chart = _chart(symbol, "5m", keep=300, desk_id=desk_id)
     except LookupError as error:
@@ -139,6 +174,19 @@ def candles(symbol: Any, interval: Any = "5m", limit: Any = DEFAULT_CANDLES,
     limit = DEFAULT_CANDLES if limit is None else limit
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_CANDLES:
         raise ValueError(f"limit must be a whole number from 1 to {MAX_CANDLES}")
+    served, down = _from_server("market_candles", (symbol, interval, limit, desk_id))
+    if served is not None:
+        return served
+    try:
+        return candles_here(symbol, interval, limit, desk_id)
+    except LookupError as error:
+        if down:
+            raise LookupError(f"no market data for {symbol} ({interval}): {SERVER_DOWN}") from error
+        raise
+
+
+def candles_here(symbol: str, interval: str, limit: int, desk_id: int | None) -> dict[str, Any]:
+    """The bars read in THIS process (the server's, or a process that has its own market connections)."""
     chart = _chart(symbol, interval, keep=limit, desk_id=desk_id)
     bars = [{"t": c.t, "o": c.o, "h": c.h, "l": c.l, "c": c.c, "v": c.v} for c in chart.candles[-limit:]]
     if not bars:

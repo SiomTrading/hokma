@@ -90,7 +90,7 @@ export class ChatHub {
     const event = data as ServerEvent;
     this.activity.apply(event);
     this.watchers.forEach((watcher) => watcher(event));
-    if (event.type === "order_notice" || event.type === "order_notice_closed" || event.type === "cap_notice" || event.type === "cap_notice_closed") {
+    if (event.type === "order_notice" || event.type === "order_notice_closed" || event.type === "order_approval" || event.type === "order_approval_closed" || event.type === "cap_notice" || event.type === "cap_notice_closed") {
       this.notices.apply(event);           // not of one conversation: no tab claims it
       return;
     }

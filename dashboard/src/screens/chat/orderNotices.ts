@@ -43,6 +43,26 @@ export interface CapNotice {
   stage: string;
 }
 
+/** An order that waits for the owner for a reason that is not a rule notice (bug 1331): a review, no price, or a new entry of an agent. The owner answers it here, in the app. */
+export interface ApprovalCard {
+  decision_id: number;
+  proposal_id: number | null;
+  desk_id: number;
+  desk: string;
+  account: string;
+  summary: string;
+  why: string;
+  /** UTC, "YYYY-MM-DD HH:MM:SS". When it passes the order is NOT executed. */
+  expires_at: string;
+}
+
+/** The mode of a desk: `ask` (every order of an agent asks the owner) or `auto` (level 3 with the default rule of the owner). */
+export interface DeskMode {
+  desk_id: number;
+  level: number;
+  mode: "ask" | "auto";
+}
+
 export type NoticeScope = "order" | "day";
 
 export const capApi = {
@@ -56,6 +76,20 @@ export const capApi = {
   close: (id: number) => api.post<{ status: string; plan_token: string; text: string }>(`/api/orders/cap-notices/${id}/close`, {}),
   confirmClose: (id: number, planToken: string) => api.post<{ status: string }>(`/api/orders/cap-notices/${id}/close/confirm`, { plan_token: planToken }),
   back: (id: number) => api.post<{ status: string }>(`/api/orders/cap-notices/${id}/back`, {}),
+};
+
+export const approvalApi = {
+  list: async (): Promise<ApprovalCard[]> => {
+    const body = await api.get<{ approvals?: ApprovalCard[] }>("/api/orders/approvals");
+    return Array.isArray(body?.approvals) ? body.approvals : [];
+  },
+  /** The same routes the desk screen uses: the owner's click in the app is the only way to answer (an agent has no secret of the app). */
+  approve: (c: ApprovalCard) => api.post<{ status: string; why?: string }>(`/api/desks/${c.desk_id}/orders/pending/${c.decision_id}/approve`, {}),
+  reject: (c: ApprovalCard) => api.post<{ status: string }>(`/api/desks/${c.desk_id}/orders/pending/${c.decision_id}/reject`, {}),
+  /** Approve this order and let the desk trade alone (level 3 with the default rule). */
+  approveAuto: (c: ApprovalCard) => api.post<{ status: string; why?: string }>(`/api/desks/${c.desk_id}/orders/pending/${c.decision_id}/approve-and-auto`, {}),
+  mode: (deskId: number) => api.get<DeskMode>(`/api/desks/${deskId}/autonomy`),
+  backToAsk: (deskId: number) => api.post<DeskMode>(`/api/desks/${deskId}/autonomy/ask`, {}),
 };
 
 export const noticeApi = {
@@ -74,6 +108,7 @@ export const noticeApi = {
 /** The notices that wait now, live: the cards of the chat and the amber of the minimized strip read it. */
 export class NoticeStore {
   private items: OrderNotice[] = [];
+  private approvals: ApprovalCard[] = [];
   private caps: CapNotice[] = [];
   private readonly listeners = new Set<() => void>();
 
@@ -88,7 +123,35 @@ export class NoticeStore {
   getCaps = (): CapNotice[] => this.caps;
 
   /** How many notices wait for an answer, of orders and of caps: above 0 the minimized strip turns amber. */
-  count = (): number => this.items.length + this.caps.length;
+  count = (): number => this.items.length + this.caps.length + this.approvals.length;
+
+  /** The orders that wait for the owner's approval (a review, no price, or an entry of an agent). */
+  getApprovals = (): ApprovalCard[] => this.approvals;
+
+  private answered: { id: number; text: string }[] = [];
+
+  /** What the owner's click did, to read it in the chat (the card itself is gone): kept ten seconds. */
+  getAnswered = (): { id: number; text: string }[] => this.answered;
+
+  report(text: string): void {
+    const id = Date.now() + this.answered.length;
+    this.answered = [...this.answered, { id, text }];
+    this.listeners.forEach((listener) => listener());
+    setTimeout(() => {
+      this.answered = this.answered.filter((a) => a.id !== id);
+      this.listeners.forEach((listener) => listener());
+    }, 10000);
+  }
+
+  private setApprovals(items: ApprovalCard[]): void {
+    this.approvals = items;
+    this.listeners.forEach((listener) => listener());
+  }
+
+  /** The owner answered from this card: it goes at once, the server event only confirms. */
+  dropApproval(decisionId: number): void {
+    if (this.approvals.some((a) => a.decision_id === decisionId)) this.setApprovals(this.approvals.filter((a) => a.decision_id !== decisionId));
+  }
 
   private set(items: OrderNotice[]): void {
     this.items = items;
@@ -106,6 +169,11 @@ export class NoticeStore {
       this.set([...this.items.filter((n) => n.proposal_id !== notice.proposal_id), notice]);
     } else if (event.type === "order_notice_closed") {
       if (this.items.some((n) => n.proposal_id === event.proposal_id)) this.set(this.items.filter((n) => n.proposal_id !== event.proposal_id));
+    } else if (event.type === "order_approval") {
+      const { type: _type, ...card } = event;
+      this.setApprovals([...this.approvals.filter((a) => a.decision_id !== card.decision_id), card]);
+    } else if (event.type === "order_approval_closed") {
+      this.dropApproval(event.decision_id);
     } else if (event.type === "cap_notice") {
       const { type: _type, ...cap } = event;
       this.setCaps([...this.caps.filter((n) => n.cap_id !== cap.cap_id), cap]);
@@ -123,6 +191,11 @@ export class NoticeStore {
     }
     try {
       this.setCaps(await capApi.list());
+    } catch {
+      /* the same */
+    }
+    try {
+      this.setApprovals(await approvalApi.list());
     } catch {
       /* the same */
     }

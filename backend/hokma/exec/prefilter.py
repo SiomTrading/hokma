@@ -89,6 +89,29 @@ def _marks(p: OrderProposal, positions: tuple[Any, ...]) -> dict[str, Decimal]:
     return marks
 
 
+def _broker_marks(kind: str | None, p: OrderProposal, sheets: Mapping[str, Any], have: Mapping[str, Decimal]) -> tuple[dict[str, Decimal], list[str]]:
+    """Bug 1331: the price the broker itself gives, for the legs that have no mark yet (see `hokma.broker.price_source`). Only Interactive Brokers shares and ETFs
+    of an order with no limit price; the second answer is the note of where each price came from, for the reason of the order."""
+    if kind != "ibkr" or p.limit_price is not None:
+        return {}, []
+    from hokma.broker import price_source
+
+    prices: dict[str, Decimal] = {}
+    notes: list[str] = []
+    for leg in p.legs:
+        cid = leg.contract_id
+        sheet = sheets.get(cid)
+        if cid in have or cid in prices or sheet is None or sheet.asset_type not in ("equity", "etf"):
+            continue
+        symbol = sheet.root or sheet.underlying or cid.split(":", 1)[-1]
+        got = price_source.ibkr_equity_price(symbol)
+        if got is None:
+            continue
+        prices[cid] = Decimal(str(got[0]))
+        notes.append(price_source.note(got[1], symbol, got[0]))
+    return prices, notes
+
+
 def load_context(desk_id: int, p: OrderProposal, *, db: Database | None = None, now: datetime | None = None, preview: Any = None,
                  sheets: Mapping[str, Any] | None = None, account_id: int | None = None) -> GuardContext:
     """Everything the guards read, gathered once, about the account the order goes out by: `account_id` (the one the submit resolved) or,
@@ -105,9 +128,11 @@ def load_context(desk_id: int, p: OrderProposal, *, db: Database | None = None, 
     open_orders: tuple[Any, ...] = ()
     book = None
     resolved_account: int | None = None
+    broker_kind: str | None = None
     with database.read() as u:                      # the broker lives as long as this unit: its reads happen inside it
         ctx = service._load(u, desk_id, account_id, p.strategy_key)
         pair = None if ctx.account is None or ctx.broker is None else (ctx.broker, ctx.account)
+        broker_kind = None if pair is None else pair[0].kind
         limits = dict(ctx.limits)
         today = u.broker.count_sent_orders(desk_id, _day_start(now))
         assets, capital, status = tuple(ctx.assets), Decimal(str(ctx.desk.capital or 0)), ctx.desk.status
@@ -145,10 +170,13 @@ def load_context(desk_id: int, p: OrderProposal, *, db: Database | None = None, 
         book = snapshot_module.AccountSnapshot(0, now.strftime("%Y-%m-%d %H:%M:%S"), None, None, None, None,
                                               missing={"account": "the order has no account"})
     contract_sheets = dict(sheets) if sheets is not None else {k: v for k, v in discipline.load_sheets([g.contract_id for g in p.legs]).items() if v is not None}
+    marks = _marks(p, positions)
+    extra, price_notes = _broker_marks(broker_kind, p, contract_sheets, marks)
+    marks = {**marks, **extra}
     return GuardContext(
         proposal=p, contracts=contract_sheets, positions=positions, book=book, limits=limits, level=level,
         windows=event_windows.windows(desk_id, at=now, limits=limits, db=database), now=now, desk_id=desk_id, assets=assets, capital=capital,
-        desk_status=status, marks=_marks(p, positions), state={**_state(desk_id, database), **({"account:day_closed": day_closed} if day_closed else {}), **live_state},
+        desk_status=status, marks=marks, state={**_state(desk_id, database), **({"marks:source": tuple(price_notes)} if price_notes else {}), **({"account:day_closed": day_closed} if day_closed else {}), **live_state},
         orders_enabled=enabled, account_ok=account_ok, preview=preview, open_orders=open_orders, orders_today=today)
 
 

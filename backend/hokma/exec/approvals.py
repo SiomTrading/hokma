@@ -394,6 +394,8 @@ def _close_notice(row: dict[str, Any], outcome: str) -> None:
     from hokma.exec import notices
 
     if notices.notice_of(row) is None:
+        if row.get("decision_id") is not None:                          # an order that waited for another reason: its approval card goes too (bug 1331)
+            notices.publish(notices.approval_closed_event(row["decision_id"], outcome))
         return
     notices.disarm(row["id"])
     notices.publish(notices.closed_event(row["id"], outcome))

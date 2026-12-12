@@ -3,8 +3,8 @@ import { ApiError } from "@/api";
 import { Button } from "@/design";
 import { useI18n } from "@/i18n";
 import { getHub } from "./hub";
-import { capApi, noticeApi } from "./orderNotices";
-import type { CapNotice, ClosePlan, NoticeScope, OrderNotice } from "./orderNotices";
+import { approvalApi, capApi, noticeApi } from "./orderNotices";
+import type { ApprovalCard, CapNotice, ClosePlan, DeskMode, NoticeScope, OrderNotice } from "./orderNotices";
 
 /** Minutes left until `expiresAt` (UTC text), rounded up; 0 or less means it ended. */
 export function noticeMinutesLeft(expiresAt: string | null, now: number): number {
@@ -185,21 +185,86 @@ function Card({ notice, now }: { notice: OrderNotice; now: number }) {
   );
 }
 
+/**
+ * An order that waits for the owner (bug 1331): the order, the account (masked), the reason and the time left, with Approve, Reject and "Approve and let this
+ * desk trade alone". The click is the owner's, in the app: an agent cannot press it. Under it, the mode of the desk and the button back to asking.
+ */
+function ApprovalView({ card, now }: { card: ApprovalCard; now: number }) {
+  const { t } = useI18n();
+  const store = getHub().notices;
+  const left = noticeMinutesLeft(card.expires_at, now);
+  const where = [card.desk, card.account].filter(Boolean).join(" ");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [mode, setMode] = useState<DeskMode | null>(null);
+  useEffect(() => {
+    let alive = true;
+    approvalApi.mode(card.desk_id).then((m) => alive && setMode(m)).catch(() => undefined);
+    return () => { alive = false; };
+  }, [card.desk_id]);
+
+  const answer = async (call: () => Promise<{ status: string; why?: string }>, said: string) => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const out = await call();
+      store.report(out.status === "sent" ? t("chat.approval.sent", { where, order: card.summary }) : out.status === "rejected" ? t("chat.approval.rejected", { where }) : t("chat.approval.notSent", { where, why: out.why ?? said }));
+      store.dropApproval(card.decision_id);
+    } catch (cause) {
+      setError(cause instanceof ApiError ? cause.message : t("chat.notice.error"));
+    }
+    setBusy(false);
+  };
+
+  return (
+    <li className="chat-notice" aria-label={t("chat.approval.cardAria", { where })} data-testid="approval-card">
+      <div className="chat-notice-hd">
+        <b>{t("chat.approval.title", { where })}</b>
+        <span className="today-meta">{left > 0 ? t("chat.notice.left", { n: String(left) }) : t("chat.notice.over")}</span>
+      </div>
+      <p className="p mono">{card.summary}</p>
+      {card.why ? <p className="p">{card.why}</p> : null}
+      <p className="p today-meta">{t("chat.notice.neverSent")}</p>
+      <div className="chat-notice-actions" role="group" aria-label={t("chat.approval.actionsAria", { order: where })}>
+        <div className="desk-hdr-actions">
+          <Button variant="primary" size="sm" disabled={busy} onClick={() => void answer(() => approvalApi.approve(card), "")}>{t("chat.approval.approve")}</Button>
+          <Button variant="ghost" size="sm" disabled={busy} onClick={() => void answer(() => approvalApi.reject(card), "")}>{t("chat.approval.reject")}</Button>
+          <Button variant="ghost" size="sm" disabled={busy} onClick={() => void answer(() => approvalApi.approveAuto(card), "")}>{t("chat.approval.approveAuto")}</Button>
+        </div>
+        {error ? <p className="p chat-notice-error" role="alert">{error}</p> : null}
+      </div>
+      {mode ? (
+        <p className="p today-meta" data-testid="desk-mode">
+          {mode.mode === "auto" ? t("chat.approval.modeAuto", { desk: card.desk }) : t("chat.approval.modeAsk", { desk: card.desk })}{" "}
+          {mode.mode === "auto" ? (
+            <Button variant="ghost" size="sm" disabled={busy} onClick={() => void approvalApi.backToAsk(card.desk_id).then(setMode).catch(() => setError(t("chat.notice.error")))}>{t("chat.approval.backToAsk")}</Button>
+          ) : null}
+        </p>
+      ) : null}
+    </li>
+  );
+}
+
 /** The actionable cards of the chat: what asks a decision of the owner shows here, whatever conversation is open (the panel shows the same list). */
 export function OrderNoticeCards() {
   const store = getHub().notices;
   const items = useSyncExternalStore(store.subscribe, store.get);
   const caps = useSyncExternalStore(store.subscribe, store.getCaps);
+  const approvals = useSyncExternalStore(store.subscribe, store.getApprovals);
+  const answered = useSyncExternalStore(store.subscribe, store.getAnswered);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    if (items.length + caps.length === 0) return;
+    if (items.length + caps.length + approvals.length === 0) return;
     const timer = setInterval(() => setNow(Date.now()), 15000);      // only the local clock, to count the minutes down
     return () => clearInterval(timer);
-  }, [items.length, caps.length]);
-  if (items.length + caps.length === 0) return null;
+  }, [items.length, caps.length, approvals.length]);
+  if (items.length + caps.length + approvals.length + answered.length === 0) return null;
   return (
     <ul className="chat-notices" aria-live="polite">
       {caps.map((notice) => <CapCard key={`cap-${notice.cap_id}`} notice={notice} now={now} />)}
+      {approvals.map((card) => <ApprovalView key={`appr-${card.decision_id}`} card={card} now={now} />)}
+      {answered.map((a) => <li key={`ans-${a.id}`} className="chat-notice" role="status"><p className="p">{a.text}</p></li>)}
       {items.map((notice) => <Card key={notice.proposal_id} notice={notice} now={now} />)}
     </ul>
   );

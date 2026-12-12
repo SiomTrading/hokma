@@ -6,7 +6,7 @@ import { t } from "@/i18n";
 import { renderWithApp } from "@/test/utils";
 import { ChatHub, setHub } from "./hub";
 import { NoticeStore } from "./orderNotices";
-import type { CapNotice, OrderNotice } from "./orderNotices";
+import type { ApprovalCard, CapNotice, OrderNotice } from "./orderNotices";
 import { NoticeActions, OrderNoticeCards, noticeMinutesLeft } from "./OrderNoticeCards";
 
 const notice = (id: number, patch: Partial<OrderNotice> = {}): OrderNotice => ({
@@ -191,5 +191,64 @@ describe("the notice of a cap with no order", () => {
     expect(post).toHaveBeenCalledTimes(1);
     await userEvent.click(screen.getByRole("button", { name: t("chat.notice.closeConfirm") }));
     expect(post).toHaveBeenLastCalledWith("/api/orders/cap-notices/6/close/confirm", { plan_token: "abc" });
+  });
+});
+
+describe("the approval card (bug 1331)", () => {
+  const card = (id: number, patch: Partial<ApprovalCard> = {}): ApprovalCard => ({
+    decision_id: id, proposal_id: null, desk_id: 9, desk: "Mesa 9", account: "IBKR paper", summary: "BUY 1 EQ:VOO (MARKET)",
+    why: "Una entrada nueva de un agente espera tu aprobacion", expires_at: new Date(Date.now() + 25 * 60000).toISOString().replace("T", " ").slice(0, 19), ...patch,
+  });
+  const hubWith = () => {
+    const hub = new ChatHub((() => ({ send: () => true, close: () => undefined })) as never);
+    (hub as unknown as { socket: unknown }).socket = { send: () => true, close: () => undefined };
+    setHub(hub);
+    return hub;
+  };
+
+  it("the store adds the card from the event, removes it when it closes and counts it for the amber strip", () => {
+    const store = new NoticeStore();
+    store.apply({ type: "order_approval", ...card(2) });
+    store.apply({ type: "order_approval", ...card(3) });
+    store.apply({ type: "order_approval", ...card(2, { why: "new" }) });
+    expect(store.count()).toBe(2);
+    store.apply({ type: "order_approval_closed", decision_id: 2, outcome: "approved" });
+    expect(store.getApprovals().map((a) => a.decision_id)).toEqual([3]);
+  });
+
+  it("shows the order, the reason and three buttons; Approve calls the route of the owner and the chat shows the result", async () => {
+    const hub = hubWith();
+    hub.notices.apply({ type: "order_approval", ...card(2) });
+    vi.spyOn(api, "get").mockResolvedValue({ desk_id: 9, level: 1, mode: "ask" });
+    const post = vi.spyOn(api, "post").mockResolvedValue({ status: "sent" });
+    renderWithApp(<OrderNoticeCards />);
+    expect(screen.getByText("BUY 1 EQ:VOO (MARKET)")).toBeTruthy();
+    expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual([t("chat.approval.approve"), t("chat.approval.reject"), t("chat.approval.approveAuto")]);
+    await userEvent.click(screen.getByRole("button", { name: t("chat.approval.approve") }));
+    expect(post).toHaveBeenCalledWith("/api/desks/9/orders/pending/2/approve", {});
+    await waitFor(() => expect(screen.getByText(t("chat.approval.sent", { where: "Mesa 9 IBKR paper", order: "BUY 1 EQ:VOO (MARKET)" }))).toBeTruthy());
+    expect(hub.notices.getApprovals()).toHaveLength(0);
+  });
+
+  it("Reject and Approve-and-trade-alone call their own routes, and the mode line offers the way back to asking", async () => {
+    const hub = hubWith();
+    hub.notices.apply({ type: "order_approval", ...card(4) });
+    const get = vi.spyOn(api, "get").mockResolvedValue({ desk_id: 9, level: 3, mode: "auto" });
+    const post = vi.spyOn(api, "post").mockResolvedValue({ status: "rejected" });
+    renderWithApp(<OrderNoticeCards />);
+    await waitFor(() => expect(screen.getByTestId("desk-mode")).toBeTruthy());
+    expect(get).toHaveBeenCalledWith("/api/desks/9/autonomy");
+    post.mockResolvedValueOnce({ level: 1, mode: "ask" } as never);
+    await userEvent.click(screen.getByRole("button", { name: t("chat.approval.backToAsk") }));
+    expect(post).toHaveBeenCalledWith("/api/desks/9/autonomy/ask", {});
+    await userEvent.click(screen.getByRole("button", { name: t("chat.approval.approveAuto") }));
+    expect(post).toHaveBeenCalledWith("/api/desks/9/orders/pending/4/approve-and-auto", {});
+  });
+
+  it("refresh loads the orders that were already waiting", async () => {
+    const store = new NoticeStore();
+    vi.spyOn(api, "get").mockImplementation(async (url: string) => (url === "/api/orders/approvals" ? { approvals: [card(1), card(2)] } : { notices: [] }));
+    await store.refresh();
+    expect(store.getApprovals().map((a) => a.decision_id)).toEqual([1, 2]);
   });
 });

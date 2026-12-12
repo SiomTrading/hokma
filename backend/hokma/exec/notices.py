@@ -354,6 +354,62 @@ def closed_event(proposal_id: int, outcome: str) -> dict[str, Any]:
     return {"type": "order_notice_closed", "proposal_id": proposal_id, "outcome": outcome}
 
 
+# ------------------------------------------------------------------------------------ the approval card (bug 1331, task 3757)
+
+def approval_card(*, decision_id: int, proposal_id: int | None, desk_id: int, desk: str, account: str, summary: str, why: str, expires_at: str) -> dict[str, Any]:
+    """The card of an order that waits for the owner for a reason that is not a rule in notice mode (a limit, a review, no price): the chat shows the order, the
+    reason and two buttons. The click is the owner's, in the app, through the route that already resolves the decision; the card carries no token."""
+    return {"type": "order_approval", "decision_id": decision_id, "proposal_id": proposal_id, "desk_id": desk_id, "desk": desk, "account": account,
+            "summary": summary, "why": why, "expires_at": expires_at}
+
+
+def approval_closed_event(decision_id: int, outcome: str) -> dict[str, Any]:
+    return {"type": "order_approval_closed", "decision_id": decision_id, "outcome": outcome}
+
+
+def order_summary(order: Mapping[str, Any] | None) -> str:
+    """One line of what an order is: side, quantity, symbol, type and price. Reads the proposal of a desk (`legs`) and the order of Schwab (`orderLegCollection`)."""
+    if not isinstance(order, Mapping):
+        return ""
+    parts: list[str] = []
+    legs = order.get("legs")
+    if isinstance(legs, list) and legs:
+        parts = [f"{str(l.get('side', '')).upper()} {l.get('qty')} {l.get('contract_id')}" for l in legs if isinstance(l, Mapping)]
+        kind = str(order.get("order_type") or "")
+        price = order.get("limit_price") if order.get("limit_price") is not None else order.get("stop_price")
+        tail = " ".join(x for x in (kind.upper(), "" if price is None else str(price)) if x)
+        return ("; ".join(parts) + (f" ({tail})" if tail else ""))[:300]
+    legs = order.get("orderLegCollection")
+    if isinstance(legs, list) and legs:
+        parts = [f"{l.get('instruction', '')} {l.get('quantity', '')} {(l.get('instrument') or {}).get('symbol', '')}".strip() for l in legs if isinstance(l, Mapping)]
+        tail = " ".join(str(x) for x in (order.get("orderType"), order.get("price")) if x)
+        return ("; ".join(parts) + (f" ({tail})" if tail else ""))[:300]
+    return ""
+
+
+def approval_cards(db: Database | None = None) -> list[dict[str, Any]]:
+    """Every order that waits for the owner and is not a rule notice, of every desk, oldest first: the chat asks when it opens so a card sent while it was
+    closed is not lost. The mask of the account is the name of the account (never its number)."""
+    from hokma.broker import service
+
+    database = db or get_database()
+    out: list[dict[str, Any]] = []
+    with database.read() as u:
+        desks = [(d.id, d.name) for d in u.desks.list()]
+    for desk_id, desk_name in desks:
+        for item in service.list_pending(desk_id, db=database):
+            if item.get("notice") or item.get("needs_account"):
+                continue
+            account = ""
+            if item.get("account_id") is not None:
+                with database.read() as u:
+                    row = u.session.one("SELECT name FROM broker_accounts WHERE id = :a", {"a": item["account_id"]})
+                account = row["name"] if row else ""
+            out.append(approval_card(decision_id=item["decision_id"], proposal_id=item.get("proposal_id"), desk_id=desk_id, desk=desk_name, account=account,
+                                     summary=order_summary(item.get("order")), why=str(item.get("why") or ""), expires_at=item["expires_at"]))
+    return out
+
+
 # ------------------------------------------------------------------------------------------------------- the message and the sends
 
 def message(notice: Mapping[str, Any], ticket_text: str, account_label: str) -> str:

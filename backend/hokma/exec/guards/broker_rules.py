@@ -6,7 +6,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
-from hokma.broker import rules
+from hokma.broker import price_source, rules
 from hokma.exec.guards import GuardContext, GuardResult, blocked, passed
 from hokma.exec.proposal import OrderProposal
 
@@ -58,10 +58,14 @@ class BrokerRulesGuard:
             assets=list(ctx.assets), orders_today=ctx.orders_today, marks={k: float(v) for k, v in ctx.marks.items()})
         if result["result"] == "refused":
             return blocked(self.name, result["code"], result["why"], **{k: v for k, v in result["numbers"].items() if isinstance(v, (int, float))})
+        notes = list(ctx.state.get("marks:source") or ())
+        price_why = price_source.why(notes)
         if result["result"] == "needs_owner":
-            return GuardResult(self.name, "pass", "needs_owner", result["why"],
+            return GuardResult(self.name, "pass", "needs_owner", "; ".join(x for x in (result["why"], price_why) if x),
                                {k: float(v) for k, v in result["numbers"].items() if isinstance(v, (int, float)) and not isinstance(v, bool)},
                                flags=tuple(result["flags"]))
+        if price_why:                                  # the order passes on a price the broker gave: the record says where it came from
+            return GuardResult(self.name, "pass", "ok", price_why)
         return passed(self.name)
 
 

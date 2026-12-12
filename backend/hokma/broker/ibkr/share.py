@@ -320,6 +320,10 @@ COMMAND_FOLDER = "ibkr_cmd"
 COMMAND_MAX_AGE = 30.0                 # a request older than this is never run
 COMMAND_WAIT = 30.0                    # how long the chat waits for the server (the connector itself waits up to 20 s for an order)
 COMMAND_METHODS = ("preview_order", "place_order", "replace_order", "cancel_order")
+# Market reads of the chat tools (bug 1332): the bars and the ticks of IBKR are the server's, so `market_quote` and `market_candles` run there through the same
+# code the chart uses and the answer is plain data. They only READ: no account, no order, none of the revalidations of an order.
+MARKET_METHODS = ("market_quote", "market_candles")
+MARKET_WAIT = 25.0
 _commanding: set[int] = set()
 REPLAY_TTL = 60.0                      # an id the server already ran is remembered this long: a repeated request with the same id is never run again
 REPLAY_MAX = 512
@@ -389,7 +393,7 @@ def forward(method: str, args: tuple, folder: Path | None = None, wait: float = 
     from hokma.broker.contract import NotSupported
     from hokma.core.config import hokma_data_dir
 
-    if method not in COMMAND_METHODS:
+    if method not in COMMAND_METHODS and method not in MARKET_METHODS:
         raise external.ConnectorError(external.UNAVAILABLE, "Interactive Brokers is not connected")
     key = _key()
     if key is None:
@@ -418,6 +422,8 @@ def forward(method: str, args: tuple, folder: Path | None = None, wait: float = 
             return _dec_deep(data.get("result"))
         if data.get("kind") == "not_supported":
             raise NotSupported(str(data.get("detail") or ""))
+        if data.get("kind") in ("lookup", "value") and method in MARKET_METHODS:          # the words of the market source, for the model to read
+            raise (LookupError if data["kind"] == "lookup" else ValueError)(str(data.get("detail") or ""))
         raise external.ConnectorError(str(data.get("code") or external.UNAVAILABLE), str(data.get("detail") or "") or None)
     try:
         request.unlink()                      # still there: the server never took it, nothing was sent
@@ -430,6 +436,10 @@ def forward(method: str, args: tuple, folder: Path | None = None, wait: float = 
 
 def run_on_server(method: str, args: list) -> Any:
     """In the server: the connector method of the broker that owns the account (`args[0]`), the same one the chat would have run in its own process."""
+    if method in MARKET_METHODS:
+        from hokma.kit import market_tools
+
+        return (market_tools.quote_here if method == "market_quote" else market_tools.candles_here)(*args)
     from hokma.broker import service
     from hokma.broker.ibkr import IbkrBroker
     from hokma.db.database import get_database
@@ -450,6 +460,11 @@ def _answer_of(method: str, args: list, run: Callable[[str, list], Any]) -> dict
         return {"ok": True, "result": run(method, args)}
     except NotSupported as exc:
         return {"ok": False, "kind": "not_supported", "detail": str(exc)}
+    except (LookupError, ValueError) as exc:
+        if method not in MARKET_METHODS:
+            log.warning("ibkr command %s failed in the server: %s", method, type(exc).__name__)
+            return {"ok": False, "kind": "connector", "code": "ibkr_command_failed", "detail": "Interactive Brokers could not take the command"}
+        return {"ok": False, "kind": "lookup" if isinstance(exc, LookupError) else "value", "detail": str(exc)}       # a market message: symbol and reason, never an account
     except external.ConnectorError as exc:
         log.info("ibkr command %s refused code=%s", method, exc.code)
         return {"ok": False, "kind": "connector", "code": exc.code, "detail": exc.detail}
@@ -483,7 +498,7 @@ def serve_commands(folder: Path, run: Callable[[str, list], Any] = run_on_server
                     pass
             key = key or _key()
             data = _opened(text, key) if key is not None else None
-            if data is None or data.get("method") not in COMMAND_METHODS or not isinstance(data.get("args"), list) or not isinstance(data.get("id"), str):
+            if data is None or data.get("method") not in COMMAND_METHODS + MARKET_METHODS or not isinstance(data.get("args"), list) or not isinstance(data.get("id"), str):
                 log.warning("ibkr command ignored: not signed or not valid")
                 continue
             if abs(now - float(data.get("at") or 0)) > COMMAND_MAX_AGE:

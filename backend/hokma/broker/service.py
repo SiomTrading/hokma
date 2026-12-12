@@ -564,12 +564,18 @@ def _run(db: Database, out: _Out) -> _Out:
                     out.positions_at = time.monotonic()
                     open_orders = broker.orders(account.id)
                     today = u.broker.count_sent_orders(ctx.desk.id, _day_start()) if "max_orders_per_day" in ctx.limits else 0
+                    price_marks, price_notes = _price_marks(ctx.broker.kind, out.order) if out.action in ("place", "replace") else ({}, [])
                     out.rule = rules.evaluate(
                         action=out.action, orders_enabled=ctx.enabled, desk_status=ctx.desk.status, account_ok=ctx.trading,
                         order=out.order, preview=out.preview, capital=None if ctx.desk.capital is None else float(ctx.desk.capital),
                         equity=None if equity is None else float(equity), positions=positions,
-                        open_orders=open_orders, limits=ctx.limits, assets=ctx.assets, orders_today=today,
+                        open_orders=open_orders, limits=ctx.limits, assets=ctx.assets, orders_today=today, marks=price_marks,
                         replaces_order_id=out.order_id if out.action == "replace" else None)
+                    if price_notes and out.rule.get("result") != "refused":        # bug 1331: the reason says where the price of the value came from
+                        from hokma.broker import price_source
+
+                        out.rule = {**out.rule, "price_source": price_notes,
+                                    "why": "; ".join(x for x in (out.rule.get("why"), price_source.why(price_notes)) if x) if out.rule.get("result") == "needs_owner" else out.rule.get("why", "")}
             except SchwabError as error:
                 return _fail(out, error)
             except ConnectorError as error:
@@ -607,8 +613,10 @@ def _run(db: Database, out: _Out) -> _Out:
                     and not exec_native.covered_by_owner_rules(ctx.desk.id, out.order, db=db)):
                 # SPEC-037 (R2, R3): an agent never fires an entry on its own. It is a bot, an entry the owner approves, or one a rule
                 # the owner wrote covers. Managing what is open (a closing order) keeps its way.
+                from hokma.broker import price_source
+
                 out.rule = {"result": "needs_owner", "code": "agent_entry", "flags": ["agent_entry"], "numbers": rule["numbers"],
-                            "why": t("broker.why.agent_entry")}
+                            "why": " ".join(x for x in (t("broker.why.agent_entry"), price_source.why(rule.get("price_source") or [])) if x)}
                 out.status, out.approved_by = "needs_owner", None
                 return out
             if out.approval is not None:                                # a decision the owner approved, checked again
@@ -752,6 +760,50 @@ def _propose(u, out: _Out) -> int:
     return decision.id
 
 
+def _close_approval(decision_id: int, outcome: str) -> None:
+    from hokma.exec import notices
+
+    notices.publish(notices.approval_closed_event(decision_id, outcome))
+
+
+def _price_marks(kind: str, order: Any) -> tuple[dict[str, float], list[str]]:
+    """Bug 1331: the price of the shares of an order that has none of its own, before it is called "unpriced". A limit order is valued at its limit (the rules read it
+    first; the note says so); an Interactive Brokers market order takes the tick of the account, live or delayed (bug 1314). Nothing else is invented."""
+    from hokma.broker import price_source
+
+    marks: dict[str, float] = {}
+    notes: list[str] = []
+    for node in rules._nodes(order):
+        limit = rules._num(node.get("price"))
+        for leg in rules._legs(node):
+            symbol = leg["symbol"]
+            if leg["asset"] != "EQUITY" or not symbol or symbol in marks:
+                continue
+            if limit is not None:
+                note = price_source.note(price_source.LIMIT, symbol, limit)
+                if note not in notes:
+                    notes.append(note)
+            elif kind == "ibkr":
+                got = price_source.ibkr_equity_price(symbol)
+                if got is not None:
+                    marks[symbol] = got[0]
+                    notes.append(price_source.note(got[1], symbol, got[0]))
+    return marks, notes
+
+
+def _announce_approval(out: _Out, decision_id: int) -> None:
+    """Bug 1331: the order that waits for the owner shows in the chat as a card with Approve and Reject (the click is the owner's, in the app)."""
+    from hokma.exec import notices
+
+    expires = _now() + dt.timedelta(minutes=PENDING_MINUTES)
+    try:
+        notices.publish(notices.approval_card(decision_id=decision_id, proposal_id=None, desk_id=out.desk_id, desk=out.desk_name, account="",
+                                              summary=notices.order_summary(out.order), why=str(out.rule.get("why") or "")[:600],
+                                              expires_at=expires.strftime("%Y-%m-%d %H:%M:%S")))
+    except Exception:                                              # a card that cannot be shown never blocks the record
+        log.warning("the approval card of a pending order could not be sent")
+
+
 def _notify(u, out: _Out) -> None:
     """Tell the owner (Telegram outbox, when linked) that an order waits: same channel as the `notify_owner` tool."""
     from hokma.kit import hokma_tools
@@ -791,6 +843,8 @@ def _record(db: Database, out: _Out, *, approval_run: bool = False) -> dict[str,
             if out.status == "needs_owner" and out.twin is None:
                 _notify(u, out)
             record_id = row.id
+        if out.status == "needs_owner" and out.twin is None and decision_id is not None:
+            _announce_approval(out, decision_id)
     except Exception:
         if not sent_out:
             raise
@@ -836,7 +890,7 @@ def _answer(out: _Out, record_id: int | None, decision_id: int | None, approval_
         return answer
     if out.status == "needs_owner":
         answer = {"status": "needs_owner", "decision_id": decision_id, "why": out.rule["why"],
-                  "expires_in_minutes": PENDING_MINUTES, "log_id": record_id}
+                  "expires_in_minutes": PENDING_MINUTES, "log_id": record_id, "tell_the_owner": t("broker.tell_the_owner")}
         if out.twin is not None:                                   # the same order is already waiting: no new decision, no notice
             answer["already_pending"] = True
         return answer
@@ -984,7 +1038,9 @@ def approve_pending(decision_id: int, decided_by: str = "owner", db: Database | 
                                                               task_id=row.task_id),
                reason=row.reason, order=row.request_json, order_id=row.replaces_order_id, decision_id=decision.id,
                approval=set(flags), approved_value=float(seen) if isinstance(seen, (int, float)) and not isinstance(seen, bool) else None)
-    return _record(database, _run(database, out), approval_run=True)
+    answer = _record(database, _run(database, out), approval_run=True)
+    _close_approval(decision.id, "approved")
+    return answer
 
 
 def reject_pending(decision_id: int, decided_by: str = "owner", db: Database | None = None,
@@ -1002,6 +1058,7 @@ def reject_pending(decision_id: int, decided_by: str = "owner", db: Database | N
         except RuleViolation as exc:
             raise BrokerError("decision_closed", 409) from exc
         _end_record(u, row, t("broker.decision.rejected"), "rejected", decision.id)
+    _close_approval(decision.id, "rejected")
     return {"status": "rejected", "decision_id": decision.id}
 
 

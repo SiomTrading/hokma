@@ -1,4 +1,4 @@
-import type { CapNotice, OrderNotice } from "./orderNotices";
+import type { ApprovalCard, CapNotice, OrderNotice } from "./orderNotices";
 /** Wire types of the chat engine and of the conversation REST API. */
 
 export const MODELS = ["haiku", "sonnet", "opus"] as const;
@@ -167,6 +167,8 @@ export type ServerEvent =
   | { type: "state"; conversation_id: string; state: "idle" | "running"; pending_permissions: PermissionBody[]; partial?: PartialTurn }
   | ({ type: "order_notice" } & OrderNotice)
   | { type: "order_notice_closed"; proposal_id: number; outcome: string }
+  | ({ type: "order_approval" } & ApprovalCard)
+  | { type: "order_approval_closed"; decision_id: number; outcome: string }
   | ({ type: "cap_notice" } & CapNotice)
   | { type: "cap_notice_closed"; cap_id: number; outcome: string }
   | { type: "pong" };

@@ -205,6 +205,53 @@ class CloseConfirm(BaseModel):
     plan_token: str     # the token of the list the first step showed
 
 
+def _autonomy(desk_id: int) -> dict:
+    from hokma.exec import levels
+
+    level, rules = levels.get_level(desk_id)
+    return {"desk_id": desk_id, "level": level, "mode": "auto" if level == 3 and rules else "ask", "rules": rules}
+
+
+@router.get("/api/desks/{desk_id}/autonomy")
+def desk_autonomy(desk_id: int) -> dict:
+    """The mode of the desk for the chat line: `ask` (every order of an agent asks the owner) or `auto` (level 3 with the rule of the owner)."""
+    return _autonomy(desk_id)
+
+
+@router.post("/api/desks/{desk_id}/orders/pending/{decision_id}/approve-and-auto")
+def approve_and_auto(desk_id: int, decision_id: int) -> dict:
+    """The owner approves this order AND lets the desk trade alone (level 3 with the default rule), in one click of the chat. Owner only: the level is set with
+    the owner's identity, so an agent that reads the card cannot do it. The mode is set first; if the approval then fails (expired), the mode stays and the answer says so."""
+    from hokma.exec import levels
+
+    try:
+        levels.set_level(desk_id, 3, rules=levels.default_rules(desk_id), who=OWNER)
+    except levels.LevelError as error:
+        raise service.BrokerError("invalid", 422, text=str(error)) from error
+    answer = service.approve_pending(decision_id, desk_id=desk_id, who=OWNER)
+    return {**answer, "autonomy": _autonomy(desk_id)}
+
+
+@router.post("/api/desks/{desk_id}/autonomy/ask")
+def autonomy_ask(desk_id: int) -> dict:
+    """Back to asking for approval: the desk returns to level 1 (lowering never needs more than the owner's click, and it drops the rules)."""
+    from hokma.exec import levels
+
+    try:
+        levels.set_level(desk_id, 1, who=OWNER)
+    except levels.LevelError as error:
+        raise service.BrokerError("invalid", 422, text=str(error)) from error
+    return _autonomy(desk_id)
+
+
+@router.get("/api/orders/approvals")
+def pending_approvals() -> dict:
+    """The orders that wait for the owner for a reason that is not a rule notice, of every desk: what the approval cards of the chat show (bug 1331).
+    The answer goes through the routes that already resolve a decision (`/api/desks/{id}/orders/pending/{decision_id}/approve|reject`), owner only."""
+    from hokma.exec import notices
+    return {"approvals": notices.approval_cards()}
+
+
 @router.get("/api/orders/notices")
 def pending_notices() -> dict:
     """The orders that wait for the owner because a rule in notice mode tripped, of every desk: what the cards of the chat show."""

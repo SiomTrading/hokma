@@ -16,7 +16,7 @@ import types
 from contextlib import contextmanager
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Literal
 
@@ -371,9 +371,23 @@ def submit(p: OrderProposal, *, who: Any, db: Database | None = None, account_id
         notices.announce(database, pid, notice, desk_name=desk_name, account_label=account.name, ticket_text=text)
     else:
         telegram_approval.request_buttons(pid, final.fingerprint(), (risk_why + "\n" + text) if risk_why else text)
+        _announce_approval(pid, decision_id, final, desk_name=desk_name, account_name=account.name, why=risk_why or next((r.why for r in result.results if r.code == "needs_owner"), "") or ticket.why("awaiting", desk=desk_name))
     if risk_why:
         return ExecResult(pid, "awaiting_owner", "owner_risk_confirm", risk_why, final.fingerprint(), rid, decision_id, text)
     return ExecResult(pid, "awaiting_owner", "awaiting_owner", ticket.why("awaiting", desk=desk_name), final.fingerprint(), rid, decision_id, text)
+
+
+def _announce_approval(pid: int, decision_id: int | None, final: OrderProposal, *, desk_name: str, account_name: str, why: str) -> None:
+    """Bug 1331: the order that waits for the owner shows in the chat of the app as a card with Approve and Reject. The click is the owner's, in the app, through
+    the route that already resolves the decision; an agent that reads the card cannot answer it. A card that cannot be shown never blocks the order."""
+    from hokma.broker.service import PENDING_MINUTES
+    from hokma.exec import notices
+
+    if decision_id is None:
+        return
+    expires = datetime.now(timezone.utc) + timedelta(minutes=PENDING_MINUTES)
+    notices.publish(notices.approval_card(decision_id=decision_id, proposal_id=pid, desk_id=final.desk_id, desk=desk_name, account=account_name,
+                                          summary=notices.order_summary(final.to_json()), why=why[:600], expires_at=expires.strftime("%Y-%m-%d %H:%M:%S")))
 
 
 def _ask_account(database: Database, p: OrderProposal, *, who: Any, level: int, desk_name: str, sheets: dict[str, ContractSheet]) -> ExecResult:

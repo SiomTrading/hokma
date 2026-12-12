@@ -123,6 +123,23 @@ def set_level(desk_id: int, level: int, *, rules: dict | None = None, who: Any, 
     return {"desk_id": desk_id, "level": level, "rules": clean, "previous": current}
 
 
+DEFAULT_RULE_ID = "chat_owner_auto"
+DEFAULT_MAX_QTY = "1000000"
+
+
+def default_rules(desk_id: int, *, db: Database | None = None) -> dict[str, Any]:
+    """The rule the owner approves with one click in the chat (bug 1331, "approve and let this desk trade alone"): the assets of the desk's list, any side
+    and type, no limit of orders per day, and a quantity ceiling so high it never binds. What bounds an order is the capital of the desk: the rules of SPEC-015
+    still send to the owner whatever commits more than the capital, and every guard of the filter still applies. A desk with no assets list gets no symbol
+    filter (every cash instrument)."""
+    with (db or get_database()).read() as u:
+        symbols = [a.symbol for a in u.desks.list_assets(desk_id)]
+    rules: dict[str, Any] = {"id": DEFAULT_RULE_ID, "max_qty": DEFAULT_MAX_QTY}
+    if symbols:
+        rules["symbols"] = symbols[:50]
+    return rules
+
+
 def _covers(entry: str, contract_id: str) -> bool:
     """A rule names an instrument by its full canonical id, by `CLASS:ROOT` (FUT:NQ, OPT:SPY) or by a bare name, and a bare name covers only
     cash instruments (shares, ETFs, crypto, cfd): futures and options are covered only when the rule names them."""
