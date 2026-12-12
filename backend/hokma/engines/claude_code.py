@@ -16,6 +16,22 @@ from hokma.permissions import modes
 
 BASE_FLAGS = ["-p", "--output-format", "stream-json", "--input-format", "stream-json",
               "--include-partial-messages", "--verbose", "--permission-prompt-tool", "stdio"]
+
+
+def _without_mcp(args: list[str]) -> list[str]:
+    """`args` without the `--mcp-config <file>` pair, so a session that must not use tools has no MCP server either."""
+    out: list[str] = []
+    skip = False
+    for arg in args:
+        if skip:
+            skip = False
+        elif arg == "--mcp-config":
+            skip = True
+        elif not arg.startswith("--mcp-config="):
+            out.append(arg)
+    return out
+
+
 SECRET_ENV = ("HOKMA_SESSION_TOKEN", "HOKMA_TOKEN")
 TIER_ALIAS = {"fast": "haiku", "balanced": "sonnet", "deep": "opus"}
 
@@ -324,8 +340,12 @@ class ClaudeCodeAdapter:
                               f"(PATH searched: {env.get('PATH', '')[:1500]})")
         ref = ctx.session_ref or self.new_ref()
         flags = ctx.extra.get("base_flags", BASE_FLAGS)
+        if ctx.extra.get("no_tools"):                # a model call is a question: no built-in tool and no MCP server for the model to try (bug 1342)
+            spec_args = _without_mcp(spec_args)
         argv = [claude, *spec_args, *flags, "--permission-mode",
                 modes.flag_for(ctx.mode), "--model", TIER_ALIAS.get(ctx.model, ctx.model)]
+        if ctx.extra.get("no_tools"):
+            argv += ["--tools", "", "--strict-mcp-config"]
         if ctx.agent:
             argv += ["--agent", ctx.agent]
         if ctx.instructions:                         # Hokma's own text; `--setting-sources user` never loads the folder's

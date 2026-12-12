@@ -78,7 +78,7 @@ def make_llm(agent_slug: str, *, desk_id: int | None = None, config: Mapping[str
     adapter = (adapter_factory or _default_adapter)(kind)
     context = EngineContext(conversation_id="", model=resolved.model, cwd=resolved.cwd, agent=agent_slug, mode="ask",
                             connection=conn, tier=resolved.tier, task_id=f"llm-{agent_slug}",
-                            extra={"no_session_flags": True, "desk_id": desk_id})
+                            extra={"no_session_flags": True, "no_tools": True, "desk_id": desk_id})
     provider = (conn or {}).get("provider") or ("anthropic" if kind == "claude_code" else kind)
     client: ProviderClient = client_class(provider)(adapter, context, config=config, policy=policy, sleep=sleep)
     return CachedClient(client, cache, agent=agent_slug) if cache is not None else client

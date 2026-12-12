@@ -47,7 +47,7 @@ from hokma.desks.agents.trader import Delivery, TradeContext, TradeResult, deliv
 from hokma.desks.core.graph import END, START, ChatModel, CompiledGraph, ModelReply, StateGraph, complete_path_map
 from hokma.desks.core.safety import scrub_text
 from hokma.desks.core.signal import Signal
-from hokma.desks.core.state import DeskState, Message, initial_state, make_report
+from hokma.desks.core.state import DeskState, Message, ToolCall, initial_state, make_report
 from hokma.desks.plantel import SEATS, seats_for
 from hokma.desks.swo import premium_switch, regime
 from hokma.desks.swo import report as seat_report
@@ -171,13 +171,28 @@ class ClientChat:
         self._client = client
 
     def chat(self, system: str, messages: Sequence[Message], tools: Sequence[Mapping[str, Any]] = ()) -> ModelReply:
-        body: list[dict[str, str]] = [{"role": "system", "content": system}]
+        from hokma.llm import tooltext
+
+        body: list[dict[str, str]] = [{"role": "system", "content": system + ("\n\n" + tooltext.render(tools) if tools else "")}]
         for m in messages:
             role = "assistant" if m.role == "assistant" else "user"
-            body.append({"role": role, "content": m.content if m.role != "tool" else f"Tool result ({m.name}): {m.content}"})
+            if m.role == "assistant" and m.tool_calls:
+                content = tooltext.call_text(m.tool_calls)
+            else:
+                content = m.content if m.role != "tool" else f"Tool result ({m.name}): {m.content}"
+            if body[-1]["role"] == role and len(body) > 1:      # results of several calls come as one turn
+                body[-1]["content"] += "\n\n" + content
+            else:
+                body.append({"role": role, "content": content})
         if body[-1]["role"] != "user":
             body.append({"role": "user", "content": "Continue."})
-        return ModelReply(self._client.complete(body).text)
+        text = self._client.complete(body).text
+        if tools:
+            asked = tooltext.parse(text, tools)
+            if asked:
+                serial = sum(len(m.tool_calls) for m in messages)
+                return ModelReply("", tuple(ToolCall(f"call_{serial + i + 1}", name, args) for i, (name, args) in enumerate(asked)))
+        return ModelReply(text)
 
 
 # ---- result ---------------------------------------------------------------------------------------------------------------------------
