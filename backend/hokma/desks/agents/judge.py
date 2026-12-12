@@ -30,7 +30,7 @@ from hokma.desks.agents.debate import (
 )
 from hokma.desks.core.graph import ChatModel
 from hokma.desks.core.prompts import PromptComposer
-from hokma.desks.core.signal import LINES
+from hokma.desks.core.signal import LINES, THESIS_GAP_MARK
 from hokma.desks.core.state import Message, clip
 from hokma.desks.core.tools import ToolCatalog, ToolNotAllowed, Toolbox, ToolSpec
 from hokma.desks.plantel import SEATS, JudgeVerdict
@@ -571,6 +571,9 @@ def apply_rules(output: JudgeOutput, case: JudgeCase, gate: DoubleReviewResult |
     if rating in APPROVALS and output.unverified_marked:
         rating = REVIEW
         flags.append("unverified_numbers")
+    if rating in APPROVALS and any(THESIS_GAP_MARK in str(text) for text in case.reports.values()):
+        rating = REVIEW                                  # Ezra delivered a thesis with parts missing (bug 1340): nobody approves on it, a rejection stands (bug 1341)
+        flags.append("thesis_with_gaps")
     if rating in APPROVALS and (case.bull is None or case.bear is None):
         rating = REVIEW
         flags.append("one_sided_debate")

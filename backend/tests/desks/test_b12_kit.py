@@ -76,7 +76,7 @@ def test_TA_13_create_swo_desk_works_against_the_real_kit(owner, variant, drew):
     desk = create_swo_desk(f"Desk {variant}", 100_000, variant=variant, db=owner)
     assert len(desk["seats"]) == (21 if drew else 20) and any(s["seat_code"] == "A15" for s in desk["seats"]) == True
     assert any(s["seat_code"] == "A23" for s in desk["seats"]) is drew
-    assert desk["analysts"] == (["market", "news", "fundamentals", "options"] if drew else ["market", "sentiment", "news", "fundamentals", "options"])
+    assert desk["analysts"] == (["market", "news", "fundamentals"] if drew else ["market", "sentiment", "news", "fundamentals"])     # options only on request (bug 1340)
     folder = Path(desk["folder"]) if desk.get("folder") else None
     with owner.read() as u:
         agents = u.session.query("SELECT agent_slug FROM desk_seats WHERE desk_id = :d", {"d": desk["id"]})

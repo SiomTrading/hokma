@@ -25,6 +25,7 @@ from hokma.desks.agents.trader import BrokerCosts, Quote, TradeContext
 from hokma.desks.core.graph import ChatModel
 from hokma.desks.plantel import SEATS
 from hokma.desks.swo.create import desk_agent_slug
+from hokma.desks.swo.indicator_facts import indicator_facts
 from hokma.desks.swo.graph import AnalystInput, ClientChat, CycleData, CycleError, CycleRuntime
 from hokma.desks.trading.budget import BudgetInputs
 from hokma.i18n import t as _t
@@ -151,6 +152,8 @@ def load(desk_id: int, symbol: str, as_of: datetime) -> CycleData:
     # Ezra still reads what the provider does serve (his statement tools) and reports what is missing: his report names the gap, it is not absent
     partial = {"fundamentals": problems["fundamentals"]} if "fundamentals" in problems else {}
     analysts = {key: AnalystInput(snapshot=given) for key in ("market", "fundamentals") if key not in problems or key in partial}
+    if "market" in analysts:                                                   # the indicator values come from the indicators module, so they are evidence (bug 1340)
+        analysts["market"] = AnalystInput(snapshot=given, facts={"indicators": indicator_facts(bars)})
     company = CompanyData(statements=statements, candles=bars, regime=None)
     return CycleData(analysts=analysts, company=company, bars=benchmark, snapshot={"market": sections.get("market"), "fundamentals": sections.get("fundamentals")},
                      problems=problems, partial=partial)

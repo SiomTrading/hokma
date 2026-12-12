@@ -71,11 +71,11 @@ def test_TA_04_ezra_does_not_calculate_ratios_a_figure_the_module_did_not_return
     assert own_value.valid and own_value.check.unverified == ("47.5",) and "47.5 [unverified]" in own_value.report.summary
 
 
-def test_TA_04_a_thesis_without_the_evidence_against_it_does_not_validate():
+def test_TA_04_a_thesis_without_the_evidence_against_it_is_delivered_with_the_gap_named_1340():
     body = report()
     body["thesis"] = {**body["thesis"], "counter_evidence": []}
     _, result = run_ezra(body)
-    assert not result.valid and any("evidence against" in p for p in result.check.problems)
+    assert result.valid and any("thesis.counter_evidence is empty" in g for g in result.report.data_gaps)
 
 
 def test_TA_04_ezra_gets_only_the_tools_of_his_role():

@@ -58,6 +58,21 @@ def resolve_ref(snapshot: Mapping[str, Any], ref: str) -> Any:
     return MISSING if node is None else node
 
 
+MISSING_DATA_TAG = "[missing data]"
+
+
+def resolve_ref_or_report(snapshot: Mapping[str, Any], ref: str) -> str | None:
+    """The ref as the snapshot knows it, or None when there is no data behind it. A bare analyst key ('fundamentals', 'market') is read as
+    `reports.<key>` when that report was given to the debaters (bug 1340); a key under another prefix keeps its own path."""
+    if resolve_ref(snapshot, ref) is not MISSING:
+        return ref.strip()
+    clean = ref.strip().strip(".").lower() if isinstance(ref, str) else ""
+    for candidate in (clean, clean.removeprefix("report.").removeprefix("analyst.").removeprefix("analysts.")):
+        if candidate and "." not in candidate and resolve_ref(snapshot, f"reports.{candidate}") is not MISSING:
+            return f"reports.{candidate}"
+    return None
+
+
 MAX_REPORT_EVIDENCE = 1500       # what the debaters read of each analyst report (the same cut as `debate.reports_block`)
 
 
@@ -123,10 +138,23 @@ def _refs(value: Any, where: str, snapshot: Mapping[str, Any], mark: Callable[[s
         if not isinstance(item, Mapping) or set(item) - {"ref", "note"}:
             raise OutputError(f"{place}: expected an object with ref and note")
         ref = _text(item.get("ref"), f"{place}.ref", limit=160)
-        if resolve_ref(snapshot, ref) is MISSING:
-            raise OutputError(f"{place}.ref: {ref!r} is not in the snapshot; an objection or a claim without data is rejected")
-        out.append(EvidenceRef(ref, mark(_text(item.get("note"), f"{place}.note", limit=300))))
+        note = mark(_text(item.get("note"), f"{place}.note", limit=300))
+        found = resolve_ref_or_report(snapshot, ref)
+        if found is None:
+            # A ref with no data behind it does not bring down the whole argument (bug 1340): that evidence stays in the point marked as a
+            # missing datum, and a point whose every ref is missing is rejected below so a claim without data is never accepted.
+            out.append(EvidenceRef(f"{ref} {MISSING_DATA_TAG}", note))
+        else:
+            out.append(EvidenceRef(found, note))
     return tuple(out)
+
+
+def _some_data(*groups: Sequence[EvidenceRef]) -> None:
+    """An argument whose every ref is missing has no data at all: it is rejected, as before. One missing ref among others only marks its point."""
+    refs = [e for group in groups for e in group]
+    if refs and all(e.ref.endswith(MISSING_DATA_TAG) for e in refs):
+        raise OutputError(f"refs {[e.ref.removesuffix(' ' + MISSING_DATA_TAG) for e in refs][:4]} are not in the snapshot or in an analyst report; "
+                          "cite a key of the snapshot or reports.<analyst>; an objection or a claim without data is rejected")
 
 
 def _guard(texts: Sequence[str], evidence: Any, *, lenient: bool = False) -> None:
@@ -246,6 +274,7 @@ class BullOutput:
             if not isinstance(item, Mapping) or set(item) - {"claim", "evidence"}:
                 raise OutputError(f"points[{index}]: expected an object with claim and evidence")
             points.append(Point(mark(_text(item.get("claim"), f"points[{index}].claim")), _refs(item.get("evidence"), f"points[{index}].evidence", snapshot, mark)))
+        _some_data(*(p.evidence for p in points))
         _distinct([p.claim for p in points], "points")
         catalysts = tuple(mark(_text(c, "catalysts[]", limit=300)) for c in _list(body.get("catalysts"), "catalysts", minimum=0, maximum=MAX_CATALYSTS))
         out = BullOutput(rebuttal, tuple(points), catalysts)
@@ -301,6 +330,7 @@ class BearOutput:
             concerns.append(Concern(mark(_text(item.get("claim"), f"{place}.claim")), severity,
                                     _refs(item.get("evidence"), f"{place}.evidence", snapshot, mark),
                                     mark(_text(item.get("mitigation"), f"{place}.mitigation"))))
+        _some_data(*(c.evidence for c in concerns))
         _distinct([c.claim for c in concerns], "concerns")
         failure = body.get("most_likely_failure")
         if not isinstance(failure, Mapping) or set(failure) - {"concern", "reason"}:

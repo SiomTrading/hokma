@@ -495,3 +495,15 @@ def test_TA_41_the_three_seat_files_and_five_skills_exist_with_the_front_matter_
         assert "SWO" in meta["lines"] and body.strip()
         for name in skills:
             assert parse_skill((KIT / "skills" / name / "SKILL.md").read_text(), name).name == name
+
+
+def test_a_thesis_with_gaps_is_never_approved_and_a_rejection_stands_bug_1341():
+    gap = "Data gaps: fundamentals: thesis.pillars is empty: write 2 to 5 pillars"
+    for rating, expected in (("APPROVE", "REVIEW"), ("REJECT", "REJECT")):
+        c = case("SWO")
+        c = jg.JudgeCase(**{**c.__dict__, "reports": {**REPORTS, "fundamentals": "Thesis: x\n" + gap}})
+        result = jg.judge(Scripted(judge_json(rating, 78, "solid")), c)
+        assert result.rating == expected, rating
+        assert ("thesis_with_gaps" in result.flags) is (rating == "APPROVE")
+    clean = jg.judge(Scripted(judge_json("APPROVE", 78, "solid")), case("SWO"))
+    assert clean.rating == "APPROVE" and "thesis_with_gaps" not in clean.flags

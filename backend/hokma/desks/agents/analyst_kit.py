@@ -118,9 +118,14 @@ def skill_block(skill: Skill) -> str:
     return f"## Skill: {skill.name}\n{skill.identity}\n\nDo:\n{do}\n\nAvoid:\n{avoid}\n\n{skill.body}"
 
 
-def answer_format(schema: Mapping[str, Any]) -> str:
-    return ("## Answer format\nAnswer with one JSON object and nothing else, with exactly these fields. Use null where a value "
+def answer_format(schema: Mapping[str, Any], example: Mapping[str, Any] | None = None) -> str:
+    text = ("## Answer format\nAnswer with one JSON object and nothing else, with exactly these fields. Use null where a value "
             "does not exist and list what is missing in data_gaps.\n" + json.dumps(schema, ensure_ascii=False, sort_keys=True))
+    if example:
+        text += ("\n\nExample of the shape (the figures and names are only an illustration of the form, never copy them; every list that the example "
+                 "shows with items needs items in your answer unless you name what is missing in data_gaps):\n"
+                 + json.dumps(example, ensure_ascii=False, sort_keys=True))
+    return text
 
 
 def base_prompt(code: str, *, line: str, desk_id: int, as_of: datetime, kit_root: Path | None = None,
@@ -143,13 +148,13 @@ def _check_line(seat_file: SeatFile, line: str) -> None:
 
 def system_prompt(code: str, schema: Mapping[str, Any], *, line: str, desk_id: int, as_of: datetime, kit_root: Path | None = None,
                   composer: PromptComposer | None = None, mode: str = "live", language: str | None = None,
-                  lacks: str | Sequence[str] | None = None) -> str:
+                  lacks: str | Sequence[str] | None = None, example: Mapping[str, Any] | None = None) -> str:
     """Base prompt, the skills the file declares and the answer format. Only skills of this seat file are ever added."""
     seat_file = load_seat_file(code, kit_root)
     _check_line(seat_file, line)
     base = base_prompt(code, line=line, desk_id=desk_id, as_of=as_of, kit_root=kit_root, composer=composer, mode=mode,
                        language=language, lacks=lacks)
-    blocks = [base.rstrip("\n"), *(skill_block(s) for s in seat_file.skills), f"## Numbers\n{NUMBERS_RULE}", answer_format(schema)]
+    blocks = [base.rstrip("\n"), *(skill_block(s) for s in seat_file.skills), f"## Numbers\n{NUMBERS_RULE}", answer_format(schema, example)]
     return "\n\n".join(blocks) + "\n"
 
 
@@ -340,6 +345,10 @@ class OutputSpec:
     id_keys: frozenset[str] = frozenset()               # keys that hold an identifier: it has to be a text a tool returned
     extra_forbidden: frozenset[str] = frozenset()
     checks: tuple[Callable[[dict, RunContext, EvidenceLog], list[str]], ...] = ()
+    # Checks of a part that the model can leave out: the retry asks for it in words, and what is still missing after that is delivered as a
+    # data gap of the report instead of failing the whole report (bug 1340). The judge decides with the gap in front of it.
+    soft_checks: tuple[Callable[[dict, RunContext, EvidenceLog], list[str]], ...] = ()
+    example: Mapping[str, Any] | None = None             # a filled example of the answer, shown in the prompt after the schema
     required_gaps: Callable[[RunContext, EvidenceLog], tuple[str, ...]] | None = None
 
 
@@ -348,6 +357,7 @@ class ReportCheck:
     valid: bool
     problems: tuple[str, ...] = ()
     unverified: tuple[str, ...] = ()
+    soft: tuple[str, ...] = ()                       # parts the report lacks that are delivered as data gaps; they do not invalidate it
 
 
 def _walk(node: Any, path: str = "") -> Iterable[tuple[str, str, Any]]:
@@ -408,7 +418,8 @@ def check_value(value: Mapping[str, Any], spec: OutputSpec, ctx: RunContext, evi
                 problems.append(f"{path}: the number {leaf} is not in the evidence (unverified)")
     for extra in spec.checks:
         problems.extend(extra(dict(value), ctx, evidence))
-    return ReportCheck(not problems, tuple(problems), tuple(unverified))
+    soft = [p for extra in spec.soft_checks for p in extra(dict(value), ctx, evidence)]
+    return ReportCheck(not problems, tuple(problems), tuple(unverified), tuple(soft))
 
 
 def mark_text(text: str, evidence: EvidenceLog, only: Iterable[str] | None = None) -> str:
@@ -464,7 +475,7 @@ def finalize(structured: StructuredResult, spec: OutputSpec, render: Render, ctx
     check = check_value(value, spec, ctx, evidence)
     forced = spec.required_gaps(ctx, evidence) if spec.required_gaps else ()
     report = render(value)
-    gaps = tuple(dict.fromkeys((*report.data_gaps, *forced)))
+    gaps = tuple(dict.fromkeys((*report.data_gaps, *forced, *check.soft)))
     marked = check.unverified
     report = AnalystReport(mark_text(report.summary, evidence, marked), tuple(mark_text(f, evidence, marked) for f in report.findings), gaps)
     return AnalystResult(report, value, check, False, structured.warnings, calls)
@@ -502,7 +513,7 @@ class AnalystAgent:
         return SEATS[self.code]
 
     def system_prompt(self, *, line: str, desk_id: int, as_of: datetime, **kwargs: Any) -> str:
-        return system_prompt(self.code, self.spec.schema, line=line, desk_id=desk_id, as_of=as_of, **kwargs)
+        return system_prompt(self.code, self.spec.schema, line=line, desk_id=desk_id, as_of=as_of, example=self.spec.example, **kwargs)
 
     def toolbox(self, ctx: RunContext | None = None, *, handlers: Mapping[str, Callable[..., Any]] | None = None,
                 sources: Mapping[str, Source] | None = None, audit: ToolAuditLog | None = None) -> Toolbox:
@@ -543,7 +554,8 @@ class AnalystAgent:
                 continue
             parsed = parse_structured(reply.content or "", dict(self.spec.schema))
             if parsed.value is not None and not corrected and not parsed.degraded:
-                problems = check_value(dict(parsed.value), self.spec, ctx, evidence).problems
+                checked = check_value(dict(parsed.value), self.spec, ctx, evidence)
+                problems = [*checked.problems, *checked.soft]
                 if problems:                                  # the validator rejected the report: one chance to correct it, with the list of problems
                     corrected = True
                     messages.append(Message("assistant", reply.content or "", id="a-invalid"))

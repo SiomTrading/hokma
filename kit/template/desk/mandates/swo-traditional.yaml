@@ -16,6 +16,7 @@ analysts:
   - key: news
   - key: fundamentals
   - key: options
+    enabled: false          # Caleb runs only when the owner asks for options in an analysis (with_options); a stock analysis does not need him
 strategies:
   - name: quality-on-a-pullback
     display_name: Quality on a pullback

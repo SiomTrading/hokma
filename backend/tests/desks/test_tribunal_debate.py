@@ -137,7 +137,11 @@ def test_TA_07_an_objection_without_data_is_rejected_not_an_attack_by_style():
         db.parse_bear(no_data, snapshot=SNAPSHOT, opening_turn=False)
     invented = json.loads(bear_json(1))
     invented["concerns"][1]["evidence"] = evidence("market.sentiment_gloom")
-    with pytest.raises(db.OutputError, match="not in the snapshot"):
+    out = db.parse_bear(invented, snapshot=SNAPSHOT, opening_turn=False)          # bug 1340: one missing ref marks its point, it does not bring the argument down
+    assert out.concerns[1].evidence[0].ref == "market.sentiment_gloom [missing data]"
+    for concern in invented["concerns"]:
+        concern["evidence"] = evidence("market.sentiment_gloom")
+    with pytest.raises(db.OutputError, match="not in the snapshot"):             # every ref missing: no data at all, rejected as before
         db.parse_bear(invented, snapshot=SNAPSHOT, opening_turn=False)
     style = json.loads(bear_json(1))
     style["concerns"][0].pop("evidence")

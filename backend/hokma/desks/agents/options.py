@@ -164,8 +164,18 @@ def _classification_is_the_one_of_the_module(value: dict, ctx: RunContext, evide
                 if name == "quant_call" and args.get("name") == RICHNESS_CALC and isinstance(r, Mapping) and isinstance(r.get("data"), Mapping)
                 and isinstance(r["data"].get("value"), Mapping) and "classification" in r["data"]["value"]]
     if not returned:
-        return [] if stated == "unavailable" else [f"volatility: {RICHNESS_CALC} was not read, so the classification is unavailable, not {stated!r}"]
+        return []                                    # not read: see `_classification_without_the_module`, a gap and not a failure (bug 1340)
     return [] if stated == returned[-1] else [f"volatility: the module says {returned[-1]!r}, the report says {stated!r}"]
+
+
+def _classification_without_the_module(value: dict, ctx: RunContext, evidence: EvidenceLog) -> list[str]:
+    """A classification word that no read of `options.vol_richness` backs is not trusted, but the report is not thrown away for the word: the
+    retry says to call the module or write 'unavailable', and what is left is delivered as a data gap (bug 1340)."""
+    stated = value["volatility"]["classification"]
+    read = any(name == "quant_call" and args.get("name") == RICHNESS_CALC for name, args in evidence.calls)
+    if read or stated in ("unavailable", "uncalibrated"):
+        return []
+    return [f"volatility: the classification {stated!r} was not read from {RICHNESS_CALC}; call it, or write 'unavailable'"]
 
 
 def _factors_of_the_reaction(value: dict, ctx: RunContext, evidence: EvidenceLog) -> list[str]:
@@ -227,6 +237,7 @@ def render(value: dict) -> AnalystReport:
 SPEC = OutputSpec(SCHEMA, exempt_keys=frozenset({"window_days"}), id_keys=frozenset({"contract_id"}),
                   checks=(_no_sale_while_closed, _no_rich_or_cheap_without_threshold, _classification_is_the_one_of_the_module,
                           _factors_of_the_reaction, _plan_before_entering, _multiplier_from_the_sheet, _classification_matches_the_gaps),
+                  soft_checks=(_classification_without_the_module,),
                   required_gaps=lambda ctx, evidence: tuple(str(g) for g in (ctx.facts.get("known_gaps") or ())))
 AGENT = AnalystAgent(CODE, KEY, SPEC, render, guard_factory=structure_guard)
 

@@ -25,7 +25,10 @@ _NUMBER = re.compile(
     r"(?P<cur2>\s*(?:usd|eur|gbp|jpy|cop|mxn|cad|chf)\b)?", re.IGNORECASE)
 
 
-_DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
+# A date is not a quantity: ISO with dashes or slashes and an optional time (2027-01-26T21:00:00Z), and day-month name-year (26-Jan-2027), as the
+# calendar tools and the models write them (bug 1340).
+_DATE = re.compile(r"\b\d{4}[-/]\d{2}[-/]\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?(?!\d)"
+                   r"|\b\d{1,2}[-/ ](?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?[-/ ,]+\d{4}\b", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -213,7 +216,12 @@ def check_text(text: str, snapshot: Any, *, rel_tol: float = 1e-6, ignore_below:
         if abs(parsed.value) < ignore_below:
             continue
         decimals = None if match.group("suffix") else _decimals_of(match.group("num"))
-        status = "verified" if is_in_snapshot(parsed.value, parsed.unit, values, rel_tol=rel_tol, decimals=decimals) else "unverified"
+        ok = is_in_snapshot(parsed.value, parsed.unit, values, rel_tol=rel_tol, decimals=decimals)
+        digits = match.group("num")
+        if not ok and parsed.reason == "thousands" and digits.count(".") == 1 and "," not in digits:
+            # `448.661` is read as a thousands mark (448661) by the rule of the separators, but a tool that returns three decimals wrote 448.661 (bug 1340)
+            ok = is_in_snapshot(float(digits), parsed.unit, values, rel_tol=rel_tol, decimals=len(digits.split(".")[1]))
+        status = "verified" if ok else "unverified"
         checks.append(NumberCheck(piece, parsed.value, parsed.unit, status, match.start(),
                                   match.start() + len(match.group(0).rstrip())))
     return checks
@@ -268,7 +276,7 @@ _PERIOD_UNITS = (r"days?|d[i\u00ed]as?|sessions?|sesi[o\u00f3]n|sesiones|bars?|b
 _NON_MEASUREMENT = re.compile(
     r"(?P<date>\b(?:\d{1,2}(?:st|nd|rd|th)?\s+(?:de\s+)?(?:" + _MONTHS + r")\b(?:\s+(?:de|of|,)?\s*\d{4})?|(?:" + _MONTHS + r")\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?"
     r"|(?:" + _MONTHS + r")\.?(?:\s+(?:de|of)?\s*)\d{4}|(?:Q[1-4]|[1-4]Q|FY|H[12])\s*'?\d{0,4}|\d{1,2}/\d{1,2}/\d{2,4}))"
-    r"|(?P<before>\b(?:" + _INDICATORS + r")\b\s*(?:de\s+|of\s+|\(\s*|-\s*|=\s*)?\d+(?:\s*(?:[,/&-]|y|and|e)\s*\d+)*)"
+    r"|(?P<before>\b(?:" + _INDICATORS + r")(?![A-Za-z])\s*(?:de\s+|of\s+|\(\s*|-\s*|=\s*)?\d+(?:\s*(?:[,/&-]|y|and|e)\s*\d+)*)"
     r"|(?P<after>\b\d+(?:\s*(?:[,/-]|y|and|e)\s*\d+)*[\s-]*(?:" + _PERIOD_UNITS + r")\b)", re.IGNORECASE)
 _YEAR = re.compile(r"(?:19|20)\d{2}")
 

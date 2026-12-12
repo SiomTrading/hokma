@@ -152,9 +152,9 @@ def test_a_loader_that_cannot_give_data_fails_the_cycle_with_the_cause_of_every_
     result = run_cycle(swo.swo_id, symbol="AAPL", as_of=AS_OF, runtime=rt, db=swo.db)
     assert result.proposal_id is None and result.stopped_at == "analysts" and result.reason == "error:analysts:CycleError"
     assert result.detail == message
-    assert set(result.analyst_status) == {"market", "sentiment", "news", "fundamentals", "options"} and set(result.analyst_status.values()) == {"error:CycleError"}
+    assert set(result.analyst_status) == {"market", "sentiment", "news", "fundamentals"} and set(result.analyst_status.values()) == {"error:CycleError"}
     assert all(cause == message for cause in result.analyst_causes.values())
-    assert set(result.absent) == {"market", "sentiment", "news", "fundamentals", "options"}
+    assert set(result.absent) == {"market", "sentiment", "news", "fundamentals", "options"}      # options is absent: it only runs on request (bug 1340)
     out = record(swo, result)
     assert out["detail"] == message and out["error"].startswith("CycleError: " + msg("desks.cycle.what.market", symbol="AAPL")) and out["analyst_status"] == result.analyst_status
     assert rows(swo, "SELECT status FROM run_records WHERE id = :i", i=result.run_id)[0]["status"] == "failed"

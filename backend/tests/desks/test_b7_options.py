@@ -94,7 +94,9 @@ def test_AFS_005_rich_or_cheap_is_never_said_without_a_calibrated_threshold(rich
         _, result = run_caleb(report(richness, classification=word), tools=[richness_call()])
         assert not result.valid and any("calibrated" in p or "module says" in p for p in result.check.problems), word
     _, unread = run_caleb(report(richness, classification="rich"))                  # no call to the module at all
-    assert not unread.valid and any("was not read" in p for p in unread.check.problems)
+    # bug 1340: the word is not trusted but the report is not thrown away for it; it is delivered with the gap named
+    assert not unread.valid and any("calibrated" in p for p in unread.check.problems)       # the closed desk still refuses the word itself
+    assert any("not read from options.vol_richness" in p for p in unread.check.soft)         # and the missing read is a gap, not a failure of the report (1340)
 
 
 def test_AFS_005_a_calibration_written_by_the_model_is_overwritten_and_the_one_of_the_desk_is_used(richness):

@@ -18,6 +18,8 @@ Horizon = Literal["intraday", "days", "weeks", "months", "years"]
 LINES: tuple[str, ...] = get_args(Line)
 HORIZONS: tuple[str, ...] = get_args(Horizon)
 CONTRACT_VERSION = "1"
+# What the fundamentals analyst writes in data_gaps when the thesis lacks pillars, risks or counter evidence (bug 1340): the judge does not approve on it (bug 1341).
+THESIS_GAP_MARK = "fundamentals: thesis."
 MIN_SENTENCES, MAX_SENTENCES = 2, 4
 
 # Text a view must never contain: how much to commit, where to leave, a price objective or when to enter.

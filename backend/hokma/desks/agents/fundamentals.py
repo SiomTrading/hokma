@@ -18,6 +18,7 @@ from hokma.db import Database, get_database
 from hokma.db.timeutil import to_db_time, utcnow
 from hokma.desks.agents.analyst_kit import AnalystAgent, AnalystResult, EvidenceLog, OutputSpec, RunContext
 from hokma.desks.core.graph import ChatModel
+from hokma.desks.core.signal import THESIS_GAP_MARK
 from hokma.desks.core.tools import ToolFailure
 from hokma.desks.plantel import AnalystReport
 from hokma.lessons import thesis
@@ -264,13 +265,18 @@ SCHEMA: dict[str, Any] = {
 
 
 def _thesis_can_fail(value: dict, ctx: RunContext, evidence: EvidenceLog) -> list[str]:
+    """What the thesis lacks, in words that say which field to fill and how. It is a soft check (bug 1340): the retry asks for each part, and a
+    part that is still missing after it is delivered as a data gap of the report, so the judge decides with the gap in front of it."""
     thesis_part = value["thesis"]
     problems: list[str] = []
-    if not thesis_part["pillars"] or not thesis_part["risks"]:
-        problems.append("thesis: a thesis needs pillars and risks")
+    if not thesis_part["pillars"]:
+        problems.append("thesis.pillars is empty: write 2 to 5 pillars, each with name, expected, status and trend, from the statements you read")
+    if not thesis_part["risks"]:
+        problems.append("thesis.risks is empty: write 2 to 4 risks, each one sentence that says what would go wrong in the business or the valuation")
     if not thesis_part["counter_evidence"]:
-        problems.append("thesis: the evidence against the idea is written with the same care as the evidence for it")
-    return problems
+        problems.append("thesis.counter_evidence is empty: write 1 to 3 facts from the statements or the filings that argue against the idea, "
+                        "with the same care as the facts in favor")
+    return [f"{THESIS_GAP_MARK}{p.removeprefix('thesis.')}" for p in problems]
 
 
 def _congress_honest(value: dict, ctx: RunContext, evidence: EvidenceLog) -> list[str]:
@@ -297,8 +303,21 @@ def render(value: dict) -> AnalystReport:
     return AnalystReport(value["summary"], tuple(findings), tuple(value["data_gaps"]))
 
 
+EXAMPLE: dict[str, Any] = {
+    "summary": "One or two sentences: what the business is, what the last quarter read says and what is missing.",
+    "thesis": {
+        "statement": "The idea in one sentence that a later fact can prove wrong.",
+        "pillars": [{"name": "Cloud growth", "expected": "Segment revenue keeps growing quarter over quarter", "status": "on_track", "trend": "improving"},
+                    {"name": "Operating margin", "expected": "Margin holds while capital spending rises", "status": "unknown", "trend": "unknown"}],
+        "risks": ["Capital spending grows faster than the revenue it serves.", "A slowdown in the largest segment."],
+        "catalysts": [{"name": "Next quarterly results", "date": "2027-01-26", "source": "calendar_events"}],
+        "counter_evidence": ["A fact from the filings that argues against the idea, written as carefully as the facts in favor."]},
+    "quarter": {"fiscal_quarter": "Q2 FY2027", "notes": ["What the quarter showed, from the statements."]},
+    "congress": {"criterion": "NO_DATA", "note": f"Trades of members of congress are published up to {CONGRESS_LAG_DAYS} days after the trade; context only."},
+    "data_gaps": ["Anything you could not read, one entry each."]}
+
 SPEC = OutputSpec(SCHEMA, extra_forbidden=frozenset({"exit_condition", "exit_condition_value", "gatillo"}),
-                  checks=(_thesis_can_fail, _congress_honest), required_gaps=lambda ctx, evidence: tuple(str(g) for g in (ctx.facts.get("known_gaps") or ())))
+                  checks=(_congress_honest,), soft_checks=(_thesis_can_fail,), example=EXAMPLE, required_gaps=lambda ctx, evidence: tuple(str(g) for g in (ctx.facts.get("known_gaps") or ())))
 AGENT = AnalystAgent(CODE, KEY, SPEC, render, guard_factory=lambda ctx: dcf_guard)
 
 system_prompt = AGENT.system_prompt
