@@ -250,6 +250,7 @@ class ConnectionService:
             from hokma.broker.ibkr import share
 
             share.start_writer(session)
+            share.start_commands(session)
         except Exception as exc:                           # noqa: BLE001
             log.warning("the IBKR share file did not start: %s", type(exc).__name__)
 

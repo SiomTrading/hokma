@@ -12,13 +12,16 @@ reader puts back the one account number it knows from the saved login, and only 
 from __future__ import annotations
 
 import dataclasses
+import hmac
 import json
 import logging
 import os
 import threading
 import time
+import uuid
 from decimal import Decimal
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 
 from hokma.broker import external
@@ -249,6 +252,8 @@ class SharedSession(sessions.IbkrSession):
     def managed_accounts(self) -> list[str]:
         return [n for n, _ in self._who()]
 
+    forwards_commands = True                                    # the connector hands its commands to the server (see `forward`)
+
     def run_blocking(self, coroutine, timeout: float = 30.0):
         getattr(coroutine, "close", lambda: None)()
         raise sessions.Unavailable()
@@ -300,3 +305,223 @@ def install_reader(candidates) -> SharedSession:
     shared = SharedSession(candidates=candidates)
     sessions.set_session(shared)
     return shared
+
+
+# ---------------------------------------------------------------------------------------------------------------- commands (bug 1325)
+#
+# The chat reads the account from the file above, but a COMMAND (preview, place, replace, cancel) needs the live socket, and the socket is the server's. Until 1.8.9
+# the reader answered every command as `Unavailable` at `run_blocking`, so `order_preview` and `order_place` of the chat said "Interactive Brokers is not connected"
+# while `position_list` and `order_list` (the file) answered. Now the reader hands the command to the server through a spool folder and waits for the answer:
+# the request is signed with the key of the credential store (the same one that fingerprints the accounts), it is only believed while it is fresh, and the
+# server runs it through the SAME connector method the chat would have run (so the checks of the connector, the pacer and the rest are the same). A command that
+# the server did not pick up in time is withdrawn: nothing is ever kept for later.
+
+COMMAND_FOLDER = "ibkr_cmd"
+COMMAND_MAX_AGE = 30.0                 # a request older than this is never run
+COMMAND_WAIT = 30.0                    # how long the chat waits for the server (the connector itself waits up to 20 s for an order)
+COMMAND_METHODS = ("preview_order", "place_order", "replace_order", "cancel_order")
+_commanding: set[int] = set()
+REPLAY_TTL = 60.0                      # an id the server already ran is remembered this long: a repeated request with the same id is never run again
+REPLAY_MAX = 512
+_executed: dict[str, float] = {}
+_executed_lock = threading.Lock()
+
+
+def _first_time(ident: str, now: float) -> bool:
+    """True the first time an id is seen in the last REPLAY_TTL seconds (and remembers it); False for a repeat (bug 1327)."""
+    with _executed_lock:
+        for old in [i for i, at in _executed.items() if now - at > REPLAY_TTL]:
+            del _executed[old]
+        if ident in _executed:
+            return False
+        while len(_executed) >= REPLAY_MAX:
+            del _executed[min(_executed, key=_executed.get)]
+        _executed[ident] = now
+        return True
+
+
+def _to_json(value: Any) -> Any:
+    if isinstance(value, Decimal):
+        return {"$d": str(value)}
+    raise TypeError(type(value).__name__)
+
+
+def _dec_deep(value: Any) -> Any:
+    if isinstance(value, dict):
+        return _dec(value) if set(value) == {"$d"} else {k: _dec_deep(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_dec_deep(v) for v in value]
+    return value
+
+
+def _key() -> bytes | None:
+    key = external.load_key(sessions.FINGERPRINT_ENTRY)
+    return None if key is None else (key if isinstance(key, bytes) else str(key).encode("utf-8"))
+
+
+def _signed(body: str, key: bytes) -> str:
+    return json.dumps({"body": body, "sig": hmac.new(key, body.encode("utf-8"), "sha256").hexdigest()}, separators=(",", ":"))
+
+
+def _opened(text: str, key: bytes) -> dict[str, Any] | None:
+    try:
+        outer = json.loads(text)
+        body, sig = outer["body"], outer["sig"]
+        if not isinstance(body, str) or not isinstance(sig, str) or not hmac.compare_digest(sig, hmac.new(key, body.encode("utf-8"), "sha256").hexdigest()):
+            return None
+        data = json.loads(body)
+    except (ValueError, KeyError, TypeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _put(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_suffix(path.suffix + ".tmp")
+    descriptor = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as out:
+        out.write(text)
+    os.replace(temp, path)
+
+
+def forward(method: str, args: tuple, folder: Path | None = None, wait: float = COMMAND_WAIT) -> Any:
+    """From the process of the chat: run `method` of the connector in the server and return what it returned, or raise what it raised."""
+    from hokma.broker.contract import NotSupported
+    from hokma.core.config import hokma_data_dir
+
+    if method not in COMMAND_METHODS:
+        raise external.ConnectorError(external.UNAVAILABLE, "Interactive Brokers is not connected")
+    key = _key()
+    if key is None:
+        log.warning("ibkr command %s not forwarded: no key in the credential store", method)
+        raise external.ConnectorError(external.UNAVAILABLE, "Interactive Brokers is not connected")
+    spool = (folder or hokma_data_dir()) / COMMAND_FOLDER
+    ident = uuid.uuid4().hex
+    request, answer = spool / f"{ident}.req", spool / f"{ident}.res"
+    _put(request, _signed(json.dumps({"id": ident, "at": time.time(), "method": method, "args": list(args)}, default=_to_json, separators=(",", ":")), key))
+    deadline = time.monotonic() + wait
+    while time.monotonic() < deadline:
+        try:
+            text = answer.read_text(encoding="utf-8")
+        except OSError:
+            time.sleep(0.05)
+            continue
+        try:
+            answer.unlink()
+        except OSError:
+            pass
+        data = _opened(text, key)
+        if data is None or data.get("id") != ident:
+            log.warning("ibkr command %s: the answer of the server was not valid", method)
+            raise external.ConnectorError("ibkr_unconfirmed", "Interactive Brokers did not confirm: check the orders before sending again")
+        if data.get("ok"):
+            return _dec_deep(data.get("result"))
+        if data.get("kind") == "not_supported":
+            raise NotSupported(str(data.get("detail") or ""))
+        raise external.ConnectorError(str(data.get("code") or external.UNAVAILABLE), str(data.get("detail") or "") or None)
+    try:
+        request.unlink()                      # still there: the server never took it, nothing was sent
+    except OSError:
+        log.warning("ibkr command %s: the server took it but did not answer in time", method)
+        raise external.ConnectorError("ibkr_unconfirmed", "Interactive Brokers did not confirm: check the orders before sending again") from None
+    log.warning("ibkr command %s: the server did not pick it up (is the server of Hokma running?)", method)
+    raise external.ConnectorError(external.UNAVAILABLE, "Hokma did not answer: nothing was sent")
+
+
+def run_on_server(method: str, args: list) -> Any:
+    """In the server: the connector method of the broker that owns the account (`args[0]`), the same one the chat would have run in its own process."""
+    from hokma.broker import service
+    from hokma.broker.ibkr import IbkrBroker
+    from hokma.db.database import get_database
+
+    with get_database().read() as u:
+        broker, account = service._account(u, int(args[0]))
+        if not isinstance(broker, IbkrBroker):
+            raise external.ConnectorError(external.UNAVAILABLE, "the account is not an Interactive Brokers account")
+        if method in ("place_order", "replace_order") and (not service.orders_enabled(broker.row) or account.status != "active"):
+            raise external.ConnectorError("orders_off", "orders are off for this broker or the account is not active")       # checked again here: the switch may have moved since the chat queued it (bug 1328)
+        return getattr(broker, method)(*args)
+
+
+def _answer_of(method: str, args: list, run: Callable[[str, list], Any]) -> dict[str, Any]:
+    from hokma.broker.contract import NotSupported
+
+    try:
+        return {"ok": True, "result": run(method, args)}
+    except NotSupported as exc:
+        return {"ok": False, "kind": "not_supported", "detail": str(exc)}
+    except external.ConnectorError as exc:
+        log.info("ibkr command %s refused code=%s", method, exc.code)
+        return {"ok": False, "kind": "connector", "code": exc.code, "detail": exc.detail}
+    except Exception as exc:                                  # noqa: BLE001  (the type only: a text of the library can carry an account)
+        log.warning("ibkr command %s failed in the server: %s", method, type(exc).__name__)
+        return {"ok": False, "kind": "connector", "code": "ibkr_command_failed", "detail": "Interactive Brokers could not take the command"}
+
+
+def serve_commands(folder: Path, run: Callable[[str, list], Any] = run_on_server) -> int:
+    """One pass over the spool: run every fresh signed request once and answer it. Returns how many it answered. Old files are removed."""
+    spool = folder / COMMAND_FOLDER
+    key = None                                              # loaded only when there is a request (bug 1329)
+    now, answered = time.time(), 0
+    try:
+        names = sorted(p for p in spool.iterdir() if p.is_file())
+    except OSError:
+        return 0
+    for path in names:
+        if path.suffix == ".req":
+            work = path.with_suffix(".work")
+            try:
+                os.replace(path, work)                         # whoever renames it first owns it: the client withdraws a request by deleting the .req
+            except OSError:
+                continue
+            try:
+                text = work.read_text(encoding="utf-8")
+            finally:
+                try:
+                    work.unlink()
+                except OSError:
+                    pass
+            key = key or _key()
+            data = _opened(text, key) if key is not None else None
+            if data is None or data.get("method") not in COMMAND_METHODS or not isinstance(data.get("args"), list) or not isinstance(data.get("id"), str):
+                log.warning("ibkr command ignored: not signed or not valid")
+                continue
+            if abs(now - float(data.get("at") or 0)) > COMMAND_MAX_AGE:
+                log.warning("ibkr command %s ignored: too old", data["method"])
+                continue
+            if not _first_time(data["id"], now):
+                log.warning("ibkr command %s ignored: the id was already run", data["method"])
+                continue
+            answer = _answer_of(data["method"], _dec_deep(data["args"]), run)
+            answer["id"] = data["id"]
+            _put(spool / f"{data['id']}.res", _signed(json.dumps(answer, default=_to_json, separators=(",", ":")), key))
+            answered += 1
+        else:
+            try:
+                if now - path.stat().st_mtime > 120:
+                    path.unlink()
+            except OSError:
+                pass
+    return answered
+
+
+def start_commands(session: sessions.IbkrSession, folder: Path | None = None, run: Callable[[str, list], Any] = run_on_server, every: float = 0.1) -> bool:
+    """In the server: look at the spool every `every` seconds for as long as the process lives (one thread per session). False when it is already looking."""
+    from hokma.core.config import hokma_data_dir
+
+    target = folder or hokma_data_dir()
+    with _writer_lock:
+        if id(session) in _commanding:
+            return False
+        _commanding.add(id(session))
+
+    def loop() -> None:
+        while True:
+            try:
+                serve_commands(target, run)
+            except Exception as exc:                          # noqa: BLE001
+                log.warning("the IBKR command spool failed: %s", type(exc).__name__)
+            time.sleep(every)
+
+    threading.Thread(target=loop, name="ibkr-commands", daemon=True).start()
+    return True

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import functools
 import logging
 import threading
 import time
@@ -67,6 +68,9 @@ def _run(session: sessions.IbkrSession, coroutine, timeout: float):
     try:
         return session.run_blocking(coroutine, timeout)
     except sessions.Unavailable:
+        state = session.status                                  # which of the reasons it was: a session that is not live, or a process with no socket of its own
+        log.warning("ibkr call refused as not connected: state=%s code=%s live=%s shared=%s", state.state, state.code, session.is_live,
+                    bool(getattr(session, "forwards_commands", False)))
         raise ConnectorError(external.UNAVAILABLE, "Interactive Brokers is not connected") from None
     except sessions.SessionError as error:
         raise ConnectorError(f"ibkr_{error.code}", "Interactive Brokers refused the call") from None
@@ -74,6 +78,19 @@ def _run(session: sessions.IbkrSession, coroutine, timeout: float):
         raise ConnectorError(external.UNAVAILABLE, "Interactive Brokers did not answer") from None
     except ValueError:
         raise ConnectorError(external.BAD_ORDER, "the order is not one Hokma can send") from None
+
+
+def _command(method):
+    """A command of the connector (preview, place, replace, cancel) needs the socket of IB Gateway, which only the server process has. In the process of the chat the
+    session is the reader of the shared file: the command is handed to the server (`share.forward`) and the answer is the one the server's connector gave (bug 1325)."""
+    @functools.wraps(method)
+    def wrapper(self, *args):
+        if getattr(sessions.get_session(), "forwards_commands", False):
+            from hokma.broker.ibkr import share
+
+            return share.forward(method.__name__, args)
+        return method(self, *args)
+    return wrapper
 
 
 def _live() -> sessions.IbkrSession:
@@ -386,6 +403,7 @@ class IbkrBroker(ExternalBroker):
                                                   oca_group=group if both else None))
         return _Plan(spec, orders, leg.contract_id, ref)
 
+    @_command
     def place_order(self, account_id: int, order: dict) -> dict[str, Any]:
         session = _live()
         try:
@@ -425,6 +443,7 @@ class IbkrBroker(ExternalBroker):
         return external.answer(order_id, word, filled=None if record.filled is None else models.plain(record.filled),
                                avg=record.avg_fill_price if record.filled else None)
 
+    @_command
     def replace_order(self, account_id: int, order_id: Any, order: dict) -> dict[str, Any]:
         """Replacing an order is placing one: the new order is built by `_plan`, the same function as `place_order` (one leg, the cut of a reduce-only
         order to the live position), and the change carries the quantity, prices and time in force of THAT request. IBKR changes the order in place
@@ -452,6 +471,7 @@ class IbkrBroker(ExternalBroker):
             raise NotSupported(_NOT_WORKING)
         return self._result(str(key), done)
 
+    @_command
     def cancel_order(self, account_id: int, order_id: Any) -> dict[str, Any]:
         session = _live()
         key = _order_id(order_id)
@@ -466,6 +486,7 @@ class IbkrBroker(ExternalBroker):
             raise ConnectorError("ibkr_cancel_timeout", "Interactive Brokers did not confirm the cancellation")
         return {"order_id": str(key), "status": "CANCELED"}
 
+    @_command
     def preview_order(self, account_id: int, order: dict) -> dict[str, Any]:
         """What IBKR says the order would do to the margin and cost in commission (`whatIfOrder`). Nothing is sent as an order."""
         session = _live()
