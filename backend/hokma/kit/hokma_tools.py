@@ -1159,8 +1159,8 @@ ORDER_ARG = {**ORDER_SCHEMA, "description": "The order, in the one shape every b
              "SINGLE order of shares, ETFs or options (a stop or a target goes as an order of its own); the answer names the field "
              "that failed."}
 WRITE_ORDER = ("Places, replaces or cancels a REAL-MONEY order in the broker account of the desk through Hokma. Hokma "
-               "previews it first and asks the owner when the desk rules say so: the order then waits as a card with Approve and Reject in the chat of the desk, "
-               "and the owner presses it there (a typed approval does not send it).")
+               "previews it first and sends it to the broker at once: a limit of the desk (capital, size, stop, loss of the day, orders switch) refuses it and the answer says why. "
+               "Only a desk the owner put in \"Ask for my approval on every order\" holds it for his button in the chat (the answer is then needs_owner and nothing was sent).")
 REASON = {"type": "string", "minLength": 1, "maxLength": 2000, "description": "Why, 1 to 2000 characters. It goes to the order log."}
 LIMIT_PROPS = {
     "max_order_pct": {"type": ["number", "null"], "description": "Largest value of one order as a percent of the desk capital (above 0, up to 1000)."},

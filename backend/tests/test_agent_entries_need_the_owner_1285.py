@@ -1,6 +1,6 @@
-"""SPEC-037 (R2, R3, B4, D1, D2; bug 1285): an agent never fires an entry on its own. A new entry placed by an agent through the order tools goes out
-only when a rule the owner wrote covers it (level 3); otherwise it waits for the owner (`needs_owner`) and nothing reaches the broker. Managing
-what is open (a closing order) keeps its way, and the owner placing an order in the app is its own approval."""
+"""SPEC-037 (R2, R3, B4, D1, D2; bug 1285), changed by bug 1338 (1.8.13): the entry of an agent waits for the owner ONLY on a desk the owner put in "ask for my
+approval" (level 2); on every other desk it goes straight to the broker. In the ask mode a rule the owner wrote (level 3) still approves in advance, and nothing
+reaches the broker while it waits. Managing what is open keeps its way, and the owner placing an order in the app is its own approval."""
 import pytest
 from broker_orders_support import (ACCOUNT, PREVIEW_PATH, account_body, calls, connections, created, desks_db, env, db, fake, keys, limit, pos,  # noqa: F401
                                    ready, rows, sent, server)
@@ -24,7 +24,7 @@ def _posts_to_the_broker(ready):
 def test_an_agent_entry_with_no_rule_of_the_owner_waits_for_the_owner_and_nothing_is_sent(ready):
     _no_rule(ready)
     answer = service.place(ready.desk_id, limit("BUY", 5, "10.00"), "start small", AGENT, db=ready.db)
-    assert answer["status"] == "needs_owner" and "waits for your approval" in answer["why"]
+    assert answer["status"] == "needs_owner" and "asks for your approval" in answer["why"]
     assert _posts_to_the_broker(ready) == []
     assert rows(ready)[0].approved_by is None
 
@@ -35,12 +35,10 @@ def test_an_agent_entry_covered_by_a_rule_the_owner_wrote_is_approved_in_advance
     assert answer["status"] == "sent" and answer["approved_by"] == "auto"
 
 
-def test_an_agent_entry_that_the_rule_does_not_cover_waits_for_the_owner(ready):
+def test_an_agent_entry_that_the_rule_does_not_cover_no_longer_waits_for_the_owner(ready):
     levels.set_level(ready.desk_id, 3, rules={"id": "small", "max_qty": 2, "symbols": ["AAPL"]}, who=service.owner_who(), db=ready.db)
     answer = service.place(ready.desk_id, limit("BUY", 5, "10.00"), "too big for the rule", AGENT, db=ready.db)
-    assert answer["status"] == "needs_owner" and _posts_to_the_broker(ready) == []
-    other = service.place(ready.desk_id, limit("BUY", 1, "10.00", symbol="MSFT"), "outside the symbols", AGENT, db=ready.db)
-    assert other["status"] == "needs_owner"
+    assert answer["status"] == "sent" and len(_posts_to_the_broker(ready)) == 1       # bug 1338: the desk operates alone, the rule is not a gate
 
 
 def test_an_agent_that_closes_or_reduces_what_is_open_keeps_its_way_without_a_new_approval(ready):

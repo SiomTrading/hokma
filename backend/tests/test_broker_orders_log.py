@@ -34,7 +34,12 @@ def every_kind_of_attempt(r):
     r.fake.on("POST", PREVIEW_PATH, preview_body(rejects=["Insufficient funds"]))
     out.append(attempt(service.place, r.desk_id, limit(), "reason 2", AGENT, db=r.db))                 # Schwab says no
     r.fake.on("POST", PREVIEW_PATH, preview_body(value=50000.0))
+    from broker_orders_support import ask_mode
+    from hokma.exec import levels
+
+    ask_mode(r)                                                  # bug 1338: only a desk the owner put in "ask for my approval" holds an order for him
     out.append(service.place(r.desk_id, limit(), "reason 3", AGENT, db=r.db))                          # over the capital: waits
+    levels.set_level(r.desk_id, 3, rules={"id": "tests", "max_qty": 1000000}, who=service.owner_who(), db=r.db)       # back to operating alone
     r.fake.on("POST", PREVIEW_PATH, preview_body())
     r.fake.on("GET", f"{ORDERS}/555", order_body(555))
     created(r.fake, 556, f"{ORDERS}/555", "PUT")

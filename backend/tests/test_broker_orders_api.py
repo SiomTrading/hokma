@@ -95,6 +95,9 @@ def test_the_owner_in_the_app_is_not_asked_again_but_a_refusal_still_applies(cli
 
 
 def test_pending_orders_are_listed_approved_and_rejected_from_the_desk(client, ready):
+    from broker_orders_support import ask_mode
+
+    ask_mode(ready)                                   # bug 1338: only a desk in "ask for my approval" holds the order for the owner
     d = ready.desk_id
     set_capital(ready, 1000)
     ready.fake.on("POST", PREVIEW_PATH, preview_body(value=1500.0))
@@ -115,6 +118,9 @@ def test_pending_orders_are_listed_approved_and_rejected_from_the_desk(client, r
 
 
 def test_a_decision_of_another_desk_is_not_found_from_this_desk(client, ready):
+    from broker_orders_support import ask_mode
+
+    ask_mode(ready)                                   # bug 1338: only a desk in "ask for my approval" holds the order for the owner
     from desks_support import make_desk
 
     set_capital(ready, 1000)

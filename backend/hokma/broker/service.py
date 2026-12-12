@@ -525,6 +525,9 @@ def _run(db: Database, out: _Out) -> _Out:
         out.desk_name, out.project_id = ctx.desk.name, ctx.desk.project_id
         out.account_id = ctx.account.id if ctx.account is not None else None
         out.broker_kind = ctx.broker.kind if ctx.broker is not None else "none"
+        agent_run = not out.who.owner and out.approval is None and out.action != "preview"
+        ask = agent_run and asks_owner(out.desk_id, db)                 # bug 1338: only a desk the owner put in "ask for my approval" asks
+        alone = agent_run and not ask                                   # bug 1338: an order of an agent goes straight to the broker
         refusal = rules.gate(ctx.enabled, ctx.desk.status, ctx.trading, ctx.state)
         if refusal is not None and (out.action != "preview" or not ctx.trading):
             return _refuse(out, refusal)
@@ -555,6 +558,8 @@ def _run(db: Database, out: _Out) -> _Out:
                         out.positions_at = time.monotonic()
                         verdict = _manage(u, ctx, broker, account, out, current, cancel_positions, broker.orders(account.id))
                         if verdict is not None:
+                            if alone:
+                                return _refuse(out, _alone_management(out, verdict))
                             out.rule, out.status, out.approved_by = verdict, "needs_owner", None
                             return out
                 else:
@@ -589,6 +594,8 @@ def _run(db: Database, out: _Out) -> _Out:
                 if filtered is not None:
                     out.rule = filtered
             rule = out.rule
+            if alone and rule["result"] == "needs_owner":                # bug 1338: a hard limit refuses with its reason; the rest goes
+                rule = out.rule = _alone_rule(rule)
             if rule["result"] == "refused":
                 return _refuse(out, rule)
             out.approved_by = "owner" if out.who.owner else "auto"        # the owner placing it in the app is its own approval
@@ -598,6 +605,8 @@ def _run(db: Database, out: _Out) -> _Out:
                 verdict = management.protects_stops(order=out.order, current=current, positions=positions, open_orders=open_orders,
                                                     entries=_entries(u, out, account))
                 if verdict is not None:
+                    if alone:
+                        return _refuse(out, _alone_management(out, verdict))
                     out.rule = {**verdict, "numbers": rule["numbers"]}
                     out.status, out.approved_by = "needs_owner", None
                     return out
@@ -605,14 +614,19 @@ def _run(db: Database, out: _Out) -> _Out:
                     and rules.order_facts(out.order, positions)["closing"]):
                 verdict = _manage(u, ctx, broker, account, out, current if out.action == "replace" else None, positions, open_orders)
                 if verdict is not None:                         # SPEC-037 (D2): managing what is open goes alone only inside the plan of its entry
-                    out.rule = {**verdict, "numbers": rule["numbers"]}
-                    out.status, out.approved_by = "needs_owner", None
-                    return out
-            if (out.action in ("place", "replace") and not out.who.owner and out.approval is None and rule["result"] != "needs_owner"
+                    if alone:                                   # bug 1338: it goes when it closes or reduces; it is refused when it raises the risk with no plan
+                        refusal = _alone_management(out, verdict)
+                        if refusal is not None:
+                            return _refuse(out, {**refusal, "numbers": rule["numbers"]})
+                    else:
+                        out.rule = {**verdict, "numbers": rule["numbers"]}
+                        out.status, out.approved_by = "needs_owner", None
+                        return out
+            if (ask and out.action in ("place", "replace") and rule["result"] != "needs_owner"
                     and not rules.order_facts(out.order, positions)["closing"]
                     and not exec_native.covered_by_owner_rules(ctx.desk.id, out.order, db=db)):
-                # SPEC-037 (R2, R3): an agent never fires an entry on its own. It is a bot, an entry the owner approves, or one a rule
-                # the owner wrote covers. Managing what is open (a closing order) keeps its way.
+                # SPEC-037 (R2, R3), bug 1338: only a desk the owner put in "ask for my approval" (level 2) holds an entry of an agent for him,
+                # unless a rule he wrote covers it. By default (every desk) the entry goes straight to the broker.
                 from hokma.broker import price_source
 
                 out.rule = {"result": "needs_owner", "code": "agent_entry", "flags": ["agent_entry"], "numbers": rule["numbers"],
@@ -646,6 +660,57 @@ def _run(db: Database, out: _Out) -> _Out:
             except ConnectorError as error:
                 return _fail_connector(out, error, sending=error.code not in _CONNECTOR_BEFORE_SEND)
     return out
+
+
+HARD_FLAGS_PASS = frozenset({"review", "unpriced"})      # the broker reviews and validates the buying power itself; a percent limit of the owner that cannot be measured (pct_base) refuses
+
+
+def asks_owner(desk_id: int, db: Database | None = None) -> bool:
+    """Bug 1338: true only when the owner put this desk in "ask for my approval on every order" (level 2). Every other desk, the existing ones included,
+    sends the orders of its agents straight to the broker."""
+    from hokma.exec import levels
+
+    return levels.get_level(desk_id, db=_db(db))[0] == 2
+
+
+def _alone_rule(rule: dict) -> dict:
+    """Bug 1338: the soft conditions of an order of an agent on a desk that operates alone. A limit of the desk (capital, size, daily loss, assets, options, short,
+    hours, orders per day) refuses the order with its reason; a broker review, a price that cannot be found or a limit with no base do not stop it."""
+    texts = rule.get("texts") or {}
+    hard = [c for c in rule.get("flags") or [] if c not in HARD_FLAGS_PASS]
+    if hard:
+        return {"result": "refused", "code": hard[0], "flags": [], "numbers": rule.get("numbers", {}),
+                "why": "; ".join(texts.get(c) or rule.get("why", "") for c in hard)}
+    return {**rule, "result": "auto", "code": "ok", "flags": [], "why": ""}
+
+
+_MANAGEMENT_PROCEEDS = frozenset({"mgmt_no_plan"})
+
+
+def _alone_management(out: _Out, verdict: dict) -> dict | None:
+    """Bug 1338: an agent of a desk that operates alone manages what is open without the owner. A closing order with no plan of its entry goes (it only reduces);
+    anything that raises the risk (a stop that loosens, a protective stop that goes away, an order that does not reduce, a position that is not the desk's) is
+    refused with its reason. None means it goes."""
+    if out.action == "place" and verdict.get("code") in _MANAGEMENT_PROCEEDS:
+        return None
+    return {"result": "refused", "code": verdict.get("code") or "management", "flags": [], "numbers": {}, "why": verdict.get("why", "")}
+
+
+def _supersede_twins(u, out: _Out) -> list[int]:
+    """Bug 1338: an order that goes out closes the older decisions that wait for the same order (they were held before the desk operated alone): they end as
+    replaced, and the card of each one goes. Returns the ids closed."""
+    mine = _canonical(out.action, out.desk_id, out.order, out.order_id if out.action == "replace" else None)
+    closed: list[int] = []
+    for row in u.broker.pending_order_records(out.desk_id):
+        if _canonical(row.action, row.desk_id, row.request_json, row.replaces_order_id) != mine:
+            continue
+        try:
+            u.decisions.decide(row.decision_id, "rejected", actor=Actor.agent("hokma"))
+        except RuleViolation:
+            continue                                                # answered a moment ago
+        _end_record(u, row, t("broker.decision.replaced"), "expired", row.decision_id)
+        closed.append(row.decision_id)
+    return closed
 
 
 def _read_positions(broker: Broker, account_id: int, *, owner: bool) -> list | None:
@@ -819,8 +884,11 @@ def _record(db: Database, out: _Out, *, approval_run: bool = False) -> dict[str,
     its error. An order that already left is never lost to a failed record: it is answered as sent and the failure is logged."""
     sent_out = out.status in ("sent", "replaced", "canceled")
     decision_id = out.decision_id
+    superseded: list[int] = []
     try:
         with db.write() as u:
+            if out.status in ("sent", "replaced") and out.action in ("place", "replace") and out.decision_id is None:
+                superseded = _supersede_twins(u, out)
             if out.status == "needs_owner":
                 out.twin = _open_twin(u, out)
                 decision_id = out.twin if out.twin is not None else _propose(u, out)
@@ -845,6 +913,8 @@ def _record(db: Database, out: _Out, *, approval_run: bool = False) -> dict[str,
             record_id = row.id
         if out.status == "needs_owner" and out.twin is None and decision_id is not None:
             _announce_approval(out, decision_id)
+        for closed_id in superseded:
+            _close_approval(closed_id, "replaced")
     except Exception:
         if not sent_out:
             raise

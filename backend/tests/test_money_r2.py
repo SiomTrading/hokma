@@ -154,6 +154,9 @@ def test_desk_money_set_takes_only_the_money_fields_and_something_to_change(read
 
 
 def test_an_agent_in_auto_mode_that_gets_needs_owner_for_capital_cannot_raise_it_and_resend(ready):
+    from broker_orders_support import ask_mode
+
+    ask_mode(ready)                                   # bug 1338: only a desk in "ask for my approval" holds the order for the owner
     set_capital(ready, 1000)
     ready.fake.on("POST", PREVIEW_PATH, preview_body(value=1500.0))
     chief = {"agent": "desk-chief", "HOKMA_CONVERSATION_ID": str(desks.open_conversation(ready.desk_id)["conversation_id"])}
@@ -176,6 +179,9 @@ def test_the_state_of_a_desk_is_not_something_a_tool_can_reactivate(ready):
 # =================================================================================================== A2: the start secret
 
 def test_owner_true_without_the_secret_is_an_agent_and_asks(ready):
+    from broker_orders_support import ask_mode
+
+    ask_mode(ready)                                   # bug 1338: only a desk in "ask for my approval" holds the order for the owner
     set_capital(ready, 1000)
     ready.fake.on("POST", PREVIEW_PATH, preview_body(value=1500.0))
     forged = Who(owner=True)
@@ -196,6 +202,9 @@ def test_a_copy_of_the_owner_with_the_flag_set_by_hand_does_not_keep_it():
 
 
 def test_a_forged_owner_cannot_approve_or_reject_a_pending_order(ready):
+    from broker_orders_support import ask_mode
+
+    ask_mode(ready)                                   # bug 1338: only a desk in "ask for my approval" holds the order for the owner
     set_capital(ready, 1000)
     ready.fake.on("POST", PREVIEW_PATH, preview_body(value=1500.0))
     held = service.place(ready.desk_id, limit("BUY", 150, "10.00"), "idea", AGENT, db=ready.db)
@@ -284,6 +293,9 @@ def _long(symbol, qty):
 
 
 def test_the_service_holds_an_unpriced_opening_order_for_the_agent_and_for_both_modes(ready):
+    from broker_orders_support import ask_mode
+
+    ask_mode(ready)                                   # bug 1338: only a desk in "ask for my approval" holds the order for the owner
     ready.fake.on("POST", PREVIEW_PATH, preview_body(value=0.0))
     held = service.place(ready.desk_id, market_order(), "no price", AGENT, db=ready.db)
     assert held["status"] == "needs_owner" and "AAPL" in held["why"] and sent(ready.fake) == []
@@ -340,6 +352,9 @@ def test_a_5xx_of_the_preview_is_not_an_unknown_outcome(ready):
 
 @pytest.mark.parametrize("now,goes", [(1040.0, True), (1050.0, True), (1060.0, False)])
 def test_an_approved_order_worth_more_than_5_percent_above_what_the_owner_saw_asks_again(ready, now, goes):
+    from broker_orders_support import ask_mode
+
+    ask_mode(ready)                                   # bug 1338: only a desk in "ask for my approval" holds the order for the owner
     set_capital(ready, 500)
     link_telegram(ready.db)
     ready.fake.on("POST", PREVIEW_PATH, preview_body(value=1000.0))
@@ -360,6 +375,9 @@ def test_an_approved_order_worth_more_than_5_percent_above_what_the_owner_saw_as
 
 
 def test_a_lower_value_and_a_closing_order_never_ask_again(ready):
+    from broker_orders_support import ask_mode
+
+    ask_mode(ready)                                   # bug 1338: only a desk in "ask for my approval" holds the order for the owner
     set_capital(ready, 500)
     ready.fake.on("POST", PREVIEW_PATH, preview_body(value=1000.0))
     held = service.place(ready.desk_id, limit("BUY", 100, "10.00"), "idea", AGENT, db=ready.db)
@@ -368,6 +386,9 @@ def test_a_lower_value_and_a_closing_order_never_ask_again(ready):
 
 
 def test_the_value_the_owner_saw_is_kept_in_the_record_of_the_decision(ready):
+    from broker_orders_support import ask_mode
+
+    ask_mode(ready)                                   # bug 1338: only a desk in "ask for my approval" holds the order for the owner
     set_capital(ready, 500)
     ready.fake.on("POST", PREVIEW_PATH, preview_body(value=1000.0))
     held = service.place(ready.desk_id, limit("BUY", 100, "10.00"), "idea", AGENT, db=ready.db)
@@ -410,6 +431,9 @@ def test_the_agent_and_the_log_get_the_reason_when_schwab_refuses_an_order(ready
 # ===================================================================================== C4b: the same order is asked once
 
 def test_the_same_pending_order_does_not_make_a_second_decision_or_a_second_notice(ready):
+    from broker_orders_support import ask_mode
+
+    ask_mode(ready)                                   # bug 1338: only a desk in "ask for my approval" holds the order for the owner
     set_capital(ready, 1000)
     link_telegram(ready.db)
     ready.fake.on("POST", PREVIEW_PATH, preview_body(value=1500.0))
@@ -429,6 +453,9 @@ def test_the_same_pending_order_does_not_make_a_second_decision_or_a_second_noti
 
 
 def test_after_the_answer_or_the_expiry_the_same_order_asks_again(ready, monkeypatch):
+    from broker_orders_support import ask_mode
+
+    ask_mode(ready)                                   # bug 1338: only a desk in "ask for my approval" holds the order for the owner
     import datetime as dt
 
     set_capital(ready, 1000)

@@ -27,7 +27,7 @@ from typing import Any, Callable, Mapping, Sequence
 from hokma.desks.agents.debate_output import (  # noqa: F401  (re-exported: the tribunal modules and the tests import them from here)
     BEAR_SCHEMA, BULL_SCHEMA, FORBIDDEN_DECISION_KEYS, MAX_CATALYSTS, MAX_DISPROVE, MAX_POINTS, MAX_TEXT, MISSING, MODERATOR_SCHEMA, SEVERITIES, BearOutput,
     BullOutput, Concern, DebateError, EvidenceRef, OutputError, Point, _check_rebuttal, _distinct, _EVIDENCE_SCHEMA, _guard, _list, _object, _refs,
-    _schema_check, _text, _tokens, _WORD, check_numbers, resolve_ref, similarity,
+    _schema_check, _text, _tokens, _WORD, NumbersError, check_numbers, evidence_of, mark_numbers, resolve_ref, similarity,
 )
 from hokma.desks.core.graph import ChatModel
 from hokma.desks.core.prompts import PromptComposer
@@ -97,12 +97,12 @@ def opponent_argument_or_opening(text: str | None, opponent: str) -> str:
     return opponent_or_opening(text, opponent)
 
 
-def parse_bull(data: Any, *, snapshot: Mapping[str, Any], opening_turn: bool) -> BullOutput:
-    return BullOutput.from_dict(data, snapshot=snapshot, opening_turn=opening_turn)
+def parse_bull(data: Any, *, snapshot: Mapping[str, Any], opening_turn: bool, evidence: Any = None, lenient: bool = False) -> BullOutput:
+    return BullOutput.from_dict(data, snapshot=snapshot, opening_turn=opening_turn, evidence=evidence, lenient=lenient)
 
 
-def parse_bear(data: Any, *, snapshot: Mapping[str, Any], opening_turn: bool) -> BearOutput:
-    return BearOutput.from_dict(data, snapshot=snapshot, opening_turn=opening_turn)
+def parse_bear(data: Any, *, snapshot: Mapping[str, Any], opening_turn: bool, evidence: Any = None, lenient: bool = False) -> BearOutput:
+    return BearOutput.from_dict(data, snapshot=snapshot, opening_turn=opening_turn, evidence=evidence, lenient=lenient)
 
 
 # ---- claim identity, ledger and revival (HFC-008) ---------------------------------------------------------------------
@@ -167,8 +167,8 @@ class ModeratorNote:
                 "central_disagreement": self.central_disagreement, "another_round": self.another_round}
 
 
-def parse_moderator(data: Any, *, snapshot: Mapping[str, Any], ledger: DebateLedger, bull: BullOutput | None, bear: BearOutput | None
-                    ) -> tuple[ModeratorNote, DebateLedger]:
+def parse_moderator(data: Any, *, snapshot: Mapping[str, Any], ledger: DebateLedger, bull: BullOutput | None, bear: BearOutput | None,
+                    evidence: Any = None, lenient: bool = False) -> tuple[ModeratorNote, DebateLedger]:
     """The note of the moderator and the ledger after it. A refuted argument must be one a side really made: the others are
     dropped and reported in `discarded`. The references of a refuted argument come from the argument, not from the moderator."""
     if isinstance(data, str):
@@ -179,7 +179,9 @@ def parse_moderator(data: Any, *, snapshot: Mapping[str, Any], ledger: DebateLed
     if not isinstance(data, Mapping) or set(map(str, data)) - {"refuted", "central_disagreement", "another_round"}:
         raise OutputError("moderator: expected refuted, central_disagreement and another_round")
     _schema_check(data, MODERATOR_SCHEMA, "moderator")
-    central = _text(data.get("central_disagreement"), "central_disagreement", limit=400)
+    known = snapshot if evidence is None else evidence
+    mark = (lambda x: mark_numbers(x, known)) if lenient else (lambda x: x)
+    central = mark(_text(data.get("central_disagreement"), "central_disagreement", limit=400))
     if not isinstance(data.get("another_round"), bool):
         raise OutputError("another_round: expected true or false")
     pool = _fold_live(ledger, bull, bear)
@@ -188,13 +190,13 @@ def parse_moderator(data: Any, *, snapshot: Mapping[str, Any], ledger: DebateLed
     for index, item in enumerate(_list(data.get("refuted"), "refuted", minimum=0, maximum=MAX_REFUTED)):
         if not isinstance(item, Mapping) or set(item) - {"side", "claim", "reason"}:
             raise OutputError(f"refuted[{index}]: expected side, claim and reason")
-        side, claim, reason = item.get("side"), _text(item.get("claim"), f"refuted[{index}].claim"), _text(item.get("reason"), f"refuted[{index}].reason", limit=300)
+        side, claim, reason = item.get("side"), _text(item.get("claim"), f"refuted[{index}].claim"), mark(_text(item.get("reason"), f"refuted[{index}].reason", limit=300))
         match = max((c for c in pool if c.side == side), key=lambda c: similarity(c.claim, claim), default=None)
         if match is None or similarity(match.claim, claim) < SIMILARITY:
             discarded.append(claim)
             continue
         kept.append(RefutedArgument(match.side, match.claim, reason, match.refs))
-    _guard([central, *(r.reason for r in kept)], snapshot)
+    _guard([central, *(r.reason for r in kept)], known, lenient=lenient)
     dead_keys = {(r.side, r.claim) for r in kept}
     live = tuple(c for c in pool if (c.side, c.claim) not in dead_keys)[-MAX_REFUTED:]
     refuted = tuple(_dedupe([*ledger.refuted, *kept])[-MAX_REFUTED:])
@@ -286,6 +288,13 @@ def advocate_toolbox(code: str) -> Toolbox:
     return catalog.toolbox_for(seat.name)
 
 
+def reference_space(snapshot: Mapping[str, Any], reports: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The keys a point may cite: those of the snapshot, plus `reports.<analyst>` for each analyst report the debater read."""
+    if not reports or "reports" in snapshot:
+        return snapshot
+    return {**snapshot, "reports": {str(k): clip(str(v), MAX_REPORT_CHARS) for k, v in reports.items()}}
+
+
 def render_snapshot(snapshot: Mapping[str, Any]) -> str:
     """The snapshot as JSON for a prompt, within a size budget: whole top-level keys, in order, until the budget is used."""
     kept: dict[str, Any] = {}
@@ -311,7 +320,8 @@ def turn_message(*, side: str, round_index: int, cap: int, reports: Mapping[str,
     return (f"Analyst reports:\n{reports_block(reports)}\n\nSnapshot:\n{render_snapshot(snapshot)}\n\n"
             f"Debate so far (summary): {state['summary'] or '(none)'}\n\n"
             f"Arguments already refuted (they may return only with new data):\n{ledger.lines()}\n\n"
-            f"Round {round_index} of at most {cap}. You speak for the {side} side.\n\n"
+            f"Round {round_index} of at most {cap}. You speak for the {side} side. Cite a key of the snapshot or an analyst report (reports.<name>). Write only numbers that appear in the snapshot or in the analyst reports "
+            f"(not those marked [unverified]); dates, years and window lengths are free; leave out any figure you cannot find.\n\n"
             f"Last argument of the {other} side:\n{opponent_argument_or_opening(opponent_text, other)}")
 
 
@@ -331,9 +341,12 @@ class DebateResult:
     warnings: tuple[str, ...] = field(default_factory=tuple)
 
 
-def _ask(model: ChatModel, system: str, user: str, parse: Callable[[Any], Any], toolbox: Toolbox) -> Any:
+def _ask(model: ChatModel, system: str, user: str, parse: Callable[[Any], Any], toolbox: Toolbox,
+         fallback: Callable[[Any], Any] | None = None) -> Any:
     """One turn with one retry. A reply that asks for a tool fails (ToolNotAllowed); an answer that does not validate is
-    asked again once with the reason, then raises OutputError."""
+    asked again once with the list of problems, then raises OutputError. The one exception (bug 1335): an answer whose only fault is
+    numbers without a source, still so after the retry, is read by `fallback` (the same answer with those numbers marked `[unverified]`)
+    instead of losing the whole turn."""
     message = user
     for attempt in range(2):
         reply = model.chat(system, [Message("user", message)], ())
@@ -343,6 +356,8 @@ def _ask(model: ChatModel, system: str, user: str, parse: Callable[[Any], Any], 
             return parse(reply.content or "")
         except OutputError as exc:
             if attempt == 1:
+                if fallback is not None and isinstance(exc, NumbersError):
+                    return fallback(reply.content or "")
                 raise
             message = f"{user}\n\nYour previous answer was rejected: {exc}. Answer again with the corrected JSON object only."
     raise OutputError("unreachable")
@@ -350,7 +365,7 @@ def _ask(model: ChatModel, system: str, user: str, parse: Callable[[Any], Any], 
 
 def moderate(model: ChatModel, *, ledger: DebateLedger, bull: BullOutput | None, bear: BearOutput | None, line: str, desk_id: int,
              as_of: datetime, snapshot: Mapping[str, Any], rounds_done: int, cap: int, kit_root: Path | None = None,
-             composer: PromptComposer | None = None, language: str | None = None, system: str | None = None
+             composer: PromptComposer | None = None, language: str | None = None, system: str | None = None, evidence: Any = None
              ) -> tuple[ModeratorNote, DebateLedger]:
     """Close a round: the judge seat acts as moderator, with no tools, and lists what died, the central disagreement and
     whether another round would add information. Code applies the cap; this only says if more would help."""
@@ -361,7 +376,8 @@ def moderate(model: ChatModel, *, ledger: DebateLedger, bull: BullOutput | None,
             f"Argument of the bull side this round:\n{bull.render() if bull else '(none)'}\n\n"
             f"Argument of the bear side this round:\n{bear.render() if bear else '(none)'}")
     box = judge_toolbox()
-    return _ask(model, prompt, user, lambda text: parse_moderator(text, snapshot=snapshot, ledger=ledger, bull=bull, bear=bear), box)
+    return _ask(model, prompt, user, lambda text: parse_moderator(text, snapshot=snapshot, ledger=ledger, bull=bull, bear=bear, evidence=evidence), box,
+                fallback=lambda text: parse_moderator(text, snapshot=snapshot, ledger=ledger, bull=bull, bear=bear, evidence=evidence, lenient=True))
 
 
 MODERATOR_BRIEF = (
@@ -393,6 +409,8 @@ def run_debate(bull_model: ChatModel, bear_model: ChatModel, moderator_model: Ch
                              extra=[MODERATOR_BRIEF])
     bull_box, bear_box = advocate_toolbox(BULL), advocate_toolbox(BEAR)
     state, ledger = new_debate(), DebateLedger()
+    evidence = evidence_of(snapshot, reports)        # the snapshot and the analyst reports the debaters read: a verified figure of a report counts
+    refs_to = reference_space(snapshot, reports)     # a point may cite a key of the snapshot or an analyst report (`reports.<analyst>`)
     bull: BullOutput | None = None
     bear: BearOutput | None = None
     note: ModeratorNote | None = None
@@ -400,27 +418,27 @@ def run_debate(bull_model: ChatModel, bear_model: ChatModel, moderator_model: Ch
     while True:
         index = done + 1
         try:
-            def parse_bull_turn(text: str, _l: DebateLedger = ledger, _first: bool = bull is None) -> BullOutput:
-                out = parse_bull(text, snapshot=snapshot, opening_turn=_first)
+            def parse_bull_turn(text: str, _l: DebateLedger = ledger, _first: bool = bull is None, _lenient: bool = False) -> BullOutput:
+                out = parse_bull(text, snapshot=refs_to, opening_turn=_first, evidence=evidence, lenient=_lenient)
                 if dead := revived_claims("bull", out.claims(), _l):
                     raise OutputError(f"refuted argument came back without new data: {dead[0]!r}")
                 return out
             bull = _ask(bull_model, bull_system, turn_message(side="bull", round_index=index, cap=cap, reports=reports, snapshot=snapshot,
                                                               state=state, ledger=ledger, opponent_text=bear.render() if bear else None),
-                        lambda text: parse_bull_turn(text), bull_box)
+                        lambda text: parse_bull_turn(text), bull_box, fallback=lambda text: parse_bull_turn(text, _lenient=True))
             state = record_round(state, "bull", bull.render())
 
-            def parse_bear_turn(text: str, _l: DebateLedger = ledger) -> BearOutput:
-                out = parse_bear(text, snapshot=snapshot, opening_turn=False)
+            def parse_bear_turn(text: str, _l: DebateLedger = ledger, _lenient: bool = False) -> BearOutput:
+                out = parse_bear(text, snapshot=refs_to, opening_turn=False, evidence=evidence, lenient=_lenient)
                 if dead := revived_claims("bear", out.claims(), _l):
                     raise OutputError(f"refuted argument came back without new data: {dead[0]!r}")
                 return out
             bear = _ask(bear_model, bear_system, turn_message(side="bear", round_index=index, cap=cap, reports=reports, snapshot=snapshot,
                                                               state=state, ledger=ledger, opponent_text=bull.render()),
-                        lambda text: parse_bear_turn(text), bear_box)
+                        lambda text: parse_bear_turn(text), bear_box, fallback=lambda text: parse_bear_turn(text, _lenient=True))
             state = record_round(state, "bear", bear.render())
             note, ledger = moderate(moderator_model, ledger=ledger, bull=bull, bear=bear, line=line, desk_id=desk_id, as_of=as_of,
-                                    snapshot=snapshot, rounds_done=index, cap=cap, system=mod_system)
+                                    snapshot=snapshot, rounds_done=index, cap=cap, system=mod_system, evidence=evidence)
         except OutputError as exc:
             reason = "revival" if "came back" in str(exc) else "invalid_output"
             error = str(exc)

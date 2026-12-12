@@ -239,7 +239,9 @@ function ApprovalView({ card, now }: { card: ApprovalCard; now: number }) {
           {mode.mode === "auto" ? t("chat.approval.modeAuto", { desk: card.desk }) : t("chat.approval.modeAsk", { desk: card.desk })}{" "}
           {mode.mode === "auto" ? (
             <Button variant="ghost" size="sm" disabled={busy} onClick={() => void approvalApi.backToAsk(card.desk_id).then(setMode).catch(() => setError(t("chat.notice.error")))}>{t("chat.approval.backToAsk")}</Button>
-          ) : null}
+          ) : (
+            <Button variant="ghost" size="sm" disabled={busy} onClick={() => void approvalApi.goAlone(card.desk_id).then(setMode).catch(() => setError(t("chat.notice.error")))}>{t("chat.approval.goAlone")}</Button>
+          )}
         </p>
       ) : null}
     </li>

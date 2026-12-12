@@ -101,6 +101,8 @@ def set_level(desk_id: int, level: int, *, rules: dict | None = None, who: Any, 
     current, current_rules = get_level(desk_id, db=database)
     if level > current and not getattr(who, "owner", False):
         raise owner_only("raising the autonomy level of a desk")
+    if current == 2 and level != 2 and not getattr(who, "owner", False):         # bug 1339: level 2 is the owner's "ask for my approval" mode: no agent leaves it
+        raise owner_only("taking the desk out of the mode that asks for his approval")
     clean: dict[str, Any] | None = None
     if level == 3:
         if rules is None:

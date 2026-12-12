@@ -67,16 +67,19 @@ def test_TA_08_dt_and_swc_need_a_backtest_and_without_one_the_verdict_is_review_
 
 def test_TA_08_a_missing_side_or_a_verdict_that_does_not_validate_is_review_not_a_guess():
     model = Scripted(judge_json())
-    assert jg.judge(model, case(bear=False)).rating == jg.REVIEW and model.calls == []
+    assert jg.judge(model, case(bull=False, bear=False)).rating == jg.REVIEW and model.calls == []          # no side: nothing to weigh, no model call
+    one_side = jg.judge(model, case(bear=False))                                                           # one side (bug 1335): rules on what there is, never approves
+    assert one_side.rating == jg.REVIEW and "one_sided_debate" in one_side.flags and len(model.calls) == 1
     broken = Scripted("I think this is fine")
     result = jg.judge(broken, case())
     assert result.rating == jg.REVIEW and result.degraded and "verdict_not_valid" in result.flags and len(broken.calls) == 2
 
 
-def test_TA_08_a_number_in_the_verdict_that_is_not_in_the_evidence_is_unverified_and_does_not_validate():
+def test_TA_08_a_number_in_the_verdict_that_is_not_in_the_evidence_is_asked_again_and_then_marked_unverified():
     model = Scripted(judge_json(rationale="Implied volatility rank is 99.9 which is far above the median"))
     result = jg.judge(model, case())
-    assert result.rating == jg.REVIEW and result.degraded and "unverified" in result.error
+    assert len(model.calls) == 2 and "numbers without a source" in model.users[1] and "99.9" in model.users[1]       # bug 1335: the list, then the mark
+    assert not result.degraded and result.output is not None and "99.9 [unverified]" in result.output.rationale
 
 
 def test_TA_08_amos_gets_only_the_tools_of_his_role_asking_for_another_fails_closed():

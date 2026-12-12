@@ -433,7 +433,7 @@ def _judge(run: _Run, state: DeskState) -> dict[str, Any]:
     kwargs = dict(line=run.line, desk_id=run.desk_id, as_of=run.as_of, kit_root=run.rt.kit_root, language=run.rt.language)
     gate = double_review(_case_text(run), RubricReviewer(first, **kwargs), RubricReviewer(second, **kwargs))
     case = JudgeCase(line=run.line, desk_id=run.desk_id, symbol=run.symbol, as_of=run.as_of, bull=run.debate.bull, bear=run.debate.bear,
-                     snapshot=run.snapshot, reports=dict(run.reports), summary=run.debate.summary, ledger=run.debate.ledger)
+                     snapshot=run.snapshot, reports=dict(run.reports), summary=run.debate.summary, ledger=run.debate.ledger, debate_error=run.debate.error)
     result = run_judge(_chat(run, "A10"), case, gate=gate, kit_root=run.rt.kit_root, language=run.rt.language)
     run.judge = result
     verdict = result.to_plantel()
@@ -445,6 +445,12 @@ def _judge(run: _Run, state: DeskState) -> dict[str, Any]:
                        judge=update["judge"], stopped_at=None if result.rating in APPROVALS else "judge")
     if result.rating not in APPROVALS:
         update.update(_stop(f"judge:{result.rating}"))
+        gone = [name for name, side in (("Jonah", run.debate.bull), ("Simon", run.debate.bear)) if side is None]
+        if gone:                                                                   # the owner reads in words what was missing and why, not a flag
+            update["detail"] = _t("desks.cycle.debate_incomplete", missing=", ".join(gone), why=run.debate.error or _t("desks.analysis.no_argument"),
+                                  rating=result.rating)
+        else:
+            update["detail"] = _t("desks.cycle.judge_not_approved", rating=result.rating, why=(verdict.rationale or "; ".join(result.flags))[:400])
     return update
 
 

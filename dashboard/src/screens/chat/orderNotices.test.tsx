@@ -245,6 +245,18 @@ describe("the approval card (bug 1331)", () => {
     expect(post).toHaveBeenCalledWith("/api/desks/9/orders/pending/4/approve-and-auto", {});
   });
 
+  it("in the ask mode the mode line offers to let the desk trade alone, and the default mode line says it trades alone (bug 1338)", async () => {
+    const hub = hubWith();
+    hub.notices.apply({ type: "order_approval", ...card(5) });
+    vi.spyOn(api, "get").mockResolvedValue({ desk_id: 9, level: 2, mode: "ask" });
+    const post = vi.spyOn(api, "post").mockResolvedValue({ level: 3, mode: "auto" } as never);
+    renderWithApp(<OrderNoticeCards />);
+    await waitFor(() => expect(screen.getByTestId("desk-mode")).toBeTruthy());
+    await userEvent.click(screen.getByRole("button", { name: t("chat.approval.goAlone") }));
+    expect(post).toHaveBeenCalledWith("/api/desks/9/autonomy/auto", {});
+    await waitFor(() => expect(screen.getByRole("button", { name: t("chat.approval.backToAsk") })).toBeTruthy());
+  });
+
   it("refresh loads the orders that were already waiting", async () => {
     const store = new NoticeStore();
     vi.spyOn(api, "get").mockImplementation(async (url: string) => (url === "/api/orders/approvals" ? { approvals: [card(1), card(2)] } : { notices: [] }));

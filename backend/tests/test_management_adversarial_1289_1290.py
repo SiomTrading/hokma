@@ -126,6 +126,9 @@ def test_bug_1290_a_replace_by_a_closing_order_that_triggers_an_opening_one_wait
 
 
 def test_cancelling_the_only_stop_waits_under_an_owner_rule_and_a_following_entry_waits_too(ready):
+    from broker_orders_support import ask_mode
+
+    ask_mode(ready)                                   # bug 1338: only a desk in "ask for my approval" holds the order for the owner
     _setup_stop(ready, level3=True)
     assert service.cancel(ready.desk_id, 555, "free it", AGENT, db=ready.db)["status"] == "needs_owner"
     assert [c for c in calls(ready.fake, "DELETE")] == []

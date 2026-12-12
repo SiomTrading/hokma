@@ -39,7 +39,7 @@ MAX_FILE_BYTES = 200_000
 MAX_SKILLS = 12
 MAX_FACTS_CHARS = 60_000
 MAX_PARAMS = 60
-MAX_WINDOW = 400          # the longest window or period length that is not read as a measurement (SMA 200, 252 bars)
+MAX_WINDOW = numbers.MAX_WINDOW
 DEFAULT_TOOL_ROUNDS = 4
 
 # Keys that no analyst answer may hold, at any depth: they are the fields of an order, a size, an exit or a signal.
@@ -373,42 +373,10 @@ def _all_keys(node: Any) -> Iterable[str]:
             yield from _all_keys(item)
 
 
-# Source stays ASCII: the accented letters of the Spanish words are written as escapes (\u00f3 and the like).
-_MONTHS = (r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|"
-           r"ene(?:ro)?|feb(?:rero)?|mar(?:zo)?|abr(?:il)?|may(?:o)?|jun(?:io)?|jul(?:io)?|ago(?:sto)?|sep(?:tiembre)?|set(?:iembre)?|oct(?:ubre)?|nov(?:iembre)?|dic(?:iembre)?")
-# Only the name of an indicator with its period: a bare "average", "period" or "window" is not enough, its number can be a price or a count.
-_INDICATORS = (r"sma|ema|wma|vwma|rsi|atr|adx|cci|roc|mfi|macd|bb|bollinger|stoch(?:astic)?|donchian|keltner|moving averages?|"
-               r"medias? m[o\u00f3]vil(?:es)?")
-_PERIOD_UNITS = (r"days?|d[i\u00ed]as?|sessions?|sesi[o\u00f3]n|sesiones|bars?|barras?|velas?|candles?|weeks?|semanas?|months?|meses|mes|"
-                 r"years?|a[\u00f1n]os?|hours?|horas?|minutes?|minutos?")
-_NON_MEASUREMENT = re.compile(
-    r"(?P<date>\b(?:\d{1,2}(?:st|nd|rd|th)?\s+(?:de\s+)?(?:" + _MONTHS + r")\b(?:\s+(?:de|of|,)?\s*\d{4})?|(?:" + _MONTHS + r")\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?"
-    r"|(?:" + _MONTHS + r")\.?(?:\s+(?:de|of)?\s*)\d{4}|(?:Q[1-4]|[1-4]Q|FY|H[12])\s*'?\d{0,4}|\d{1,2}/\d{1,2}/\d{2,4}))"
-    r"|(?P<before>\b(?:" + _INDICATORS + r")\b\s*(?:de\s+|of\s+|\(\s*|-\s*|=\s*)?\d+(?:\s*(?:[,/&-]|y|and|e)\s*\d+)*)"
-    r"|(?P<after>\b\d+(?:\s*(?:[,/-]|y|and|e)\s*\d+)*[\s-]*(?:" + _PERIOD_UNITS + r")\b)", re.IGNORECASE)
-_YEAR = re.compile(r"(?:19|20)\d{2}")
-
-
-def _non_measurement_spans(text: str) -> list[tuple[int, int]]:
-    """Spans of `text` whose numbers are not measurements: dates, quarters, indicator windows and lengths of a period."""
-    return [m.span() for m in _NON_MEASUREMENT.finditer(text)]
-
-
-def _is_measurement(check: numbers.NumberCheck, spans: Sequence[tuple[int, int]]) -> bool:
-    """False for a year, a date part or the length of a window; a percentage or an amount of money is always a measurement."""
-    if check.unit in ("pct", "currency"):
-        return True
-    if _YEAR.fullmatch(check.raw.strip()):
-        return False
-    if abs(check.value) > MAX_WINDOW or "." in check.raw or "," in check.raw:      # a window is a whole, small number
-        return True
-    return not any(s <= check.start and check.end <= e for s, e in spans)
-
-
-def unverified_measurements(text: str, known: Any) -> list[numbers.NumberCheck]:
-    """The numbers of a free text that are measurements and are not in the evidence."""
-    spans = _non_measurement_spans(text)
-    return [c for c in numbers.unverified_numbers(text, known) if _is_measurement(c, spans)]
+# The reading of what is a measurement lives in core.numbers (the debate uses it too); the names stay here for the analysts and their tests.
+non_measurement_spans = _non_measurement_spans = numbers.non_measurement_spans
+_is_measurement = numbers.is_measurement
+unverified_measurements = numbers.unverified_measurements
 
 
 def check_value(value: Mapping[str, Any], spec: OutputSpec, ctx: RunContext, evidence: EvidenceLog) -> ReportCheck:

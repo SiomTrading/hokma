@@ -25,8 +25,8 @@ from types import MappingProxyType
 from typing import Any, Callable, Mapping, Sequence
 
 from hokma.desks.agents.debate import (
-    MISSING, BearOutput, BullOutput, DebateLedger, JUDGE, OutputError, _guard, _list, _object, _text, check_numbers, judge_toolbox,
-    render_snapshot, reports_block, resolve_ref, seat_prompt, _ask,
+    MISSING, BearOutput, BullOutput, DebateLedger, JUDGE, OutputError, _guard, _list, _object, _text, check_numbers, evidence_of, judge_toolbox,
+    mark_numbers, render_snapshot, reports_block, resolve_ref, seat_prompt, _ask,
 )
 from hokma.desks.core.graph import ChatModel
 from hokma.desks.core.prompts import PromptComposer
@@ -416,6 +416,7 @@ class JudgeCase:
     reports: Mapping[str, str] = field(default_factory=dict)
     summary: str = ""
     ledger: DebateLedger = field(default_factory=DebateLedger)
+    debate_error: str = ""                            # why the debate ended before both sides spoke, in the words of the debate
     backtest: Mapping[str, Any] | None = None
     signal_source: str | None = None                  # "candles" when the signal was read from price candles
     n_tests: int | None = None
@@ -441,9 +442,14 @@ class JudgeOutput:
     conditions: tuple[str, ...] = ()
     evidence_requested: tuple[str, ...] = ()
     evidence_refs: tuple[str, ...] = ()
+    unverified_marked: bool = False         # the verdict was read in lenient mode and a figure of it was marked [unverified]: it cannot approve
 
     @staticmethod
-    def from_dict(data: Any, *, line: str, snapshot: Mapping[str, Any]) -> "JudgeOutput":
+    def from_dict(data: Any, *, line: str, snapshot: Mapping[str, Any], evidence: Any = None, lenient: bool = False) -> "JudgeOutput":
+        """`evidence` is where the numbers of the verdict are looked up (the snapshot by default). With `lenient`, a number with no source is
+        marked `[unverified]` in the text instead of rejecting the verdict (bug 1335)."""
+        known = snapshot if evidence is None else evidence
+        mark = (lambda x: mark_numbers(x, known)) if lenient else (lambda x: x)
         keys = {"rating", "confidence", "band", "band_justification", "deciding_claim", "weakest_claim", "rationale", "catalysts",
                 "conditions", "evidence_requested", "evidence_refs"}
         if isinstance(data, str):
@@ -454,26 +460,28 @@ class JudgeOutput:
         if not isinstance(data, Mapping) or set(map(str, data)) - keys:
             raise OutputError(f"judge: expected an object with the fields {sorted(keys)}")
         rating = extract_rating(str(data.get("rating", "")), rating_scale(line))
-        rationale = _text(data.get("rationale"), "rationale", limit=900)
-        catalysts = tuple(_text(c, "catalysts[]", limit=300) for c in _list(data.get("catalysts"), "catalysts", minimum=0, maximum=6))
-        conditions = tuple(_text(c, "conditions[]", limit=300) for c in _list(data.get("conditions"), "conditions", minimum=0, maximum=6))
-        requested = tuple(_text(c, "evidence_requested[]", limit=300) for c in _list(data.get("evidence_requested"), "evidence_requested", minimum=0, maximum=8))
+        rationale = mark(_text(data.get("rationale"), "rationale", limit=900))
+        catalysts = tuple(mark(_text(c, "catalysts[]", limit=300)) for c in _list(data.get("catalysts"), "catalysts", minimum=0, maximum=6))
+        conditions = tuple(mark(_text(c, "conditions[]", limit=300)) for c in _list(data.get("conditions"), "conditions", minimum=0, maximum=6))
+        requested = tuple(mark(_text(c, "evidence_requested[]", limit=300)) for c in _list(data.get("evidence_requested"), "evidence_requested", minimum=0, maximum=8))
         refs = tuple(_text(r, "evidence_refs[]", limit=160) for r in _list(data.get("evidence_refs"), "evidence_refs", minimum=0, maximum=12))
         if rating == REVIEW:
             confidence = data.get("confidence", 0)
             texts = [rationale, *requested]
-            _guard(texts, snapshot)
+            _guard(texts, known, lenient=lenient)
             return JudgeOutput(REVIEW, confidence if isinstance(confidence, int) and not isinstance(confidence, bool) else 0,
-                               str(data.get("band") or ""), "", _text(data.get("deciding_claim"), "deciding_claim", required=False),
-                               _text(data.get("weakest_claim"), "weakest_claim", required=False), rationale, catalysts, conditions, requested, refs)
-        deciding = _text(data.get("deciding_claim"), "deciding_claim")
-        weakest = _text(data.get("weakest_claim"), "weakest_claim")
+                               str(data.get("band") or ""), "", mark(_text(data.get("deciding_claim"), "deciding_claim", required=False)),
+                               mark(_text(data.get("weakest_claim"), "weakest_claim", required=False)), rationale, catalysts, conditions, requested, refs)
+        deciding = mark(_text(data.get("deciding_claim"), "deciding_claim"))
+        weakest = mark(_text(data.get("weakest_claim"), "weakest_claim"))
         band = ConfidenceScale(line).validate(data.get("confidence"), data.get("band"), data.get("band_justification"), refs, snapshot)
         if rating == "APPROVE_WITH_CONDITIONS" and not conditions:
             raise OutputError("conditions: an approval with conditions must list them")
-        justification = _text(data.get("band_justification"), "band_justification", limit=700)
-        _guard([rationale, deciding, weakest, justification, *catalysts, *conditions, *requested], snapshot)
-        return JudgeOutput(rating, data["confidence"], band.name, justification, deciding, weakest, rationale, catalysts, conditions, requested, refs)
+        justification = mark(_text(data.get("band_justification"), "band_justification", limit=700))
+        texts = [rationale, deciding, weakest, justification, *catalysts, *conditions, *requested]
+        _guard(texts, known, lenient=lenient)
+        marked = lenient and any("[unverified]" in x for x in texts)
+        return JudgeOutput(rating, data["confidence"], band.name, justification, deciding, weakest, rationale, catalysts, conditions, requested, refs, marked)
 
     def to_dict(self) -> dict[str, Any]:
         return {"rating": self.rating, "confidence": self.confidence, "band": self.band, "band_justification": self.band_justification,
@@ -505,13 +513,28 @@ def _review(rating_flags: tuple[str, ...], error: str, order: tuple[str, str], e
 
 
 def requirements(case: JudgeCase) -> tuple[str, ...]:
-    """Reasons the tribunal cannot judge yet. A line that needs a backtest and has none, or a debate with a missing side."""
+    """Reasons the tribunal cannot judge yet. A line that needs a backtest and has none, or a debate where neither side delivered. With one side
+    only, the judge rules on what there is: it may reject, and an approval turns into REVIEW (`apply_rules`) because nobody argued against it."""
     reasons: list[str] = []
-    if case.bull is None or case.bear is None:
+    if case.bull is None and case.bear is None:
         reasons.append("debate_incomplete")
     if case.line in REQUIRES_BACKTEST and not case.backtest:
         reasons.append("backtest_required")
     return tuple(reasons)
+
+
+def explain_requirements(case: JudgeCase, reasons: Sequence[str]) -> str:
+    """The reasons in plain words, for the owner: what is missing and why."""
+    out: list[str] = []
+    for reason in reasons:
+        if reason == "debate_incomplete":
+            why = f" Cause: {case.debate_error}" if case.debate_error else ""
+            out.append(f"the debate delivered neither the argument in favor (Jonah) nor the one against (Simon), so there is nothing to weigh.{why}")
+        elif reason == "backtest_required":
+            out.append("this line needs a backtest and the case has none.")
+        else:
+            out.append(reason)
+    return "The judge cannot rule: " + " ".join(out)
 
 
 def judge_snapshot(case: JudgeCase, evidence: Mapping[str, Any]) -> dict[str, Any]:
@@ -530,6 +553,12 @@ def judge_snapshot(case: JudgeCase, evidence: Mapping[str, Any]) -> dict[str, An
     return snap
 
 
+def judge_evidence(case: JudgeCase, snapshot: Mapping[str, Any]) -> Any:
+    """Where the numbers of the verdict are looked up: what the judge may quote (`judge_snapshot`), the analyst reports it read (a figure marked
+    `[unverified]` never counts). The free text of the two arguments is not evidence: a figure that only a debater wrote is not laundered by the judge."""
+    return evidence_of(snapshot, case.reports)
+
+
 def apply_rules(output: JudgeOutput, case: JudgeCase, gate: DoubleReviewResult | None) -> tuple[str, tuple[str, ...]]:
     """The rating after the rules of code. Each rule only makes the verdict safer."""
     rating, flags = output.rating, []
@@ -539,6 +568,12 @@ def apply_rules(output: JudgeOutput, case: JudgeCase, gate: DoubleReviewResult |
         if costs is MISSING or portfolio is MISSING:
             rating = "REJECT"
             flags.append("candle_signal_without_costs_and_portfolio")
+    if rating in APPROVALS and output.unverified_marked:
+        rating = REVIEW
+        flags.append("unverified_numbers")
+    if rating in APPROVALS and (case.bull is None or case.bear is None):
+        rating = REVIEW
+        flags.append("one_sided_debate")
     if rating in APPROVALS and case.line in CATALYST_LINES and not output.catalysts:
         rating = REVIEW
         flags.append("approval_without_catalyst")
@@ -549,8 +584,9 @@ def apply_rules(output: JudgeOutput, case: JudgeCase, gate: DoubleReviewResult |
 
 
 def judge_user_message(case: JudgeCase, snapshot: Mapping[str, Any], order: tuple[str, str]) -> str:
-    parts = {"bull": f"Argument in favor:\n{case.bull.render() if case.bull else '(missing)'}",
-             "bear": f"Argument against:\n{case.bear.render() if case.bear else '(missing)'}"}
+    gone = f" ({case.debate_error})" if case.debate_error else ""
+    parts = {"bull": f"Argument in favor:\n{case.bull.render() if case.bull else '(missing: this side did not deliver' + gone + '; judge with what there is and do not approve)'}",
+             "bear": f"Argument against:\n{case.bear.render() if case.bear else '(missing: this side did not deliver' + gone + '; judge with what there is and do not approve)'}"}
     return (f"Case: {case.symbol}, line {case.line}.\n\nAnalyst reports:\n{reports_block(case.reports)}\n\n"
             f"{parts[order[0]]}\n\n{parts[order[1]]}\n\nDebate summary: {case.summary or '(none)'}\n"
             f"Refuted arguments:\n{case.ledger.lines()}\n\nSnapshot (the only evidence you may quote):\n{render_snapshot(snapshot)}")
@@ -567,7 +603,7 @@ def judge(model: ChatModel, case: JudgeCase, *, evidence_requests: Sequence[Evid
     4. Code applies its rules to the verdict."""
     order = argument_order(case)
     if reasons := requirements(case):
-        return _review(reasons, "; ".join(reasons), order, {}, gate)
+        return _review(reasons, explain_requirements(case, reasons), order, {}, gate)
     evidence: dict[str, Any] = {}
     if evidence_requests:
         evidence = gather_evidence(evidence_box or evidence_toolbox(), evidence_requests)
@@ -577,8 +613,10 @@ def judge(model: ChatModel, case: JudgeCase, *, evidence_requests: Sequence[Evid
     system = seat_prompt(JUDGE, line=case.line, desk_id=case.desk_id, as_of=case.as_of, kit_root=kit_root, composer=composer, language=language,
                          extra=[f"## No external tools\n{NO_EXTERNAL_TOOLS}", scale.prompt_text(), f"## Rating scale of line {case.line}\n{ratings}"])
     user = judge_user_message(case, snapshot, order)
+    known = judge_evidence(case, snapshot)
     try:
-        output = _ask(model, system, user, lambda text: JudgeOutput.from_dict(text, line=case.line, snapshot=snapshot), judge_toolbox())
+        output = _ask(model, system, user, lambda text: JudgeOutput.from_dict(text, line=case.line, snapshot=snapshot, evidence=known), judge_toolbox(),
+                      fallback=lambda text: JudgeOutput.from_dict(text, line=case.line, snapshot=snapshot, evidence=known, lenient=True))
     except ToolNotAllowed as exc:
         return _review(("tool_requested",), str(exc), order, evidence, gate, degraded=True)
     except OutputError as exc:

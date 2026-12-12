@@ -16,7 +16,8 @@ from hokma.kit.hokma_tools import Caller
 from hokma.schwab import models
 
 WRITE_TEXT = ("Places, replaces or cancels a REAL-MONEY order in the broker account of the desk through Hokma. Hokma "
-              "previews it first and asks the owner when the desk rules say so.")
+              "previews it first and sends it to the broker at once: a limit of the desk (capital, size, stop, loss of the day, orders switch) refuses it and the answer says why. "
+              "Only a desk the owner put in \"Ask for my approval on every order\" holds it for his button in the chat (the answer is then needs_owner and nothing was sent).")
 
 
 def run(name, args, agent="hokma", **env):
@@ -158,6 +159,9 @@ def test_a_refusal_is_an_error_result_with_the_catalog_text_and_the_attempt_is_l
 
 
 def test_an_order_that_needs_the_owner_answers_needs_owner_not_an_error(ready):
+    from broker_orders_support import ask_mode
+
+    ask_mode(ready)                                   # bug 1338: only a desk in "ask for my approval" holds the order for the owner
     set_capital(ready, 1000)
     ready.fake.on("POST", PREVIEW_PATH, preview_body(value=5000.0))
     answer, err = run("order_place", {"desk_id": ready.desk_id, "order": limit("BUY", 500, "10"), "reason": "big"}, agent="hokma")

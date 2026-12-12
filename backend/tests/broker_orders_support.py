@@ -208,3 +208,11 @@ def whole_database_text(db) -> str:
         for table in ("broker_orders", "journal_entries", "decisions", "approvals", "telegram_outbox", "broker_external_accounts"):
             parts.append(json.dumps(u.session.query(f"SELECT * FROM {table}"), default=str, ensure_ascii=False))
     return "\n".join(parts)
+
+
+def ask_mode(r) -> None:
+    """Bug 1338 (1.8.13): the desk the owner put in "ask for my approval on every order" (level 2). By default a desk sends the orders of its agents alone, so the tests
+    of the pending decisions, the approvals and the cards put the desk in this mode first."""
+    from hokma.exec import levels
+
+    levels.set_level(r.desk_id, 2, who=service.owner_who(), db=r.db)

@@ -382,6 +382,9 @@ ACCOUNT_PATH = ORDERS.rsplit("/orders", 1)[0]
 
 
 def test_an_order_over_the_capital_waits_for_the_owner_and_announces_it(ready):                    # criterion 26
+    from broker_orders_support import ask_mode
+
+    ask_mode(ready)                                   # bug 1338: only a desk the owner put in "ask for my approval" holds the order
     set_capital(ready, 1000)
     link_telegram(ready.db)
     ready.fake.on("POST", PREVIEW_PATH, preview_body(value=1500.0))
@@ -406,6 +409,9 @@ def test_an_order_over_the_capital_waits_for_the_owner_and_announces_it(ready): 
 
 
 def test_approving_previews_again_with_the_prices_of_now_and_sends_as_the_owner(ready):            # criterion 26
+    from broker_orders_support import ask_mode
+
+    ask_mode(ready)                                   # bug 1338: only a desk the owner put in "ask for my approval" holds the order
     set_capital(ready, 1000)
     ready.fake.on("POST", PREVIEW_PATH, preview_body(value=1500.0))
     held = service.place(ready.desk_id, limit("BUY", 150, "10.00"), "idea", AGENT, db=ready.db)
@@ -430,6 +436,9 @@ def test_approving_previews_again_with_the_prices_of_now_and_sends_as_the_owner(
 
 
 def test_an_approved_order_that_no_longer_passes_stays_approved_without_an_order_and_says_why(ready):
+    from broker_orders_support import ask_mode
+
+    ask_mode(ready)                                   # bug 1338: only a desk the owner put in "ask for my approval" holds the order
     set_capital(ready, 1000)
     ready.fake.on("POST", PREVIEW_PATH, preview_body(value=1500.0))
     held = service.place(ready.desk_id, limit("BUY", 150, "10.00"), "idea", AGENT, db=ready.db)
@@ -443,6 +452,9 @@ def test_an_approved_order_that_no_longer_passes_stays_approved_without_an_order
 
 
 def test_an_approved_order_with_a_new_condition_the_owner_did_not_see_is_not_sent(ready):
+    from broker_orders_support import ask_mode
+
+    ask_mode(ready)                                   # bug 1338: only a desk the owner put in "ask for my approval" holds the order
     set_capital(ready, 1000)
     ready.fake.on("POST", PREVIEW_PATH, preview_body(value=1500.0))
     held = service.place(ready.desk_id, limit("BUY", 150, "10.00"), "idea", AGENT, db=ready.db)
@@ -453,6 +465,9 @@ def test_an_approved_order_with_a_new_condition_the_owner_did_not_see_is_not_sen
 
 
 def test_rejecting_sends_nothing_and_leaves_the_decision_rejected(ready):
+    from broker_orders_support import ask_mode
+
+    ask_mode(ready)                                   # bug 1338: only a desk the owner put in "ask for my approval" holds the order
     set_capital(ready, 1000)
     ready.fake.on("POST", PREVIEW_PATH, preview_body(value=1500.0))
     held = service.place(ready.desk_id, limit("BUY", 150, "10.00"), "idea", AGENT, db=ready.db)
@@ -467,6 +482,9 @@ def test_rejecting_sends_nothing_and_leaves_the_decision_rejected(ready):
 
 
 def test_a_decision_that_nobody_answers_expires_at_30_minutes_and_sends_nothing(ready, monkeypatch):
+    from broker_orders_support import ask_mode
+
+    ask_mode(ready)                                   # bug 1338: only a desk the owner put in "ask for my approval" holds the order
     set_capital(ready, 1000)
     ready.fake.on("POST", PREVIEW_PATH, preview_body(value=1500.0))
     first = service.place(ready.desk_id, limit("BUY", 150, "10.00"), "idea", AGENT, db=ready.db)
@@ -491,6 +509,9 @@ def test_a_decision_that_nobody_answers_expires_at_30_minutes_and_sends_nothing(
 
 
 def test_reading_the_log_and_the_decisions_sweeps_the_expired_ones(ready, monkeypatch):
+    from broker_orders_support import ask_mode
+
+    ask_mode(ready)                                   # bug 1338: only a desk the owner put in "ask for my approval" holds the order
     set_capital(ready, 1000)
     ready.fake.on("POST", PREVIEW_PATH, preview_body(value=1500.0))
     held = service.place(ready.desk_id, limit("BUY", 150, "10.00"), "idea", AGENT, db=ready.db)
@@ -515,10 +536,12 @@ def test_a_refusal_is_not_softened_when_the_owner_places_it_in_the_app(ready):
         service.place(ready.desk_id, limit(), "owner order", OWNER, db=ready.db)
 
 
-def test_a_limit_that_is_on_asks_the_owner_and_off_does_not(ready):
+def test_a_limit_that_is_on_refuses_and_off_does_not(ready):
     assert service.set_limits(ready.desk_id, {"max_order_pct": 5}, db=ready.db) == {"max_order_pct": 5.0, "guards": []}
     ready.fake.on("POST", PREVIEW_PATH, preview_body(value=800.0))                                    # 8% of 10,000
-    assert service.place(ready.desk_id, limit(), "t", AGENT, db=ready.db)["status"] == "needs_owner"
+    with pytest.raises(BrokerError) as refused:                                                       # bug 1338: the desk operates alone: the limit refuses
+        service.place(ready.desk_id, limit(), "t", AGENT, db=ready.db)
+    assert refused.value.code == "max_order_pct" and "5" in refused.value.message
     service.set_limits(ready.desk_id, {"max_order_pct": None}, db=ready.db)
     assert service.get_limits(ready.desk_id, db=ready.db) == {"guards": []}
     assert service.place(ready.desk_id, limit(), "t", AGENT, db=ready.db)["status"] == "sent"
@@ -541,7 +564,9 @@ def test_max_orders_per_day_counts_only_what_was_sent_today(ready, monkeypatch):
     ready.fake.on("GET", f"{ORDERS}/555", order_body(555))
     created(ready.fake, 556, f"{ORDERS}/555", "PUT")
     assert service.replace(ready.desk_id, 555, limit(), "2", AGENT, db=ready.db)["status"] == "replaced"      # a replace counts
-    assert service.place(ready.desk_id, limit(), "3", AGENT, db=ready.db)["status"] == "needs_owner"           # the third asks
+    with pytest.raises(BrokerError) as third:                                                                   # the third is refused (bug 1338)
+        service.place(ready.desk_id, limit(), "3", AGENT, db=ready.db)
+    assert third.value.code == "max_orders_per_day"
     assert service.preview(ready.desk_id, limit(), AGENT, db=ready.db)["rule"]["flags"] == ["max_orders_per_day"]
     with ready.db.read() as u:
         assert u.broker.count_sent_orders(ready.desk_id, "2000-01-01 00:00:00") == 2

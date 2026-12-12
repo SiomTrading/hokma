@@ -13,7 +13,7 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Sequence
 
 NULLISH = frozenset({"", "none", "n/a", "na", "null", "nil", "-", "--", "tbd", "unknown", "nan"})
 SUFFIX = {"k": 1e3, "m": 1e6, "mm": 1e6, "b": 1e9, "bn": 1e9, "t": 1e12}
@@ -251,3 +251,59 @@ def mark_unverified(text: str, snapshot: Any, *, tag: str = "[unverified]", **kw
         last = check.end
     out.append(text[last:])
     return "".join(out)
+
+
+# ---- numbers that are not measurements (bug 1316, shared with the debate: bug 1335) -------------------------------------------
+
+MAX_WINDOW = 400          # the longest window or period length that is not read as a measurement (SMA 200, 252 bars)
+
+# Source stays ASCII: the accented letters of the Spanish words are written as escapes (\u00f3 and the like).
+_MONTHS = (r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|"
+           r"ene(?:ro)?|feb(?:rero)?|mar(?:zo)?|abr(?:il)?|may(?:o)?|jun(?:io)?|jul(?:io)?|ago(?:sto)?|sep(?:tiembre)?|set(?:iembre)?|oct(?:ubre)?|nov(?:iembre)?|dic(?:iembre)?")
+# Only the name of an indicator with its period: a bare "average", "period" or "window" is not enough, its number can be a price or a count.
+_INDICATORS = (r"sma|ema|wma|vwma|rsi|atr|adx|cci|roc|mfi|macd|bb|bollinger|stoch(?:astic)?|donchian|keltner|moving averages?|"
+               r"medias? m[o\u00f3]vil(?:es)?")
+_PERIOD_UNITS = (r"days?|d[i\u00ed]as?|sessions?|sesi[o\u00f3]n|sesiones|bars?|barras?|velas?|candles?|weeks?|semanas?|months?|meses|mes|"
+                 r"years?|a[\u00f1n]os?|hours?|horas?|minutes?|minutos?")
+_NON_MEASUREMENT = re.compile(
+    r"(?P<date>\b(?:\d{1,2}(?:st|nd|rd|th)?\s+(?:de\s+)?(?:" + _MONTHS + r")\b(?:\s+(?:de|of|,)?\s*\d{4})?|(?:" + _MONTHS + r")\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?"
+    r"|(?:" + _MONTHS + r")\.?(?:\s+(?:de|of)?\s*)\d{4}|(?:Q[1-4]|[1-4]Q|FY|H[12])\s*'?\d{0,4}|\d{1,2}/\d{1,2}/\d{2,4}))"
+    r"|(?P<before>\b(?:" + _INDICATORS + r")\b\s*(?:de\s+|of\s+|\(\s*|-\s*|=\s*)?\d+(?:\s*(?:[,/&-]|y|and|e)\s*\d+)*)"
+    r"|(?P<after>\b\d+(?:\s*(?:[,/-]|y|and|e)\s*\d+)*[\s-]*(?:" + _PERIOD_UNITS + r")\b)", re.IGNORECASE)
+_YEAR = re.compile(r"(?:19|20)\d{2}")
+
+
+def non_measurement_spans(text: str) -> list[tuple[int, int]]:
+    """Spans of `text` whose numbers are not measurements: dates, quarters, indicator windows and lengths of a period."""
+    return [m.span() for m in _NON_MEASUREMENT.finditer(text)]
+
+
+def is_measurement(check: NumberCheck, spans: Sequence[tuple[int, int]]) -> bool:
+    """False for a year, a date part or the length of a window; a percentage or an amount of money is always a measurement."""
+    if check.unit in ("pct", "currency"):
+        return True
+    if _YEAR.fullmatch(check.raw.strip()):
+        return False
+    if abs(check.value) > MAX_WINDOW or "." in check.raw or "," in check.raw:      # a window is a whole, small number
+        return True
+    return not any(s <= check.start and check.end <= e for s, e in spans)
+
+
+def mark_measurements(text: str, known: Any, *, tag: str = UNVERIFIED_TAG) -> str:
+    """`text` with ` [unverified]` after each measurement that is not in `known`. Dates, years and window lengths are never marked."""
+    out, last = [], 0
+    spans = non_measurement_spans(text)
+    for item in check_text(text, known):
+        if item.status != "unverified" or not is_measurement(item, spans):
+            continue
+        out.append(text[last:item.end])
+        out.append(f" {tag}")
+        last = item.end
+    out.append(text[last:])
+    return "".join(out)
+
+
+def unverified_measurements(text: str, known: Any) -> list[NumberCheck]:
+    """The numbers of a free text that are measurements and are not in the evidence."""
+    spans = non_measurement_spans(text)
+    return [c for c in unverified_numbers(text, known) if is_measurement(c, spans)]

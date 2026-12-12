@@ -625,8 +625,8 @@ def evaluate(*, action: str, orders_enabled: bool, desk_status: str, account_ok:
             flags.append(("unpriced", t("broker.why.unpriced", symbols=symbols)))
 
     if flags:
-        return _result("needs_owner", flags[0][0], "; ".join(text for _code, text in flags),
-                       [code for code, _text in flags], **numbers)
+        return {**_result("needs_owner", flags[0][0], "; ".join(text for _code, text in flags),
+                          [code for code, _text in flags], **numbers), "texts": dict(flags)}
     return _result("auto", "ok", "", **numbers)
 
 

@@ -111,6 +111,9 @@ def _hold_xyz_with_a_plan(ready):
 
 
 def test_an_oco_of_exits_with_no_saved_plan_waits_for_the_owner(ready, monkeypatch):
+    from broker_orders_support import ask_mode
+
+    ask_mode(ready)                                   # bug 1338: only a desk in "ask for my approval" holds the order for the owner
     from hokma.exec import prefilter
 
     order = RECIPES["oco"]
@@ -242,5 +245,6 @@ def test_the_order_that_a_replace_is_changing_is_not_counted_twice_against_the_c
     answer = service.replace(ready.desk_id, 555, limit("BUY", 100, "9.00"), "same size", AGENT, db=ready.db)
     assert answer["status"] == "replaced"
     ready.fake.on("POST", ORDERS, (201, None, {"Location": ORDERS + "/557"}))
-    again = service.place(ready.desk_id, limit("BUY", 100, "9.00"), "a second one", AGENT, db=ready.db)
-    assert again["status"] == "needs_owner"          # a NEW order does count the open one: 900 + 900 > 1000
+    with pytest.raises(BrokerError) as again:        # a NEW order does count the open one: 900 + 900 > 1000 (bug 1338: refused with the reason, not held)
+        service.place(ready.desk_id, limit("BUY", 100, "9.00"), "a second one", AGENT, db=ready.db)
+    assert again.value.code == "capital"

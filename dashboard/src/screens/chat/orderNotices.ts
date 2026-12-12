@@ -56,7 +56,7 @@ export interface ApprovalCard {
   expires_at: string;
 }
 
-/** The mode of a desk: `ask` (every order of an agent asks the owner) or `auto` (level 3 with the default rule of the owner). */
+/** The mode of a desk: `auto` (the default: the orders of the agents go straight to the broker) or `ask` (the owner asked to approve every order). */
 export interface DeskMode {
   desk_id: number;
   level: number;
@@ -90,6 +90,7 @@ export const approvalApi = {
   approveAuto: (c: ApprovalCard) => api.post<{ status: string; why?: string }>(`/api/desks/${c.desk_id}/orders/pending/${c.decision_id}/approve-and-auto`, {}),
   mode: (deskId: number) => api.get<DeskMode>(`/api/desks/${deskId}/autonomy`),
   backToAsk: (deskId: number) => api.post<DeskMode>(`/api/desks/${deskId}/autonomy/ask`, {}),
+  goAlone: (deskId: number) => api.post<DeskMode>(`/api/desks/${deskId}/autonomy/auto`, {}),
 };
 
 export const noticeApi = {

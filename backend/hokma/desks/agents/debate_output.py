@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
-from hokma.desks.core.numbers import unverified_numbers
+from hokma.desks.core import numbers as numbers_module
 from hokma.desks.core.output import SchemaError, validate_schema
 from hokma.desks.core.signal import contains_execution_terms
 from hokma.llm.jsonx import LLMParseError, extract_json
@@ -33,6 +33,11 @@ class OutputError(DebateError):
     """An answer of an agent that does not validate. The message says which field and why."""
 
 
+class NumbersError(OutputError):
+    """An answer whose only fault is numbers without a source. It is asked again with the list; if it still comes back that way, the
+    numbers are marked `[unverified]` and the answer is kept (bug 1335), the same criterion as the analysts (bug 1316)."""
+
+
 # ---- snapshot references and numbers -------------------------------------------------------------------------------
 
 def resolve_ref(snapshot: Mapping[str, Any], ref: str) -> Any:
@@ -53,9 +58,26 @@ def resolve_ref(snapshot: Mapping[str, Any], ref: str) -> Any:
     return MISSING if node is None else node
 
 
+MAX_REPORT_EVIDENCE = 1500       # what the debaters read of each analyst report (the same cut as `debate.reports_block`)
+
+
+def evidence_of(snapshot: Any, reports: Mapping[str, Any] | None = None) -> Any:
+    """Where the numbers of the debate are looked up: the snapshot and the analyst reports the debater read. A number a report marked
+    `[unverified]` (or listed in its data gaps) is cut out first, so it is never evidence (bug 1322); a verified figure of a report counts."""
+    if not reports:
+        return snapshot
+    return [snapshot, {str(k): numbers_module.evidence_text(str(v)[:MAX_REPORT_EVIDENCE]) for k, v in reports.items()}]
+
+
 def check_numbers(texts: Sequence[str], snapshot: Any) -> list[str]:
-    """Numbers written in `texts` that are not in the snapshot. Empty means every number has a source."""
-    return [c.raw for c in unverified_numbers("\n".join(t for t in texts if t), snapshot)]
+    """Measurements written in `texts` that are not in `snapshot` (anything numbers_module.snapshot_values reads: a snapshot, a list of
+    sources). Dates, years and window lengths are not measurements and are not checked. Empty means every number has a source."""
+    return [c.raw for c in numbers_module.unverified_measurements("\n".join(t for t in texts if t), snapshot)]
+
+
+def mark_numbers(text: str, evidence: Any) -> str:
+    """`text` with ` [unverified]` after each measurement that has no source in `evidence`."""
+    return numbers_module.mark_measurements(text, evidence) if text else text
 
 
 @dataclass(frozen=True)
@@ -93,7 +115,7 @@ def _list(value: Any, where: str, *, minimum: int, maximum: int) -> list[Any]:
     return list(value)
 
 
-def _refs(value: Any, where: str, snapshot: Mapping[str, Any]) -> tuple[EvidenceRef, ...]:
+def _refs(value: Any, where: str, snapshot: Mapping[str, Any], mark: Callable[[str], str] = lambda x: x) -> tuple[EvidenceRef, ...]:
     items = _list(value, where, minimum=1, maximum=6)
     out: list[EvidenceRef] = []
     for index, item in enumerate(items):
@@ -103,16 +125,19 @@ def _refs(value: Any, where: str, snapshot: Mapping[str, Any]) -> tuple[Evidence
         ref = _text(item.get("ref"), f"{place}.ref", limit=160)
         if resolve_ref(snapshot, ref) is MISSING:
             raise OutputError(f"{place}.ref: {ref!r} is not in the snapshot; an objection or a claim without data is rejected")
-        out.append(EvidenceRef(ref, _text(item.get("note"), f"{place}.note", limit=300)))
+        out.append(EvidenceRef(ref, mark(_text(item.get("note"), f"{place}.note", limit=300))))
     return tuple(out)
 
 
-def _guard(texts: Sequence[str], snapshot: Mapping[str, Any]) -> None:
+def _guard(texts: Sequence[str], evidence: Any, *, lenient: bool = False) -> None:
     for body in texts:
         if (found := contains_execution_terms(body)) is not None:
             raise OutputError(f"an advocate does not decide or size anything; remove {found!r}")
-    if bad := check_numbers(texts, snapshot):
-        raise OutputError(f"numbers without a source (unverified): {', '.join(bad[:6])}; use only numbers that are in the snapshot")
+    if lenient:                                   # the numbers were already marked `[unverified]` in the texts
+        return
+    if bad := check_numbers(texts, evidence):
+        raise NumbersError(f"numbers without a source (unverified): {', '.join(bad[:6])}; use only numbers that are in the snapshot or in the analyst "
+                           "reports (not those marked [unverified]); dates, years and window lengths are free; leave out any other number you cannot source")
 
 
 def _object(data: Any, allowed: set[str], who: str) -> Mapping[str, Any]:
@@ -207,20 +232,24 @@ class BullOutput:
     side: str = "bull"
 
     @staticmethod
-    def from_dict(data: Any, *, snapshot: Mapping[str, Any], opening_turn: bool) -> "BullOutput":
+    def from_dict(data: Any, *, snapshot: Mapping[str, Any], opening_turn: bool, evidence: Any = None, lenient: bool = False) -> "BullOutput":
+        """`evidence` is where the numbers are looked up (the snapshot by default). With `lenient`, a number with no source is marked
+        `[unverified]` in the text instead of rejecting the answer."""
+        known = snapshot if evidence is None else evidence
+        mark = (lambda x: mark_numbers(x, known)) if lenient else (lambda x: x)
         body = _object(data, {"rebuttal", "points", "catalysts"}, "bull")
         _schema_check(body, BULL_SCHEMA, "bull")
-        rebuttal = _text(body.get("rebuttal"), "rebuttal", required=False)
+        rebuttal = mark(_text(body.get("rebuttal"), "rebuttal", required=False))
         _check_rebuttal(rebuttal, opening_turn)
         points = []
         for index, item in enumerate(_list(body.get("points"), "points", minimum=1, maximum=MAX_POINTS)):
             if not isinstance(item, Mapping) or set(item) - {"claim", "evidence"}:
                 raise OutputError(f"points[{index}]: expected an object with claim and evidence")
-            points.append(Point(_text(item.get("claim"), f"points[{index}].claim"), _refs(item.get("evidence"), f"points[{index}].evidence", snapshot)))
+            points.append(Point(mark(_text(item.get("claim"), f"points[{index}].claim")), _refs(item.get("evidence"), f"points[{index}].evidence", snapshot, mark)))
         _distinct([p.claim for p in points], "points")
-        catalysts = tuple(_text(c, "catalysts[]", limit=300) for c in _list(body.get("catalysts"), "catalysts", minimum=0, maximum=MAX_CATALYSTS))
+        catalysts = tuple(mark(_text(c, "catalysts[]", limit=300)) for c in _list(body.get("catalysts"), "catalysts", minimum=0, maximum=MAX_CATALYSTS))
         out = BullOutput(rebuttal, tuple(points), catalysts)
-        _guard(out.texts(), snapshot)
+        _guard(out.texts(), known, lenient=lenient)
         return out
 
     def texts(self) -> list[str]:
@@ -253,10 +282,13 @@ class BearOutput:
     side: str = "bear"
 
     @staticmethod
-    def from_dict(data: Any, *, snapshot: Mapping[str, Any], opening_turn: bool) -> "BearOutput":
+    def from_dict(data: Any, *, snapshot: Mapping[str, Any], opening_turn: bool, evidence: Any = None, lenient: bool = False) -> "BearOutput":
+        """Same as `BullOutput.from_dict`: `evidence` is where the numbers are looked up, `lenient` marks instead of rejecting."""
+        known = snapshot if evidence is None else evidence
+        mark = (lambda x: mark_numbers(x, known)) if lenient else (lambda x: x)
         body = _object(data, {"rebuttal", "concerns", "most_likely_failure", "would_disprove"}, "bear")
         _schema_check(body, BEAR_SCHEMA, "bear")
-        rebuttal = _text(body.get("rebuttal"), "rebuttal", required=False)
+        rebuttal = mark(_text(body.get("rebuttal"), "rebuttal", required=False))
         _check_rebuttal(rebuttal, opening_turn)
         concerns = []
         for index, item in enumerate(_list(body.get("concerns"), "concerns", minimum=3, maximum=3)):
@@ -266,9 +298,9 @@ class BearOutput:
             severity = item.get("severity")
             if severity not in SEVERITIES:
                 raise OutputError(f"{place}.severity: must be one of {SEVERITIES}")
-            concerns.append(Concern(_text(item.get("claim"), f"{place}.claim"), severity,
-                                    _refs(item.get("evidence"), f"{place}.evidence", snapshot),
-                                    _text(item.get("mitigation"), f"{place}.mitigation")))
+            concerns.append(Concern(mark(_text(item.get("claim"), f"{place}.claim")), severity,
+                                    _refs(item.get("evidence"), f"{place}.evidence", snapshot, mark),
+                                    mark(_text(item.get("mitigation"), f"{place}.mitigation"))))
         _distinct([c.claim for c in concerns], "concerns")
         failure = body.get("most_likely_failure")
         if not isinstance(failure, Mapping) or set(failure) - {"concern", "reason"}:
@@ -276,10 +308,10 @@ class BearOutput:
         position = failure.get("concern")
         if isinstance(position, bool) or not isinstance(position, int) or not 1 <= position <= 3:
             raise OutputError("most_likely_failure.concern: must be the position 1, 2 or 3 of one of the concerns")
-        reason = _text(failure.get("reason"), "most_likely_failure.reason")
-        disprove = tuple(_text(c, "would_disprove[]", limit=300) for c in _list(body.get("would_disprove"), "would_disprove", minimum=1, maximum=MAX_DISPROVE))
+        reason = mark(_text(failure.get("reason"), "most_likely_failure.reason"))
+        disprove = tuple(mark(_text(c, "would_disprove[]", limit=300)) for c in _list(body.get("would_disprove"), "would_disprove", minimum=1, maximum=MAX_DISPROVE))
         out = BearOutput(rebuttal, tuple(concerns), position, reason, disprove)
-        _guard(out.texts(), snapshot)
+        _guard(out.texts(), known, lenient=lenient)
         return out
 
     def texts(self) -> list[str]:
