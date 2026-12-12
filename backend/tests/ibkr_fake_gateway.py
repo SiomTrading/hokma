@@ -66,6 +66,7 @@ class IbkrFakeGateway:
         self.data_type_answer: int | None = None           # when set, the Gateway answers every stream with this type whatever was asked (3: no live permission)
         self.max_lines = 100
         self.denied: set[str] = set()                      # keys answered with error 354 (no market data permission)
+        self.denied_history: set[str] = set()              # keys whose historical bars are answered with error 162 (no market data permissions)
         self.mute_heartbeat = False                        # no answer to `reqCurrentTime`: the client must time out and reconnect
         self.refuse_orders: dict[str, int] = {}            # key -> error code answered to a new order (precaution, read-only...)
         self.requests_log: list[tuple[float, str, object]] = []
@@ -309,7 +310,9 @@ class IbkrFakeGateway:
         conn.market.pop(m.reqId, None)
 
     def _data_type(self) -> int:
-        return self.data_type_answer or self.market_data_type
+        """What a stream is answered with. `data_type_answer` forces it (3: the account has no subscription). Otherwise the account is subscribed: IBKR
+        answers live (1) both when type 1 and when type 3 (delayed where there is no subscription) was asked, as the real Gateway does."""
+        return self.data_type_answer or (1 if self.market_data_type == 3 else self.market_data_type)
 
     def _price_msg(self, req_id: int, field: str, value: float, size: float | None = None):
         tick = PB("TickPrice")()
@@ -381,6 +384,9 @@ class IbkrFakeGateway:
 
     def _on_HistoricalDataRequest(self, conn, m) -> None:
         key = self._key_of(m.contract)
+        if key in self.denied_history:
+            conn.send(4, self._error(m.reqId, 162, "Historical Market Data Service error message:No market data permissions for ARCA STK"))
+            return
         bars = self.histories.get(key)
         if bars is None:
             base = int(time.time()) // 60 * 60

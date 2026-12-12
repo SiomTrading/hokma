@@ -95,8 +95,7 @@ def check_agent_file(code: str, *, must_say: tuple[str, ...]) -> None:
     assert body.strip()[:80] in prompt and "Line SWO" in prompt and "## Skill:" not in prompt
     assert f"never goes above {min(inv.PROFILES[code].confidence_cap, 100)}" in prompt
     assert "## Confidence scale" in prompt and "Answer with one JSON object" in prompt
-    with pytest.raises(kit.AnalystKitError):
-        prompt_of(code, "DT")
+    assert "Line DT" in prompt_of(code, "DT")                                       # any analyst works on any desk
     for other in ("DT", "RF"):
         assert code not in {s.code for s in seats_for(other, None)}
 

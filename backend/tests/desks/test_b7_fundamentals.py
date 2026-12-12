@@ -66,9 +66,9 @@ def test_TA_04_in_swo_ezra_reads_point_in_time_statements_of_one_operation_and_a
 
 def test_TA_04_ezra_does_not_calculate_ratios_a_figure_the_module_did_not_return_is_unverified():
     _, result = run_ezra(report(summary="Return on equity is 18.5 percent and the value is 41.199999999999996."))
-    assert not result.valid and result.check.unverified == ("18.5",)
+    assert result.valid and result.check.unverified == ("18.5",) and "18.5 [unverified]" in result.report.summary     # text: marked, not rejected
     _, own_value = run_ezra(report(value=47.5))
-    assert not own_value.valid and any("47.5" in p for p in own_value.check.problems)
+    assert own_value.valid and own_value.check.unverified == ("47.5",) and "47.5 [unverified]" in own_value.report.summary
 
 
 def test_TA_04_a_thesis_without_the_evidence_against_it_does_not_validate():
@@ -86,8 +86,7 @@ def test_TA_04_ezra_gets_only_the_tools_of_his_role():
             box.call(other, {})
     blocked = box.call("quant_call", {"name": "options.vol_richness", "params": {}})
     assert not blocked.ok and blocked.error_kind == "blocked"
-    with pytest.raises(kit.AnalystKitError):
-        fund.system_prompt(line="SWC", desk_id=1, as_of=AS_OF)
+    assert "Line SWC" in fund.system_prompt(line="SWC", desk_id=1, as_of=AS_OF)               # any analyst works on any desk
 
 
 # ---- AFS-004 -------------------------------------------------------------------------------------------------------------
@@ -251,8 +250,7 @@ def test_OA_04_the_value_chain_section_is_in_the_prompt_of_ezra_and_only_in_mesa
         assert "## Value chain" not in other.system_prompt(line="SWO", desk_id=1, as_of=AS_OF)
     assert kit.load_seat_file("A06").lines == ("SWO", "LP")
     assert "## Value chain" in fund.system_prompt(line="LP", desk_id=1, as_of=AS_OF)
-    with pytest.raises(kit.AnalystKitError):
-        fund.system_prompt(line="DT", desk_id=1, as_of=AS_OF)
+    assert "Line DT" in fund.system_prompt(line="DT", desk_id=1, as_of=AS_OF)                  # any analyst works on any desk
 
 
 def test_OA_04_the_value_chain_is_an_instruction_of_the_analyst_without_code_or_execution_words():

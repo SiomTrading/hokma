@@ -148,10 +148,12 @@ def load(desk_id: int, symbol: str, as_of: datetime) -> CycleData:
     if "fundamentals" not in sections:
         problems.setdefault("fundamentals", _t("desks.cycle.snapshot_fundamentals_missing", symbol=symbol))
     given = {"symbol": symbol, "as_of": as_of.isoformat(), "sections": sections}
-    analysts = {key: AnalystInput(snapshot=given) for key in ("market", "fundamentals") if key not in problems}
+    # Ezra still reads what the provider does serve (his statement tools) and reports what is missing: his report names the gap, it is not absent
+    partial = {"fundamentals": problems["fundamentals"]} if "fundamentals" in problems else {}
+    analysts = {key: AnalystInput(snapshot=given) for key in ("market", "fundamentals") if key not in problems or key in partial}
     company = CompanyData(statements=statements, candles=bars, regime=None)
     return CycleData(analysts=analysts, company=company, bars=benchmark, snapshot={"market": sections.get("market"), "fundamentals": sections.get("fundamentals")},
-                     problems=problems)
+                     problems=problems, partial=partial)
 
 
 def _contract_id(symbol: str, row: Mapping[str, Any]) -> str:

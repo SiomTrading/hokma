@@ -104,7 +104,7 @@ def test_AFS_034_the_note_is_one_page_and_a_number_outside_the_evidence_is_unver
     _, long = grant_note(note(overnight=[{"position": "AAPL", "text": "x" * 590, "at": CUT}] * 6))
     assert not long.valid and any("one page" in p for p in long.check.problems)
     _, made_up = grant_note(note(opinions=[{"text": "AAPL rose 7.3 percent overnight.", "at": CUT}]))
-    assert not made_up.valid and "7.3" in made_up.check.unverified and "7.3 [unverified]" in made_up.text
+    assert made_up.valid and "7.3" in made_up.check.unverified and "7.3 [unverified]" in made_up.text          # text: marked, not rejected
     _, extra = grant_note({**note(), "size": 3})
     assert not extra.valid
 
@@ -144,10 +144,10 @@ def test_AFS_034_the_skill_is_english_matches_its_folder_and_is_in_the_manifest(
     assert problems == []
 
 
-def test_AFS_034_a_seat_file_that_does_not_carry_the_line_is_refused_so_no_skill_of_another_line_reaches_the_prompt(tmp_path):
+def test_AFS_034_a_seat_file_that_does_not_carry_the_line_still_serves_it_with_the_general_brief(tmp_path):
     root = build_kit(tmp_path / "kit", skills={"A15": ["morning-note"]}, lines={"A15": "SWC"})
-    with pytest.raises(kit.AnalystKitError):
-        mg.system_prompt("note", line="SWO", desk_id=1, as_of=AS_OF, kit_root=root)
+    general = mg.system_prompt("note", line="SWO", desk_id=1, as_of=AS_OF, kit_root=root)
+    assert "Line SWO" in general
     ok = mg.system_prompt("note", line="SWC", desk_id=1, as_of=AS_OF, kit_root=root)
     assert "## Skill: morning-note" in ok and "Line SWC" in ok
 
@@ -209,7 +209,7 @@ def test_TA_13_grant_has_only_his_tools_and_every_number_is_in_the_evidence():
     refused = mg.final_rating(asked, desk_id=1, as_of=AS_OF, symbol="AAPL", facts=final_facts())
     assert not refused.valid and any("exec_propose" in p for p in refused.check.problems)
     _, made_up = grant_final(final(summary="The case rests on a 63 percent chance."))
-    assert not made_up.valid and "63" in made_up.check.unverified and "[unverified]" in made_up.text
+    assert made_up.valid and "63" in made_up.check.unverified and "[unverified]" in made_up.text               # text: marked, not rejected
     _, bad = grant_final(final(rating="BUY"))
     assert not bad.valid and bad.degraded
 
@@ -310,7 +310,7 @@ def test_TA_43_a_reflection_about_an_order_that_is_not_in_the_facts_is_invalid_a
     out = mg.reflect(ScriptedChat(twice), desk_id=desk, as_of=AS_OF, settlements=[settlement(settled, fills)], db=db)
     assert not out.result.valid and any("two reflections" in p for p in out.result.check.problems)
     made_up = mg.reflect(ScriptedChat(reflection_reply(order, "The order made 87 percent.")), desk_id=desk, as_of=AS_OF, settlements=[settlement(settled, fills)], db=db)
-    assert not made_up.result.valid and "87" in made_up.result.check.unverified
+    assert made_up.result.valid and "87" in made_up.result.check.unverified
 
 
 def test_TA_43_grant_has_only_his_tools_when_he_reflects(world):
@@ -435,7 +435,7 @@ def test_CTS_024_the_answer_must_match_the_table_and_say_that_the_returns_are_ra
     assert not ask(postmortem_body(views=1, dominant="false_positive")).valid
     assert not ask(postmortem_body(views=1, raw_return_notice="These are profits.")).valid
     assert not ask(postmortem_body(views=1, source="A99")).valid
-    assert not ask(postmortem_body(views=1, summary="The gain was 99 percent.")).valid
+    assert "99 [unverified]" in ask(postmortem_body(views=1, summary="The gain was 99 percent.")).text         # text: marked, not rejected
     assert not ask(postmortem_body(views=1, change="raise")).valid
 
 

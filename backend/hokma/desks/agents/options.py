@@ -226,7 +226,8 @@ def render(value: dict) -> AnalystReport:
 
 SPEC = OutputSpec(SCHEMA, exempt_keys=frozenset({"window_days"}), id_keys=frozenset({"contract_id"}),
                   checks=(_no_sale_while_closed, _no_rich_or_cheap_without_threshold, _classification_is_the_one_of_the_module,
-                          _factors_of_the_reaction, _plan_before_entering, _multiplier_from_the_sheet, _classification_matches_the_gaps))
+                          _factors_of_the_reaction, _plan_before_entering, _multiplier_from_the_sheet, _classification_matches_the_gaps),
+                  required_gaps=lambda ctx, evidence: tuple(str(g) for g in (ctx.facts.get("known_gaps") or ())))
 AGENT = AnalystAgent(CODE, KEY, SPEC, render, guard_factory=structure_guard)
 
 system_prompt = AGENT.system_prompt

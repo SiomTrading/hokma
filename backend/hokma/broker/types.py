@@ -8,6 +8,9 @@ from decimal import Decimal
 from typing import Any
 
 
+ORDERS_DEFAULT_MARK = "orders_default_v189"      # in brokers.config: the 1.8.9 default (orders on) was applied once; the owner's later choice is never overwritten
+
+
 @dataclass(frozen=True, slots=True)
 class Capabilities:
     accounts: bool = True

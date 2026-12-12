@@ -457,7 +457,7 @@ async def ibkr_login(request: Request, x_hokma_token: str = Header(default=""), 
     return {"account_mask": mask}
 
 
-@router.put("/ibkr/mode", summary="Paper (port 4002) or Live (port 4001); Live needs confirm and leaves the orders switch off")
+@router.put("/ibkr/mode", summary="Paper (port 4002) or Live (port 4001); Live needs confirm and does not touch the orders switch")
 async def ibkr_mode(request: Request, x_hokma_token: str = Header(default=""), token: str = Query(default="")) -> dict:
     _guard(x_hokma_token, token)
     body = await _json(request)

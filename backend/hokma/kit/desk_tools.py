@@ -164,7 +164,7 @@ def desk_mandate_save(u, c, a: dict) -> str:
 
 @TOOLSET.tool("desk_cycle_run", "Queue one cycle of your SWO desk for one share: plan, analysts, company filter, debate, judge, trader, risk committee and sub-manager. It is the same door as desk_analysis_start (same limits: one live run per desk and share, two per desk, four in all, and the weekly budget of the desk). It answers at once with status queued and the run_id and does NOT wait: the app runs the cycle in its own process; read it later with desk_cycle_status. The cycle ends with a report and maybe one proposal. The level of the desk decides the rest: 1 only analyzes, 2 asks the owner, 3 sends under the rules the owner approved. The cycle never sends an order by itself and the proposal goes through the filter of the desk.", {
     "desk_id": _i("Desk id."), "symbol": _s("The share, for example AAPL."), "as_of": _s("Cut-off, ISO date or time, never in the future. Default now."),
-    "strategy": _s("Name of one strategy of the mandate, to run only that one.")}, ["desk_id", "symbol"], writes=True)
+    "strategy": _s("Name of one strategy of the mandate, to run only that one."), "with_options": {"type": "boolean", "description": "true ONLY when the owner asks for options in this analysis (talks about options, the chain, greeks, implied volatility or an options strategy): it adds Caleb, the options analyst. Default false: the analysis runs market, sentiment, news and fundamentals."}}, ["desk_id", "symbol"], writes=True)
 def desk_cycle_run(u, c, a: dict) -> str:
     from hokma.broker.service import BrokerError
     from hokma.desks.errors import DeskError
@@ -177,7 +177,7 @@ def desk_cycle_run(u, c, a: dict) -> str:
     if strategy is not None and (not isinstance(strategy, str) or not 1 <= len(strategy.strip()) <= 80):
         raise ToolError("bad_input", "strategy must be the name of a strategy of the mandate")
     try:
-        out = analysis.request(desk_id, symbol, strategy.strip() if strategy else None, as_of=cut)      # the cycle never runs in this process
+        out = analysis.request(desk_id, symbol, strategy.strip() if strategy else None, as_of=cut, with_options=a.get("with_options") is True)      # the cycle never runs in this process
     except DeskError as exc:
         raise _analysis_error(exc) from None
     except BrokerError as exc:
@@ -228,7 +228,7 @@ def _analysis_error(exc: Any) -> ToolError:
 
 
 @TOOLSET.tool("desk_analysis_start", "Analyze one share on your options desk with the whole team (plan, analysts, company filter, debate, judge, trader, risk committee and manager) and save the report of each agent. It is the same cycle as desk_cycle_run, opened from the Analysis panel's door: one live analysis per desk and share (two per desk and four in all), and the report stays in the list of analyses. It answers at once with the run_id and does NOT wait: the app runs the cycle and the owner sees every step arrive in the Analysis panel; read the result later with desk_analysis_get. The cycle sends no order; the level of the desk and the rules decide what follows. A desk that is not a stock options desk has no analysis.", {
-    "desk_id": _i("Desk id."), "symbol": _s("The share, for example AAPL."), "strategy": _s("Name of one strategy of the mandate, to analyze only with that one.")},
+    "desk_id": _i("Desk id."), "symbol": _s("The share, for example AAPL."), "strategy": _s("Name of one strategy of the mandate, to analyze only with that one."), "with_options": {"type": "boolean", "description": "true ONLY when the owner asks for options in this analysis (talks about options, the chain, greeks, implied volatility or an options strategy): it adds Caleb, the options analyst. Default false: the analysis runs market, sentiment, news and fundamentals."}},
     ["desk_id", "symbol"], writes=True)
 def desk_analysis_start(u, c, a: dict) -> str:
     from hokma.broker.service import BrokerError
@@ -237,7 +237,7 @@ def desk_analysis_start(u, c, a: dict) -> str:
 
     desk_id = _desk(c, a["desk_id"])
     try:
-        out = analysis.request(desk_id, _symbol(a["symbol"]), a.get("strategy"))
+        out = analysis.request(desk_id, _symbol(a["symbol"]), a.get("strategy"), with_options=a.get("with_options") is True)
     except DeskError as exc:
         raise _analysis_error(exc) from None
     except BrokerError as exc:

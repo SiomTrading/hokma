@@ -615,3 +615,21 @@ describe("load errors", () => {
   });
 
 });
+
+describe("the orders switch on the card of a real broker (1.8.9, bug 1315)", () => {
+  it("a connected crypto exchange shows \"Agents can trade in this account\" on, and turning it off sends the change to its broker", async () => {
+    await show();
+    const holder = await within(rowOf("coinbase")).findByTestId("conn-orders-crypto");
+    const toggle = within(holder).getByRole("switch", { name: t("desks.broker.schwab.ordersToggle") });
+    expect(toggle).toHaveAttribute("aria-checked", "true");
+    expect(within(holder).getByTestId("orders-risk")).toHaveTextContent(t("desks.broker.schwab.ordersRisk"));
+    await userEvent.click(toggle);
+    await waitFor(() => expect(backend.switchCalls).toEqual([{ id: 5, enabled: false }]));
+  });
+
+  it("a source that is not a broker (a data provider) shows no switch", async () => {
+    await show();
+    await within(rowOf("coinbase")).findByTestId("conn-orders-crypto");
+    expect(within(screen.getByTestId("connected-list")).getAllByRole("switch")).toHaveLength(1);
+  });
+});

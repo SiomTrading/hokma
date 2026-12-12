@@ -34,7 +34,7 @@ from hokma.i18n import t
 from hokma.market import options
 from hokma.market.cache import RateLimiter
 from hokma.market.catalog import SUGGESTIONS
-from hokma.market.errors import BAD_RESPONSE, NETWORK, RATE_LIMITED, UNKNOWN_SYMBOL, UPSTREAM, MarketError
+from hokma.market.errors import BAD_RESPONSE, NETWORK, NOT_ENTITLED, RATE_LIMITED, UNKNOWN_SYMBOL, UPSTREAM, MarketError
 from hokma.market.models import SymbolHit
 from hokma.market.symbols import FUTURE, classify
 from hokma.market.replay import ReplayFetcher
@@ -155,6 +155,8 @@ class ChartOut(BaseModel):
 def _message(code: str) -> str:
     if code == UNKNOWN_SYMBOL:
         return t("market.error.unknown_symbol")
+    if code == NOT_ENTITLED:
+        return t("market.error.not_entitled")
     if code == RATE_LIMITED:
         return t("market.error.rate_limited")
     if code == NETWORK:

@@ -143,13 +143,13 @@ describe("the row of Interactive Brokers", () => {
     expect(result).toHaveAttribute("data-ok", "false");
   });
 
-  it("Switch to Live asks first, says Orders stay off, and only then sends confirm", async () => {
+  it("Switch to Live asks first, says Orders stay on, and only then sends confirm", async () => {
     const row = await showWithIbkr();
     await waitFor(() => expect(within(row).getByTestId("conn-detail")).toHaveTextContent("Connected to Interactive Brokers"));
     await userEvent.click(within(row).getByRole("button", { name: t("connections.row.menu", { name: "Interactive Brokers" }) }));
     await userEvent.click(screen.getByRole("menuitem", { name: "Switch to Live" }));
     const ask = await screen.findByRole("alertdialog");
-    expect(within(ask).getByTestId("ibkr-live-confirm")).toHaveTextContent("Live sends real orders to account ••••0001. Orders stay off until you turn them on.");
+    expect(within(ask).getByTestId("ibkr-live-confirm")).toHaveTextContent("Live sends real orders to account ••••0001. Orders stay on; you turn them off on this screen, on the account card.");
     expect(backend.sent("PUT", "/ibkr/mode")).toHaveLength(0);
     await userEvent.click(within(ask).getByRole("button", { name: t("connections.row.cancel") }));
     expect(screen.queryByRole("alertdialog")).toBeNull();
@@ -213,7 +213,8 @@ describe("View account", () => {
     const orders = within(screen.getByTestId("ibkr-orders"));
     expect(orders.getByRole("rowheader", { name: "QQQ" })).toBeInTheDocument();
     expect(orders.getByText("WORKING")).toBeInTheDocument();
-    expect(screen.getByTestId("ibkr-readonly")).toHaveTextContent("Agents do not trade in it while orders are off in the Broker tab.");
+    const holder = await screen.findByTestId("conn-orders-ibkr");
+    expect(within(holder).getByRole("switch", { name: t("desks.broker.schwab.ordersToggle") })).toHaveAttribute("aria-checked", "true");
     expect(within(screen.getByTestId("ibkr-account-panel")).queryAllByRole("button")).toHaveLength(0);
     expect(document.body.innerHTML).not.toContain(ACCOUNT);
   });

@@ -38,7 +38,7 @@ def test_the_server_lists_every_promised_tool_and_nothing_to_approve(db):
                 "desk_list", "desk_show", "desk_create", "desk_dry_run", "desk_catalog_list", "desk_configure", "desk_money_set", "trash_move", "market_quote",
                 "market_candles", "options_chain", "company_profile", "company_news", "earnings_calendar", "earnings_surprises",
                 "basic_financials", "economic_calendar", "market_news", "watchlist_all", "today_show", "today_configure",
-                "broker_list", "account_create", "account_reset", "desk_add_test_account", "desk_add_demo_account", "desk_add_account", "desk_remove_account", "desk_bind_strategy", "desk_rule_propose", "desk_panel_add", "desk_panel_remove", "desk_calendar_show", "desk_strategies_suggest", "desk_option_detail", "desk_strategy_propose",
+                "broker_list", "orders_disable", "account_create", "account_reset", "desk_add_test_account", "desk_add_demo_account", "desk_add_account", "desk_remove_account", "desk_bind_strategy", "desk_rule_propose", "desk_panel_add", "desk_panel_remove", "desk_calendar_show", "desk_strategies_suggest", "desk_option_detail", "desk_strategy_propose",
                 "gmail_search", "gmail_read", "gmail_send",
                 "schwab_quotes", "schwab_quote", "schwab_option_chain", "schwab_expirations", "schwab_price_history",
                 "schwab_movers", "schwab_market_hours", "schwab_instruments", "schwab_instrument_by_cusip",

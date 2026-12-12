@@ -21,7 +21,7 @@ from pathlib import Path
 from hokma.core import tls
 from hokma.market import symbols as symbol_map
 from hokma.market.cache import DiskCache, RateLimiter
-from hokma.market.errors import BAD_RESPONSE, NETWORK, RATE_LIMITED, UNKNOWN_SYMBOL, UPSTREAM, MarketError
+from hokma.market.errors import BAD_RESPONSE, NETWORK, NOT_ENTITLED, RATE_LIMITED, UNKNOWN_SYMBOL, UPSTREAM, MarketError
 from hokma.market.intervals import of_seconds
 from hokma.market.models import TIMEFRAME_SECONDS, Candle, Series, SessionPeriod
 from hokma.market.providers import ProviderCatalog
@@ -35,6 +35,7 @@ MAX_BODY_BYTES = 16 * 1024 * 1024
 FRESH_FOR = {"1m": 20, "5m": 45, "15m": 90, "1h": 240, "1D": 900}
 FAIL_MEMORY = 30
 DENIED_MEMORY = 3600
+ENTITLEMENT_MEMORY = 300               # how long "this account has no subscription for that symbol" is remembered, so the next read says why and does not ask again
 # How far back each base asks (the longest the chart needs; Yahoo's own spans).
 SPAN_DAYS = {"1m": 7, "5m": 60, "15m": 60, "1h": 730, "1D": 3650}
 COINBASE_PAGE = 300
@@ -334,6 +335,8 @@ def _ibkr(fetch: HttpGet, secret: str, symbol: str, asset: str, base: str, now: 
     except MarketError:
         raise
     except ibkr_session.SessionError as error:
+        if error.code == "not_entitled":                            # IBKR knows the asset and the account has no subscription for it: say so, never "no data"
+            raise MarketError(NOT_ENTITLED, 403) from None
         raise MarketError(UNKNOWN_SYMBOL if error.code == "unknown_contract" else UPSTREAM, 404 if error.code == "unknown_contract" else 502) from None
     except Exception:                                                # noqa: BLE001  (not live, a timeout, a drop: skipped for a while)
         raise MarketError(UPSTREAM, 502) from None
@@ -386,6 +389,7 @@ class ConnectedSource:
                           {"alpaca": 150, "coinbase": 240, "finnhub": 50, "schwab": 100, "ibkr": 20}.items()}
         self._memory: dict[tuple, float] = {}              # (provider, symbol, base) -> epoch until which it is skipped
         self._denied: dict[str, float] = {}                # provider -> epoch until which its refusal is remembered
+        self._no_subscription: dict[tuple, float] = {}     # (provider, symbol) -> epoch until which the lack of a subscription is remembered
 
     # ---- what the chain is made of ----
 
@@ -484,7 +488,8 @@ class ConnectedSource:
     def history(self, symbol: str, timeframe: str, allowed: Allowed = None) -> Series:
         self._ready()
         asset = symbol_map.classify(symbol)
-        for pid in self.providers_for(symbol, allowed):
+        asked = self.providers_for(symbol, allowed)
+        for pid in asked:
             try:
                 series = self._from(pid, symbol, asset, timeframe)
             except (MarketError, Denied):
@@ -492,6 +497,8 @@ class ConnectedSource:
             if series is not None:
                 return series
         if asset in EXCLUSIVE_CLASSES and self.broker_for(asset) is not None:
+            if any(self._no_subscription.get((pid, symbol), 0) > self._clock() for pid in asked):
+                raise MarketError(NOT_ENTITLED, 403)  # the broker is the source and the account has no subscription for the asset
             raise MarketError(UPSTREAM, 502)          # the broker is the source and gave nothing: no other source, not even Yahoo
         return self.fallback.history(symbol, timeframe)
 
@@ -516,8 +523,10 @@ class ConnectedSource:
             except Denied:
                 self._denied[pid] = now + DENIED_MEMORY
                 raise
-            except MarketError:
+            except MarketError as error:
                 self._memory[(pid, symbol, base)] = now + FAIL_MEMORY
+                if error.code == NOT_ENTITLED:
+                    self._no_subscription[(pid, symbol)] = now + ENTITLEMENT_MEMORY
                 if not cached:
                     raise
                 candles, fetched_at, stale = _load(cached[1]), cached[0], True      # the last answer, marked stale

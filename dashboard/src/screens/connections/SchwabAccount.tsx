@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Button, IconButton, Loading, Modal } from "@/design";
 import { useI18n } from "@/i18n";
 import { connectionErrorText, schwabApi } from "./api";
+import { BrokerOrdersSwitch } from "./BrokerOrdersSwitch";
 import type { SchwabAccountEntry, SchwabAccountPanel, SchwabMoney, SchwabOrder, SchwabPosition } from "./types";
 
 const DASH = "-";
@@ -70,11 +71,7 @@ export function SchwabAccount() {
 
   return (
     <div className="conn-account" data-testid="schwab-account-panel">
-      {panel ? (
-        <p className="p conn-note" data-testid="schwab-readonly">
-          {t(panel.orders_enabled === true ? "connections.schwab.trading" : "connections.schwab.readOnly")}
-        </p>
-      ) : null}
+      {panel ? <BrokerOrdersSwitch kind="schwab" /> : null}
       {error ? (
         <div className="conn-failure">
           <p className="conn-error" role="alert" data-testid="schwab-account-error">

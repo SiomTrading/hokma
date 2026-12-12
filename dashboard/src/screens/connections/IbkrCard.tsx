@@ -213,7 +213,7 @@ interface ConfirmProps {
   onCancel: () => void;
 }
 
-/** "Switch to Live": says what Live does and asks first. Real orders stay off until the owner turns them on. */
+/** "Switch to Live": says what Live does and asks first. The orders switch stays as it is (on by default). */
 export function IbkrLiveConfirm({ mask, busy, error, onConfirm, onCancel }: ConfirmProps) {
   const { t } = useI18n();
   const tail = last4(mask);
@@ -241,7 +241,7 @@ export function IbkrLiveConfirm({ mask, busy, error, onConfirm, onCancel }: Conf
   );
 }
 
-/** Changes the mode. Live needs `confirm: true`; the engine leaves the orders switch off. */
+/** Changes the mode. Live needs `confirm: true`; the engine does not touch the orders switch. */
 export async function applyMode(mode: IbkrMode): Promise<IbkrMode> {
   const answer = await ibkrApi.setMode(mode, mode === "live" ? true : undefined);
   return answer.mode;

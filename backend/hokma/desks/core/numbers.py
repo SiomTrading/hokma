@@ -219,6 +219,23 @@ def check_text(text: str, snapshot: Any, *, rel_tol: float = 1e-6, ignore_below:
     return checks
 
 
+UNVERIFIED_TAG = "[unverified]"
+_TAGGED = re.compile(r"\s*\[unverified\]")
+
+
+def evidence_text(text: str) -> str:
+    """`text` as evidence for the numbers of whoever reads it next: the numbers a report marked `[unverified]` are cut out, and so are the
+    lines that list what is missing (`Data gaps:`). A number that the report itself did not verify never becomes evidence for another agent."""
+    kept = "\n".join(line for line in text.split("\n") if not line.lstrip().lower().startswith("data gaps:"))
+    out, last = [], 0
+    for match in _NUMBER.finditer(kept):
+        if _TAGGED.match(kept, match.end()) or _TAGGED.match(kept, match.start() + len(match.group(0).rstrip())):
+            out.append(kept[last:match.start()])
+            last = match.end()
+    out.append(kept[last:])
+    return "".join(out)
+
+
 def unverified_numbers(text: str, snapshot: Any, **kwargs: Any) -> list[NumberCheck]:
     return [c for c in check_text(text, snapshot, **kwargs) if c.status == "unverified"]
 

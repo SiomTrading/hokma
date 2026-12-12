@@ -181,6 +181,30 @@ class Handlers:
     on_account_activity: Callable[[str], None] = lambda account: None
 
 
+NO_PERMISSION_CODES = frozenset({354, 10089, 10186})     # 354 not subscribed, 10089 needs an additional subscription, 10186 not subscribed and delayed not enabled
+DENIAL_WINDOW = 120.0                                    # seconds a refusal waits for the request it belongs to
+
+
+class NotEntitled(Exception):
+    """IBKR answered a request of this account with "no market data permission" (code 354, 10089, 10186 or 162 with permissions in its text). `code`
+    is the number of IBKR, never its text."""
+
+    def __init__(self, code: int) -> None:
+        super().__init__(f"ibkr code {code}")
+        self.code = code
+
+
+def is_no_permission(code: int, text: str) -> bool:
+    """162 is also "HMDS query returned no data": only the one that talks of permissions is a missing subscription."""
+    return code in NO_PERMISSION_CODES or (code == 162 and "permission" in (text or "").lower())
+
+
+def _contract_key(contract: Any) -> Any:
+    if contract is None:
+        return None
+    return int(getattr(contract, "conId", 0) or 0) or getattr(contract, "symbol", None) or None
+
+
 @dataclass
 class _Line:
     ticker: Any
@@ -198,6 +222,7 @@ class Link:
         self._bars: dict[int, Any] = {}                        # id(bars) -> bars
         self._orders: set[int] = set()
         self._last_error: dict[int, int] = {}
+        self._denials: list[tuple[float, int, Any]] = []        # (monotonic time, code, contract key or None) of the refusals for lack of permission
         ib = self._ib
         ib.disconnectedEvent += lambda: self.handlers.on_disconnected()
         ib.errorEvent += self._on_error
@@ -251,8 +276,14 @@ class Link:
 
     async def bars(self, spec: rec.ContractSpec, duration: str, bar_size: str, what: str, use_rth: bool, keep_up_to_date: bool,
                    end: str = "", timeout: float = 60.0) -> tuple[object, tuple[rec.BarRecord, ...]]:
+        started = time.monotonic()
         series = await self._ib.reqHistoricalDataAsync(to_contract(spec), end, duration, bar_size, what, use_rth, 2, keep_up_to_date,
                                                       (), timeout)
+        if not series:                                         # no bars and a refusal for lack of permission while it ran: that is the reason
+            wanted = int(spec.con_id or 0) or spec.symbol
+            denial = next((d for d in reversed(self._denials) if d[0] >= started and d[2] in (None, wanted)), None)
+            if denial is not None:
+                raise NotEntitled(denial[1])
         if series is None:
             return series, ()
         if keep_up_to_date:
@@ -400,6 +431,10 @@ class Link:
     def _on_error(self, req_id: int, code: int, text: str, contract) -> None:
         if req_id >= 0 and self.knows_order(req_id):
             self._last_error[req_id] = code
+        if req_id >= 0 and is_no_permission(code, text):
+            now = time.monotonic()
+            self._denials = [d for d in self._denials if now - d[0] < DENIAL_WINDOW][-32:]
+            self._denials.append((now, code, _contract_key(contract)))
         self.handlers.on_error(req_id, code, text)
 
     def _on_stream_error(self, stream, code: int, text: str, ended: bool) -> None:

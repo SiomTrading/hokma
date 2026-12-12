@@ -789,14 +789,32 @@ def _no_chief(c: Caller) -> None:
         raise LookupError("a desk chief cannot change brokers or accounts")
 
 
+def _orders_hint(broker: dict, t) -> str | None:
+    """For a real broker whose orders are off: where the owner turns them on (no agent can). None otherwise."""
+    return t("broker.orders_where") if broker["kind"] != "sim" and not broker.get("orders_enabled") else None
+
+
 def broker_list(u, c: Caller, a: dict) -> str:
     """Brokers with their costs and, for each, its accounts with the balance (none means the broker cannot tell)."""
     from hokma.broker import service
 
+    from hokma.i18n import t
+
     out = _broker_call(service.list_brokers)
     for b in out:
         b["accounts"] = _broker_call(service.list_accounts, b["id"])
+        hint = _orders_hint(b, t)
+        if hint:
+            b["orders_hint"] = hint
     return _dump(out)
+
+
+def orders_disable(u, c: Caller, a: dict) -> str:
+    """Turn the orders OFF of a real broker (or of all of them). It only lowers the risk, so it needs no permission prompt. There is no tool to turn
+    them on: an agent never enables itself, the owner does it in Connections."""
+    from hokma.broker import service
+
+    return _dump(_broker_call(service.disable_orders, a.get("broker_id")))
 
 
 def account_create(u, c: Caller, a: dict) -> str:
@@ -1010,7 +1028,9 @@ def _own_desk_only(c: Caller, desk_id: Any) -> None:
 
 
 def order_preview(u, c: Caller, a: dict) -> str:
-    """Schwab's previewOrder with the whole order, and what the desk rules would say. Nothing is sent."""
+    """Previews the order in the broker account of the desk (Schwab previewOrder, IBKR whatIfOrder, the value at its own prices in Alpaca) and
+    what the desk rules would say. Nothing is sent. The order is always the OrderRequest; Hokma writes it in the neutral order of an outside
+    broker (hokma.broker.order_shape) and a refusal says which field or rule failed."""
     from hokma.broker import service
 
     _own_desk_only(c, a["desk_id"])
@@ -1130,9 +1150,14 @@ def _order_request_schema() -> tuple[dict[str, Any], dict[str, Any]]:
 
 
 ORDER_SCHEMA, ORDER_DEFS = _order_request_schema()
-ORDER_ARG = {**ORDER_SCHEMA, "description": "The OrderRequest of the Schwab Trader API (REF B.1), every field and enum: "
-             "orderType, session, duration, orderStrategyType, orderLegCollection, price, stopPrice, "
-             "complexOrderStrategyType, childOrderStrategies for a TRIGGER or an OCO."}
+ORDER_ARG = {**ORDER_SCHEMA, "description": "The order, in the one shape every broker of the desk takes (the OrderRequest, REF B.1; Hokma "
+             "writes it in the form of the broker of the desk): orderType, session, duration, orderStrategyType, orderLegCollection, "
+             "price, stopPrice, complexOrderStrategyType, childOrderStrategies for a TRIGGER or an OCO. Example, buy 1 share of VOO at "
+             "a limit of 520: {\"orderStrategyType\": \"SINGLE\", \"session\": \"NORMAL\", \"duration\": \"DAY\", \"orderType\": "
+             "\"LIMIT\", \"price\": 520, \"orderLegCollection\": [{\"instruction\": \"BUY\", \"quantity\": 1, \"instrument\": "
+             "{\"symbol\": \"VOO\", \"assetType\": \"EQUITY\"}}]}. For IBKR, Alpaca, crypto and SiomTrading Futures the order is one "
+             "SINGLE order of shares, ETFs or options (a stop or a target goes as an order of its own); the answer names the field "
+             "that failed."}
 WRITE_ORDER = ("Places, replaces or cancels a REAL-MONEY order in the broker account of the desk through Hokma. Hokma "
                "previews it first and asks the owner when the desk rules say so.")
 REASON = {"type": "string", "minLength": 1, "maxLength": 2000, "description": "Why, 1 to 2000 characters. It goes to the order log."}
@@ -1453,7 +1478,7 @@ Handler = Callable[[Any, Caller, dict], str]
 NO_UNIT = {"ips_compute", "ips_save", "project_create", "agent_save", "skill_save", "skill_install", "desk_list", "desk_show",
          "desk_create", "desk_dry_run", "desk_catalog_list", "desk_configure", "desk_money_set", "desk_rule_propose", "desk_panel_add", "desk_panel_remove", "desk_calendar_show", "desk_strategies_suggest", "desk_option_detail", "desk_strategy_propose", "market_quote", "market_candles", "options_chain", "company_profile", "company_news",
          "earnings_calendar", "earnings_surprises", "basic_financials", "economic_calendar", "market_news",
-         "watchlist_all", "today_show", "today_configure", "broker_list", "account_create", "account_reset",
+         "watchlist_all", "today_show", "today_configure", "broker_list", "orders_disable", "account_create", "account_reset",
          "desk_add_test_account", "desk_add_demo_account", "desk_add_account", "desk_remove_account", "desk_bind_strategy", "gmail_search", "gmail_read", "gmail_send", "decision_list"} | {
     "order_preview", "order_place", "order_replace", "order_cancel", "order_status", "order_list", "position_list",
     "order_log"} | {
@@ -1732,6 +1757,11 @@ TOOLS: dict[str, tuple[str, dict[str, Any], list[str], Handler, bool]] = {
                          [], today_configure, True),
     "broker_list": ("Brokers and their accounts. Each broker has its costs (commission, slippage_bps) and each account "
                     "its cash and equity (null when the broker cannot tell), the desk it serves and as_of. Read only.", {}, [], broker_list, False),
+    "orders_disable": ("Turn the orders OFF of a real broker (the broker_id of broker_list) or, without broker_id, of every real broker. Use it when the owner asks to stop "
+                       "all trading through a broker. It does not ask for permission because it only lowers the risk. It cannot turn them on: if the owner asks "
+                       "for that, or an order is refused with orders_off, say that the owner turns them on in Connections, on the account card, with the switch "
+                       "'Agents can trade in this account'. Returns the brokers as they are now.",
+                       {"broker_id": _i("Broker id (see broker_list); without it, every real broker.")}, [], orders_disable, True),
     "account_create": ("Create an account with capital. The owner is asked for permission first and sees these "
                        "values: propose them in the chat before you call. broker_id defaults to the first broker. "
                        "capital is a whole number from 100 to 1,000,000,000 (USD). Returns the account.", {
@@ -1909,7 +1939,8 @@ TOOLS: dict[str, tuple[str, dict[str, Any], list[str], Handler, bool]] = {
         "agent": _s("Slug of an agent of the desk, with model."),
         "model": _s("haiku, sonnet or opus; with agent.", enum=["haiku", "sonnet", "opus"])}, ["desk_id"],
                        desk_configure, True),
-    "order_preview": ("Previews an order in the broker account of the desk (Schwab previewOrder) without sending it: the "
+    "order_preview": ("Previews an order in the broker account of the desk without sending it (the broker's own preview when it has "
+                      "one: Schwab previewOrder, IBKR whatIfOrder with the margin change and the commission): the "
                       "validation result (rejects, reviews, warns, alerts), the commission and the balance after the order, "
                       "and what the rules of the desk would say about it (sends on its own, needs the owner, or refused). "
                       "Use it before order_place for any order you are not sure about. Read only.",
@@ -1917,7 +1948,7 @@ TOOLS: dict[str, tuple[str, dict[str, Any], list[str], Handler, bool]] = {
     "order_place": (WRITE_ORDER, {"desk_id": _i("Desk id (see desk_list)."), "order": ORDER_ARG, "reason": REASON},
                     ["desk_id", "order", "reason"], order_place, True),
     "order_replace": (WRITE_ORDER, {
-        "desk_id": _i("Desk id (see desk_list)."), "order_id": _id("The open order to replace (see order_list). Schwab gives the "
+        "desk_id": _i("Desk id (see desk_list)."), "order_id": _id("The open order to replace (see order_list). The broker may give the "
                                                                    "replacement a new id."),
         "order": ORDER_ARG, "reason": REASON}, ["desk_id", "order_id", "order", "reason"], order_replace, True),
     "order_cancel": (WRITE_ORDER, {"desk_id": _i("Desk id (see desk_list)."), "order_id": _id("The open order to cancel."),

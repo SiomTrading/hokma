@@ -2,6 +2,7 @@
 import ast
 import importlib.util
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -62,18 +63,17 @@ def test_the_profile_of_an_analyst_holds_no_sizing_exit_or_timing_words_TA_41(co
 
 
 @pytest.mark.parametrize("code,line", [("A01", "DT"), ("A01", "RF"), ("A06", "SWC"), ("A07", "LP"), ("A04", "DT"), ("A02", "RF")])
-def test_a_line_that_the_file_does_not_carry_is_refused_so_no_skill_of_another_line_enters_TA_41(code, line):
-    with pytest.raises(kit.AnalystKitError):
-        MODULES[code].system_prompt(line=line, desk_id=1, as_of=AS_OF)
+def test_a_line_that_the_file_does_not_carry_is_served_with_the_general_brief_of_the_role_TA_41(code, line):
+    assert f"## Line\nLine {line}" in MODULES[code].system_prompt(line=line, desk_id=1, as_of=AS_OF)     # any analyst works on any desk
 
 
-def test_a_file_edited_to_lose_the_swo_line_is_refused_TA_41(tmp_path):
+def test_a_file_edited_to_lose_the_swo_line_still_works_on_a_swo_desk_TA_41(tmp_path):
     root = tmp_path / "desk"
     (root / "agents").mkdir(parents=True)
     text = (KIT.parent / "agents" / "market-analyst.md").read_text(encoding="utf-8").replace("lines: [SWC, SWO, LP]", "lines: [SWC, LP]")
     (root / "agents" / "market-analyst.md").write_text(text, encoding="utf-8")
-    with pytest.raises(kit.AnalystKitError):
-        market.system_prompt(line="SWO", desk_id=1, as_of=AS_OF, kit_root=root)
+    shutil.copytree(KIT / "skills", root / "skills")
+    assert "Line SWO" in market.system_prompt(line="SWO", desk_id=1, as_of=AS_OF, kit_root=root)    # any analyst works on any desk
 
 
 def test_a_skill_that_the_file_names_but_the_kit_lacks_is_refused_TA_41(tmp_path):
@@ -150,8 +150,8 @@ def test_the_answer_check_rejects_order_fields_and_unverified_numbers_TA_37():
     flat = {**base, "trend": {"daily": "unknown", "weekly": "unknown"}}
     assert kit.check_value(flat, spec, ctx, evidence).valid
     assert not kit.check_value({**flat, "stop_loss": 10}, spec, ctx, evidence).valid
-    bad = kit.check_value({**flat, "summary": "Close 731.5."}, spec, ctx, evidence)
-    assert not bad.valid and bad.unverified == ("731.5",)
+    marked = kit.check_value({**flat, "summary": "Close 731.5."}, spec, ctx, evidence)
+    assert marked.valid and marked.unverified == ("731.5",)                   # free text: the figure is marked [unverified], the report is not rejected
     assert not kit.check_value({**flat, "summary": "Wait for the entry price."}, spec, ctx, evidence).valid
 
 

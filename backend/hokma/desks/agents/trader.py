@@ -426,7 +426,7 @@ class TradeContext:
 
 def snapshot_of(ctx: TradeContext) -> dict[str, Any]:
     """What the model was given, as the snapshot the numbers of its answer are checked against."""
-    return {"symbol": ctx.underlying, "verdict": ctx.verdict[:MAX_VERDICT_CHARS], "reports": dict(ctx.reports),
+    return {"symbol": ctx.underlying, "verdict": numbers_module.evidence_text(ctx.verdict[:MAX_VERDICT_CHARS]), "reports": {k: numbers_module.evidence_text(v) for k, v in ctx.reports.items()},
             "quotes": {cid: {"bid": str(q.bid), "ask": str(q.ask)} for cid, q in ctx.quotes.items()},
             "limits": _plain(ctx.limits), "mandate": ctx.mandate_summary}
 

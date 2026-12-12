@@ -53,21 +53,28 @@ describe("the View account panel", () => {
     expect(orders.getByText("$400.25")).toBeInTheDocument();
   });
 
-  it("with the orders switch off it says agents do not trade in the account, and has no button to send, change or cancel an order", async () => {
+  it("shows the orders switch of the account card, on since the broker was connected, with its line of risk and no order button", async () => {
     renderWithApp(<SchwabAccount />);
     await screen.findByTestId("schwab-account-A1");
-    expect(screen.getByTestId("schwab-readonly")).toHaveTextContent("Hokma reads your Schwab account. Agents do not trade in it while orders are off in the Broker tab.");
+    const holder = await screen.findByTestId("conn-orders-schwab");
+    expect(within(holder).getByRole("switch", { name: t("desks.broker.schwab.ordersToggle") })).toHaveAttribute("aria-checked", "true");
+    expect(within(holder).getByTestId("orders-risk")).toHaveTextContent(t("desks.broker.schwab.ordersRisk"));
+    expect(screen.getByTestId("schwab-account-panel").textContent).not.toMatch(/Broker tab|\b(buy now|sell now|place order|cancel order|replace order)\b/i);
     expect(within(screen.getByTestId("schwab-account-panel")).queryAllByRole("button")).toHaveLength(0);
-    expect(screen.getByTestId("schwab-account-panel").textContent).not.toMatch(/\b(buy now|sell now|place order|cancel order|replace order)\b/i);
   });
 
-  it("with the orders switch on it says the agents trade in it with real money, and still has no order button", async () => {
-    backend.account = { ...ACCOUNT_PANEL, orders_enabled: true };
+  it("the owner turns the orders off from the card: PUT /api/brokers/{id}/orders-enabled with enabled false", async () => {
+    renderWithApp(<SchwabAccount />);
+    await userEvent.click(await screen.findByRole("switch", { name: t("desks.broker.schwab.ordersToggle") }));
+    await waitFor(() => expect(backend.switchCalls).toEqual([{ id: 2, enabled: false }]));
+    await waitFor(() => expect(screen.getByRole("switch", { name: t("desks.broker.schwab.ordersToggle") })).toHaveAttribute("aria-checked", "false"));
+  });
+
+  it("when no broker of the kind exists yet, the card shows no switch", async () => {
+    backend.brokers = [];
     renderWithApp(<SchwabAccount />);
     await screen.findByTestId("schwab-account-A1");
-    expect(screen.getByTestId("schwab-readonly")).toHaveTextContent(t("connections.schwab.trading"));
-    expect(screen.getByTestId("schwab-readonly")).toHaveTextContent("The desk's bots and the entries you approve trade real money in this account, within the desk rules.");
-    expect(within(screen.getByTestId("schwab-account-panel")).queryAllByRole("button")).toHaveLength(0);
+    expect(screen.queryByTestId("conn-orders-schwab")).toBeNull();
   });
 
   it("shows no hash and no number of account: only the account_ref's mask", async () => {

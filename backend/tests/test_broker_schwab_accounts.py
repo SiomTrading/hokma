@@ -110,10 +110,10 @@ def ids(db):
 # ---------------------------------------------------------------------------------------------------- the alta
 
 
-def test_connecting_schwab_creates_the_broker_off_and_one_account_per_schwab_account(linked, keys):
+def test_connecting_schwab_creates_the_broker_on_and_one_account_per_schwab_account(linked, keys):
     with linked.read() as u:
         broker = schwab_broker(u)
-        assert (broker.name, broker.config) == ("Schwab", {"orders_enabled": False})
+        assert (broker.name, broker.config) == ("Schwab", {"orders_enabled": True, "orders_default_v189": True})      # 1.8.9: on at connection
         rows = u.broker.list_accounts(broker.id)
         # both nicknames are the same in user_preference.json: the second one takes its mask
         assert [(a.name, a.initial_capital, a.status) for a in rows] == [
@@ -316,7 +316,7 @@ def listed(client):
 
 def test_brokers_list_capabilities_the_switch_and_per_account_can_reset_and_mask(client):
     brokers = listed(client)
-    assert brokers["schwab"]["orders_enabled"] is False and brokers["sim"]["orders_enabled"] is False
+    assert brokers["schwab"]["orders_enabled"] is True and brokers["sim"]["orders_enabled"] is False
     assert brokers["schwab"]["capabilities"] == {"accounts": True, "reset": False, "orders": True, "positions": True}
     assert brokers["sim"]["capabilities"]["orders"] is True
     accounts_ = client.get(f"/api/brokers/{brokers['schwab']['id']}/accounts").json()["accounts"]
@@ -367,10 +367,10 @@ def test_the_connections_panel_carries_the_orders_switch(client, fake):
         url, auth = "/api/connections/schwab/account", {"X-Hokma-Token": SESSION_TOKEN}
         first = c.get(url, headers=auth)
         assert first.status_code == 200, first.text
-        assert first.json()["orders_enabled"] is False
-        client.put(f"/api/brokers/{schwab}/orders-enabled", json={"enabled": True})
+        assert first.json()["orders_enabled"] is True
+        client.put(f"/api/brokers/{schwab}/orders-enabled", json={"enabled": False})
         body = c.get(url, headers=auth).json()
-        assert body["orders_enabled"] is True and body["accounts"]
+        assert body["orders_enabled"] is False and body["accounts"]
 
 
 # ------------------------------------------------------------------------------ no identifier anywhere

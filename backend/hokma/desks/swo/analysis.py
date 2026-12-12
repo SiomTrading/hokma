@@ -155,7 +155,7 @@ def _symbol_of(u, row: Mapping[str, Any]) -> str | None:
     return (json.loads(point["state_json"]).get("state") or {}).get("symbol")
 
 
-def _open(desk_id: int, sym: str, chosen: str | None, cut: datetime, requested: bool, db: Database) -> int:
+def _open(desk_id: int, sym: str, chosen: str | None, cut: datetime, requested: bool, db: Database, with_options: bool = False) -> int:
     """Open the record of the run, refusing in the same transaction when it would pass a limit: the same asset on this desk already goes
     (`analysis_running`), this desk has `MAX_PER_DESK` runs or the app has `MAX_TOTAL` (`analysis_busy`). The count reads the records, so it
     holds for every process that opens runs (the panel's door in the app, the chat tools in the tool server)."""
@@ -175,7 +175,7 @@ def _open(desk_id: int, sym: str, chosen: str | None, cut: datetime, requested: 
             raise DeskError("analysis_busy", 409, scope="total", limit=MAX_TOTAL)
 
     return runs.begin(desk_id, graph.KIND, signature=graph.cycle_signature(desk_id, sym, cut), entries={
-        "symbol": sym, "as_of": cut.isoformat(), "strategy": chosen, "requested": requested}, guard=guard, db=db)
+        "symbol": sym, "as_of": cut.isoformat(), "strategy": chosen, "requested": requested, "with_options": with_options}, guard=guard, db=db)
 
 
 def assert_budget(desk_id: int, db: Database | None = None) -> None:
@@ -201,18 +201,20 @@ def _admit(desk_id: int, symbol: Any, strategy: Any, database: Database) -> tupl
     return sym, chosen
 
 
-def request(desk_id: int, symbol: Any, strategy: Any = None, *, as_of: datetime | None = None, db: Database | None = None) -> dict[str, Any]:
+def request(desk_id: int, symbol: Any, strategy: Any = None, *, as_of: datetime | None = None, with_options: bool = False,
+            db: Database | None = None) -> dict[str, Any]:
     """The door of the chat tools. The tool server is a process of its own that the engine may kill, with no socket to push progress, so it never
     runs the cycle: it opens the record of the run (counted against the limits at once) and answers with its id. The app picks the request up
     in `drain_requests` and runs the cycle in its own process, which pushes the progress to the panels."""
     database = db or get_database()
     sym, chosen = _admit(desk_id, symbol, strategy, database)
     cut = as_of or datetime.now(timezone.utc)
-    run_id = _open(desk_id, sym, chosen, cut, True, database)
-    return {"run_id": run_id, "desk_id": desk_id, "symbol": sym, "status": "queued", "strategy": chosen}
+    run_id = _open(desk_id, sym, chosen, cut, True, database, with_options)
+    return {"run_id": run_id, "desk_id": desk_id, "symbol": sym, "status": "queued", "strategy": chosen, "with_options": with_options}
 
 
-def start(desk_id: int, symbol: Any, strategy: Any = None, *, as_of: datetime | None = None, db: Database | None = None) -> dict[str, Any]:
+def start(desk_id: int, symbol: Any, strategy: Any = None, *, as_of: datetime | None = None, with_options: bool = False,
+          db: Database | None = None) -> dict[str, Any]:
     """The door of the panel, in the app: opens the record, runs the cycle in a thread and answers at once with the run id."""
     from hokma.kit import desk_tools
 
@@ -224,12 +226,12 @@ def start(desk_id: int, symbol: Any, strategy: Any = None, *, as_of: datetime | 
     except graph.CycleError as exc:
         raise _refusal(exc) from exc
     cut = as_of or datetime.now(timezone.utc)
-    run_id = _open(desk_id, sym, chosen, cut, False, database)
-    _spawn(run_id, desk_id, sym, chosen, cut, database, runtime)
+    run_id = _open(desk_id, sym, chosen, cut, False, database, with_options)
+    _spawn(run_id, desk_id, sym, chosen, cut, database, runtime, with_options)
     return {"run_id": run_id, "desk_id": desk_id, "symbol": sym, "status": "running", "strategy": chosen}
 
 
-def _spawn(run_id: int, desk_id: int, sym: str, chosen: str | None, cut: datetime, database: Database, runtime: Any = None) -> None:
+def _spawn(run_id: int, desk_id: int, sym: str, chosen: str | None, cut: datetime, database: Database, runtime: Any = None, with_options: bool = False) -> None:
     """Run the cycle of an open record in a thread of this process (the only process that pushes progress)."""
     key = (desk_id, sym)
     with _lock:
@@ -250,7 +252,7 @@ def _spawn(run_id: int, desk_id: int, sym: str, chosen: str | None, cut: datetim
 
                 desk_tools.ensure_runtime()
                 rt = graph.preflight(desk_id, database)
-            graph.run_cycle(desk_id, symbol=sym, as_of=cut, strategy=chosen, runtime=rt, db=database, listener=listener, run_id=run_id)
+            graph.run_cycle(desk_id, symbol=sym, as_of=cut, strategy=chosen, runtime=rt, db=database, listener=listener, run_id=run_id, with_options=with_options)
         except BaseException as exc:                                                    # noqa: BLE001  (the record says it failed)
             log.warning("the analysis of %s on desk %s ended in an error: %s", sym, desk_id, graph.explain(exc))
             if _fail(run_id, sym, graph.explain(exc), database):
@@ -291,7 +293,7 @@ def drain_requests(db: Database | None = None, *, now: datetime | None = None) -
         if cut - from_db_time(row["started_at"]) > REQUEST_TTL:
             _fail(row["id"], sym, "no process took the request", database)
             continue
-        _spawn(row["id"], row["desk_id"], sym, entries.get("strategy"), datetime.fromisoformat(entries["as_of"]), database)
+        _spawn(row["id"], row["desk_id"], sym, entries.get("strategy"), datetime.fromisoformat(entries["as_of"]), database, with_options=bool(entries.get("with_options")))
         started.append(row["id"])
     return started
 

@@ -144,7 +144,7 @@ def test_the_quote_is_the_whole_state_of_the_symbol_and_never_a_tick():
             second = await rig.quote("SPY", last=500.30)
             assert second.bid == 500.10 and second.volume == 123456 and second.prev_close == 497.9       # what did not change is still there
             assert not [e for e in rig.events if isinstance(e, Tick)]
-            assert rig.fake.lines() == {"SPY"} and rig.fake.market_data_type == 1
+            assert rig.fake.lines() == {"SPY"} and rig.fake.market_data_type == 3             # asked delayed (bug 1314): live where subscribed, delayed where not
     run(go())
 
 

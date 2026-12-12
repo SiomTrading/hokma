@@ -352,17 +352,14 @@ def test_open_runs_the_installed_program(world):
         assert str(folder) not in opened.text
 
 
-def test_live_needs_a_confirmation_and_leaves_the_orders_switch_off(world):
+def test_live_needs_a_confirmation_and_keeps_the_orders_switch_on(world):
     w = world
-    from hokma.broker import service as broker_service
-
     with TestClient(create_app()) as client:
         client.put("/api/connections/ibkr/login", json={"username": USER, "account": ACCOUNT1}, headers=AUTH)
         added = client.post("/api/connections/ibkr/add", json={}, headers=AUTH)
         assert added.status_code == 200 and added.json()["added"] is True, added.text
         [(row, accounts)] = broker_rows(w)
-        assert row.config.get("paper") is True and row.config.get("orders_enabled") is False and len(accounts) == 1
-        broker_service.set_orders_enabled(row.id, True)
+        assert row.config.get("paper") is True and row.config.get("orders_enabled") is True and len(accounts) == 1       # 1.8.9: on when connected
         assert broker_rows(w)[0][0].config["orders_enabled"] is True
         same = client.put("/api/connections/ibkr/mode", json={"mode": "paper"}, headers=AUTH)
         assert same.status_code == 200 and same.json() == {"mode": "paper", "orders_enabled": True}     # nothing changed: nothing is turned off
@@ -372,10 +369,10 @@ def test_live_needs_a_confirmation_and_leaves_the_orders_switch_off(world):
         assert w.service.ibkr_mode() == "paper" and w.session.mode == "paper"
         assert client.put("/api/connections/ibkr/mode", json={"mode": "sideways"}, headers=AUTH).status_code == 422
         live = client.put("/api/connections/ibkr/mode", json={"mode": "live", "confirm": True}, headers=AUTH)
-        assert live.status_code == 200 and live.json() == {"mode": "live", "orders_enabled": False}
+        assert live.status_code == 200 and live.json() == {"mode": "live", "orders_enabled": True}      # Live does not turn the orders off
         assert w.session.mode == "live" and json.loads((hokma_data_dir() / "connections.json").read_text())["ibkr_mode"] == "live"
         config = broker_rows(w)[0][0].config
-        assert config["paper"] is False and config["orders_enabled"] is False
+        assert config["paper"] is False and config["orders_enabled"] is True
         assert client.get("/api/connections/ibkr/gateway", headers=AUTH).json()["mode"] == "live"
         back = client.put("/api/connections/ibkr/mode", json={"mode": "paper"}, headers=AUTH)
         assert back.status_code == 200 and broker_rows(w)[0][0].config["paper"] is True
@@ -421,7 +418,7 @@ def test_the_account_panel_has_the_mask_the_balances_and_no_number_of_the_accoun
         panel = client.get("/api/connections/ibkr/account", headers=AUTH)
         assert panel.status_code == 200, panel.text
         body = panel.json()
-        assert body["mode"] == "paper" and body["orders_enabled"] is False
+        assert body["mode"] == "paper" and body["orders_enabled"] is True
         [account] = body["accounts"]
         assert account["account_ref"] == "A1" and account["mask"] == "\u2022\u2022\u2022\u20220001"
         assert account["balances"]["net_liquidation"] == 100000.5 and account["balances"]["buying_power"] == 200000.0

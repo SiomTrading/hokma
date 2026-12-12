@@ -18,7 +18,7 @@ import secrets
 from typing import Any
 
 from hokma.broker.contract import BaseBroker, NotSupported
-from hokma.broker.types import Balance, Capabilities, Order, Position
+from hokma.broker.types import ORDERS_DEFAULT_MARK, Balance, Capabilities, Order, Position
 from hokma.db.repos.broker import MAX_NAME, BrokerAccount, BrokerRepo, BrokerRow
 from hokma.db.repos.desks import MAX_CAPITAL, MIN_CAPITAL
 from hokma.db.timeutil import utcnow
@@ -237,18 +237,18 @@ def _position(account_id: int, ref: str, mask: str | None, data: dict) -> Positi
 
 
 def ensure_broker(repo: BrokerRepo) -> BrokerRow:
-    """The broker row of Schwab; created once, with the orders switch off. Idempotent. A name already taken by another
-    broker ("Schwab" typed by hand) is not touched: the new row takes the next free name."""
+    """The broker row of Schwab; created once, with the orders switch ON (1.8.9, bug 1315; the owner turns it off from Connections). A row that already has the
+    switch keeps what the owner chose. Idempotent. A name already taken by another broker ("Schwab" typed by hand) is not touched: the new row takes the next free name."""
     for row in repo.list_brokers():
         if row.kind == KIND:
             if "orders_enabled" not in row.config:
-                return repo.set_broker_config(row.id, {**row.config, "orders_enabled": False})
+                return repo.set_broker_config(row.id, {**row.config, "orders_enabled": True, ORDERS_DEFAULT_MARK: True})
             return row
     name, n = BROKER_NAME, 1
     while repo.find_broker(name) is not None:
         n += 1
         name = f"{BROKER_NAME} {n}"
-    return repo.create_broker(KIND, name, {"orders_enabled": False})
+    return repo.create_broker(KIND, name, {"orders_enabled": True, ORDERS_DEFAULT_MARK: True})
 
 
 def _account_name(repo: BrokerRepo, broker_id: int, nick: str | None, mask: str) -> str:

@@ -42,6 +42,7 @@ from hokma.desks.agents.manager import (
     ANALYSTS, DecisionLog, Learning, ManagerResult, Mandate, analyst_plan, final_facts, final_rating, learn_from_order, load_desk_mandate, parse_mandate,
     select_analysts,
 )
+from hokma.desks.agents.manager import AnalystStep
 from hokma.desks.agents.trader import Delivery, TradeContext, TradeResult, deliver, mcp_handlers, run_trader, trader_toolbox
 from hokma.desks.core.graph import END, START, ChatModel, CompiledGraph, ModelReply, StateGraph, complete_path_map
 from hokma.desks.core.safety import scrub_text
@@ -119,6 +120,7 @@ class CycleData:
     snapshot: Mapping[str, Any]                 # the evidence the tribunal and the judge may cite, by dotted path
     pead_signal: Signal | None = None           # Drew's view on a PEAD desk, computed by code from the earnings event
     problems: Mapping[str, str] = field(default_factory=dict)   # analyst key -> why its data did not arrive (text for the owner); that analyst is absent
+    partial: Mapping[str, str] = field(default_factory=dict)    # analyst key -> what is missing of its data; that analyst still runs with what there is and its report names the gap
 
 
 @dataclass(frozen=True)
@@ -230,6 +232,7 @@ class _Run:
     listener: Callable[[dict[str, Any]], None] | None = None     # the live feed of the panel (SPEC-028, delivery 4): one call per event
     seats: list[dict[str, Any]] = field(default_factory=list)    # the report of each seat that took part, kept in the record of the run
     calls: dict[str, tuple[str, ...]] = field(default_factory=dict)   # tools each analyst called
+    with_options: bool = False                                   # the owner asked for the options picture in this analysis
     line: str = LINE                                             # the line of the desk: a desk that is not a stock options desk runs the lite cycle (SPEC-036)
 
 
@@ -269,9 +272,20 @@ def _note(run: _Run, code: str, step: str, status: str, **fields: Any) -> None:
 
 # ---- the nodes ------------------------------------------------------------------------------------------------------------------------
 
+def _with_options_if_asked(run: _Run, plan: Sequence[Any]) -> tuple[Any, ...]:
+    """Options (Caleb) only join an analysis when the mandate of the desk turns them on or the owner asks for them in this analysis."""
+    if not run.with_options:
+        return tuple(plan)
+    steps = [replace(s, enabled=True) if s.key == "options" else s for s in plan]
+    if all(s.key != "options" for s in steps):
+        steps.append(AnalystStep("options", ANALYSTS["options"], True))
+    return tuple(steps)
+
+
 def _plan(run: _Run, state: DeskState) -> dict[str, Any]:
     """Step 1, Grant: which analysts run and in which order (TA-21), and which are left out (TA-28). A left out analyst's report is absent."""
     plan = analyst_plan(run.mandate)
+    plan = _with_options_if_asked(run, plan)
     selection = select_analysts(plan)
     reports = {step.key: make_report(step.key, None) for step in plan}
     reports.update(selection.reports)
@@ -281,10 +295,15 @@ def _plan(run: _Run, state: DeskState) -> dict[str, Any]:
 def _run_analyst(run: _Run, key: str) -> tuple[str, str, str, str]:
     """(key, report text, status, cause). The status is `ok`, `no_data`, `invalid:<why>` or `error:<Class>`; the cause is empty when ok."""
     agent = ANALYST_AGENTS[key]
-    problem = (run.data.problems.get(key) if run.data else None)
+    problem = (run.data.problems.get(key) if run.data and key not in run.data.partial else None)
     if problem:                                                                # its data did not arrive: nothing to read, nothing is made up
         return key, "", "no_data", problem
     given = (run.data.analysts.get(key) if run.data else None) or AnalystInput()
+    gaps = [run.data.partial[key]] if run.data and key in run.data.partial else []
+    if key == "options" and not (run.data and run.data.analysts.get(key)):        # no option chain came with this run: the report says so instead of failing
+        gaps.append(f"no option chain of {run.symbol} was provided in this run")
+    if gaps:
+        given = replace(given, facts={**dict(given.facts or {}), "known_gaps": gaps})
     try:
         result = agent.run(_chat(run, agent.code), desk_id=run.desk_id, symbol=run.symbol, as_of=run.as_of, line=run.line, snapshot=given.snapshot,
                            facts=given.facts, kit_root=run.rt.kit_root, handlers=given.handlers, sources=given.sources, language=run.rt.language)
@@ -748,7 +767,7 @@ def preflight(desk_id: int, db: Database | None = None) -> CycleRuntime:
 
 
 def run_cycle(desk_id: int, *, symbol: str, as_of: datetime, runtime: CycleRuntime | None = None, strategy: str | None = None,
-              owner_order: bool = False, db: Database | None = None, listener: Callable[[dict[str, Any]], None] | None = None,
+              owner_order: bool = False, with_options: bool = False, db: Database | None = None, listener: Callable[[dict[str, Any]], None] | None = None,
               run_id: int | None = None) -> CycleResult:
     """One cycle of a SWO desk for one symbol at one cut-off (AH-22). Returns the run id, the final rating of Grant (None when the cycle ended
     before him), the proposal and what the door answered, and the reports that did not arrive. `owner_order` is true only when the owner asked
@@ -766,7 +785,7 @@ def run_cycle(desk_id: int, *, symbol: str, as_of: datetime, runtime: CycleRunti
     if run_id is None:
         run_id = runs.begin(desk_id, KIND, signature=signature, started_at=as_of, db=database)
     # else: the caller opened the row already (the analysis door, which counts it against its limits from that moment)
-    run = _Run(rt, database, desk_id, sym, as_of, mandate, strategy, owner_order, run_id, signature, log=DecisionLog(desk_id, db=database), listener=listener, line=line)
+    run = _Run(rt, database, desk_id, sym, as_of, mandate, strategy, owner_order, run_id, signature, log=DecisionLog(desk_id, db=database), listener=listener, line=line, with_options=with_options)
     _emit(run, {"event": "started", "as_of": as_of.isoformat(), "strategy": strategy, "steps": list(seat_report.STEPS)})
     state = initial_state(desk_id=desk_id, symbol=sym, line=line, as_of=as_of, horizon=mandate.strategies[0].horizon)
     try:

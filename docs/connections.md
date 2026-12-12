@@ -123,7 +123,7 @@ verified yet, are in `backend/hokma/broker/ibkr/PROTOCOL.md`.
 * **Card steps.** Install IB Gateway (the card downloads the official installer and opens it), save the IBKR username and the account number, choose Paper or
   Live, open Gateway and sign in, then Add. The username and the account number live only in the credential store (keyring); the card and every answer show the
   mask, for example `••••0001`. Logs, the database and the repository never hold them: the session compares fingerprints.
-* **Mode.** Paper by default. Switching to Live asks for a confirmation and leaves the orders switch of the IBKR broker off until the owner turns it on. The
+* **Mode.** Paper by default. Switching to Live asks for a confirmation and does not touch the orders switch of the IBKR broker (on by default since 1.8.9). The
   mode is applied when the session starts and when it changes.
 * **Account check.** If Gateway is signed in to another account than the saved one, the state is `connections.ibkr_wrong_account`, nothing is subscribed and no
   order goes out.

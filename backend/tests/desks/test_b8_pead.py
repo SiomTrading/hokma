@@ -310,8 +310,7 @@ def test_AH_33_the_agent_file_of_drew_declares_swo_and_its_five_skills_and_scope
     prompt = pead.system_prompt(line="SWO", desk_id=1, as_of=FRIDAY)
     assert body.strip()[:60] in prompt and all(f"## Skill: {n}" in prompt for n in meta["skills"])
     for line in ("SWC", "LP", "DT", "RF"):
-        with pytest.raises(kit.AnalystKitError):
-            pead.system_prompt(line=line, desk_id=1, as_of=FRIDAY)
+        assert f"Line {line}" in pead.system_prompt(line=line, desk_id=1, as_of=FRIDAY)       # any analyst works on any desk
     for other in ("DT", "SWC", "LP", "RF"):
         assert "A23" not in {s.code for s in seats_for(other, None)}
     assert "A23" not in {s.code for s in seats_for("SWO", "traditional")} and "A23" in {s.code for s in seats_for("SWO", "pead")}

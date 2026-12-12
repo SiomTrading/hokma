@@ -192,7 +192,8 @@ class AlphaVantageSource:
                 raise NotConfiguredError(self.name, f"{self.name} key invalid or missing")
         return payload if isinstance(payload, dict) else {}
 
-    def get_statement(self, symbol: str, statement: str, period: str = "quarterly", *, filing_lag_days: int | None = None) -> list[dict]:
+    def get_statement(self, symbol: str, statement: str, period: str = "quarterly", *, filing_lag_days: int | None = None,
+                      year_end_lag_days: int | None = None, year_end_month: int | None = None) -> list[dict]:
         if statement not in self.FUNCTIONS:
             raise NoDataError(symbol, None, f"{self.name} does not serve statement {statement!r}")
         payload = self._call(self.FUNCTIONS[statement], symbol)
@@ -204,9 +205,74 @@ class AlphaVantageSource:
             record = {"ticker": symbol, "report_period": end, "period": period, "currency": report.get("reportedCurrency"),
                       "filing_date": None, "filing_date_estimated": False, "unmapped_accounts": unmapped, **values}
             if filing_lag_days is not None and end:
-                record["filing_date"] = (parse_time(end) + timedelta(days=filing_lag_days)).strftime("%Y-%m-%d")
+                closes_year = year_end_lag_days is not None and year_end_month is not None and parse_time(end).month == year_end_month
+                lag = year_end_lag_days if closes_year else filing_lag_days                       # the last quarter is filed with the annual report
+                record["filing_date"] = (parse_time(end) + timedelta(days=lag)).strftime("%Y-%m-%d")
                 record["filing_date_estimated"] = True
             out.append(record)
+        return out
+
+    def fiscal_year_end_month(self, symbol: str) -> int | None:
+        """The month in which the fiscal year of the company closes (1 to 12), or None when the provider does not say."""
+        try:
+            name = str(self._call("OVERVIEW", symbol).get("FiscalYearEnd") or "").strip().lower()
+        except (NoDataError, RateLimitError):
+            return None
+        months = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]
+        return months.index(name) + 1 if name in months else None
+
+    def estimated_statement(self, symbol: str, statement: str, period: str, filing_lag_days: int | None = None) -> list[dict]:
+        """A statement with an estimated filing date: the lag the caller gives, or the usual one (10-Q after 45 days, and the last quarter of the
+        fiscal year with the 10-K after 90). The result marks the date as estimated."""
+        kind = "annual" if period == "annual" else "quarterly"
+        if filing_lag_days is not None:
+            return self.get_statement(symbol, statement, kind, filing_lag_days=filing_lag_days)
+        quarterly = kind == "quarterly"
+        return self.get_statement(symbol, statement, kind, filing_lag_days=self.METRICS_LAG_DAYS[kind],
+                                  year_end_lag_days=self.METRICS_LAG_DAYS["annual"] if quarterly else None,
+                                  year_end_month=self.fiscal_year_end_month(symbol) if quarterly else None)
+
+    # The provider publishes no ratios: they are derived from its statements, period by period, with what the statements carry.
+    METRICS_LAG_DAYS = {"quarterly": 45, "annual": 90}     # the usual wait between the end of a period and its filing (10-Q, 10-K), always marked as estimated
+
+    def get_metrics(self, symbol: str, period: str = "quarterly", *, filing_lag_days: int | None = None) -> list[dict]:
+        """Ratios by fiscal period derived from income, balance and cashflow. Income is required; a missing balance or cashflow only leaves
+        the ratios that need it empty. A period of the provider is annual or quarterly: `ttm` reads the quarterly ones."""
+        kind = "annual" if period == "annual" else "quarterly"
+        income = self.estimated_statement(symbol, "income", kind, filing_lag_days)
+        if not income:
+            raise NoDataError(symbol, None, f"{self.name} returned no income statement")
+        extra: dict[str, dict[str, dict]] = {}
+        for statement in ("balance", "cashflow"):
+            try:
+                extra[statement] = {str(r["report_period"]): r for r in self.estimated_statement(symbol, statement, kind, filing_lag_days)}
+            except NoDataError:
+                extra[statement] = {}
+
+        def ratio(top: Any, bottom: Any) -> float | None:
+            try:
+                return float(top) / float(bottom) if top is not None and bottom not in (None, 0) else None
+            except (TypeError, ValueError):
+                return None
+
+        ordered = sorted(income, key=lambda r: str(r["report_period"]))
+        back = 1 if kind == "annual" else 4
+        out = []
+        for index, row in enumerate(ordered):
+            end = str(row["report_period"])
+            bal = extra["balance"].get(end, {})
+            before = ordered[index - back]["revenue"] if index >= back else None
+            growth = ratio(row.get("revenue"), before)
+            out.append({"ticker": symbol, "report_period": end, "period": kind, "currency": row.get("currency"),
+                        "filing_date": row.get("filing_date"), "filing_date_estimated": row.get("filing_date_estimated", False),
+                        "gross_margin": ratio(row.get("gross_profit"), row.get("revenue")),
+                        "operating_margin": ratio(row.get("operating_income"), row.get("revenue")),
+                        "net_margin": ratio(row.get("net_income"), row.get("revenue")),
+                        "return_on_equity": ratio(row.get("net_income"), bal.get("shareholders_equity")),
+                        "debt_to_equity": ratio(bal.get("total_debt"), bal.get("shareholders_equity")),
+                        "current_ratio": ratio(bal.get("current_assets"), bal.get("current_liabilities")),
+                        "revenue_growth": growth - 1.0 if growth is not None else None,
+                        "earnings_per_share": row.get("eps_diluted")})
         return out
 
     def get_overview(self, symbol: str, as_of: datetime, *, today=None) -> DataResult:
@@ -275,6 +341,10 @@ def fundamentals(symbol: str, *, as_of: datetime, statement: str, period: str,
     cut = parse_time(as_of)
     impls = dict(sources) if sources is not None else default_sources(filing_lag_days=filing_lag_days)
     chain = (config or ProviderConfig()).chain_for("fundamentals", "fundamentals", available=impls)
+    if sources is None:
+        chain = tuple(name for name in chain if statement in SERVES.get(name, {statement}))
+        if not chain:
+            return sentinels.no_data("fundamentals", f"no_provider_serves_{statement}", as_of=cut, received_at=clock())
     result = route("fundamentals", impls, chain, symbol, statement, period, cut, category="fundamentals", as_of=cut, clock=clock)
     if not result.ok:
         return result
@@ -296,6 +366,13 @@ def default_sources(*, filing_lag_days: int | None = None) -> dict[str, Callable
         return [m.to_dict() for m in fd.get_financial_metrics(symbol, as_of.strftime("%Y-%m-%d"), period="ttm" if period == "ttm" else period)]
 
     def from_alpha_vantage(symbol: str, statement: str, period: str, as_of: datetime) -> list[dict]:
-        return av.get_statement(symbol, statement, period, filing_lag_days=filing_lag_days)
+        if statement == "metrics":                       # the provider has no ratios: they come from its statements
+            return av.get_metrics(symbol, period, filing_lag_days=filing_lag_days)
+        return av.estimated_statement(symbol, statement, period, filing_lag_days)           # the date is estimated and the result says so
 
     return {"financial_datasets": from_financial_datasets, "alpha_vantage": from_alpha_vantage}
+
+
+# What each default provider serves: a provider is only asked for what it serves, so its refusal never hides the answer of another.
+SERVES: Mapping[str, frozenset[str]] = {"financial_datasets": frozenset({"metrics"}),
+                                        "alpha_vantage": frozenset({"metrics", "income", "balance", "cashflow"})}

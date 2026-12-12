@@ -11,6 +11,7 @@
       "mcp__hokma__market_quote",
       "mcp__hokma__options_chain",
       "mcp__hokma__broker_list",
+      "mcp__hokma__orders_disable",
       "mcp__hokma__order_preview",
       "mcp__hokma__order_status",
       "mcp__hokma__order_list",

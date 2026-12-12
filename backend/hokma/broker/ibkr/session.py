@@ -58,8 +58,14 @@ NOT_ENTITLED = "market.not_entitled"
 CODE_LOST, CODE_RESTORED_LOST_DATA, CODE_RESTORED_KEPT_DATA = 1100, 1101, 1102
 CODE_COMPETING = 10197
 CODE_SOCKET_REFUSED = 502
-CODES_NO_DATA_PERMISSION = frozenset({354, 10089})       # 10089 is not in the official table (PROTOCOL.md): treated like 354
+CODES_NO_DATA_PERMISSION = frozenset({354, 10089, 10186})       # 10089 is not in the official table (PROTOCOL.md): treated like 354; 10186 is 354 with delayed data off
 CODE_UNKNOWN_CONTRACT, CODE_MAX_TICKERS = 200, 101
+# The market data type asked at every connection. 3 (delayed): an instrument the account has a subscription for still streams live (its ticks say
+# `market_data_type` 1) and one it has none for streams the free delayed prices (ticks say 3 or 4, the adapter marks them delayed) instead of
+# the refusal 354 that type 1 gets. Bug 1314: a share or ETF without a subscription came back as "no data".
+DEFAULT_DATA_TYPE = 3
+FIRST_TICK_SECONDS = 8.0
+FIRST_TICK_GRACE = 1.0                                    # seconds a bid or an ask that came alone waits for the last trade
 FARM_OK_CODES = frozenset({2104, 2106, 2158})
 CODE_CLIENT_ID_BUSY = 326
 
@@ -285,7 +291,7 @@ class IbkrSession:
         self._pnl: dict[str, rec.PnlRecord] = {}
         self._pnl_single: dict[tuple[str, int], rec.PnlSingleRecord] = {}
         self._account_stamp: dict[str, float] = {}
-        self._data_type = 1
+        self._data_type = DEFAULT_DATA_TYPE
         self._resolved: dict[rec.ContractSpec, rec.ContractSpec] = {}      # spec without conId -> the spec IBKR filled in (conIds do not change)
         self._competing = False
         self._was_live = False
@@ -817,7 +823,10 @@ class IbkrSession:
         resolved = await self._resolve(link, spec)
         if resolved is None:
             raise SessionError("unknown_contract")
-        result = await self._send(link, lambda l: l.bars(resolved, duration, bar_size, what, use_rth, False, end, 60.0))
+        try:
+            result = await self._send(link, lambda l: l.bars(resolved, duration, bar_size, what, use_rth, False, end, 60.0))
+        except _lib.NotEntitled:
+            raise SessionError("not_entitled") from None
         if result is None:
             raise Unavailable()
         return result[1]
@@ -828,6 +837,47 @@ class IbkrSession:
         if self._loop is None or not self.is_live:
             raise Unavailable()
         return asyncio.run_coroutine_threadsafe(self.history(spec, duration, bar_size, what, use_rth, end), self._loop).result(timeout)
+
+    async def first_tick(self, spec: rec.ContractSpec, timeout: float = FIRST_TICK_SECONDS) -> rec.MarketTick:
+        """The level 1 of one instrument as it stands once a price arrived (the last trade, or after `FIRST_TICK_GRACE` seconds the bid or the
+        ask that came alone), then the line is closed: a one shot read of the price, for what is not worth a stream. Delayed when the account has
+        no subscription (see `DEFAULT_DATA_TYPE`). Raises `SessionError` with `not_entitled`, `unknown_contract`, `line_limit` or `no_price`
+        (nothing came in `timeout`), `Unavailable` when not live."""
+        self.require_live()
+        loop = asyncio.get_running_loop()
+        key = f"once:{id(spec)}:{time.monotonic_ns()}"
+        seen: list[rec.MarketTick] = []
+        first_at: list[float] = []
+        refused: list[str] = []
+
+        def on_tick(tick: rec.MarketTick) -> None:
+            if any(v is not None for v in (tick.last, tick.bid, tick.ask, tick.close)):
+                seen[:] = [tick]
+                if not first_at:
+                    first_at.append(loop.time())
+
+        def on_issue(issue: rec.SymbolIssue) -> None:
+            refused.append({"not_entitled": "not_entitled", "unknown": "unknown_contract", "limit": "line_limit"}.get(issue.kind, "no_price"))
+
+        self.subscribe_market(key, spec, on_tick, on_issue)
+        try:
+            deadline = loop.time() + timeout
+            while True:
+                if refused and not seen:
+                    raise SessionError(refused[0])
+                if seen and (seen[0].last is not None or loop.time() - first_at[0] >= FIRST_TICK_GRACE):
+                    return seen[0]
+                if loop.time() >= deadline:
+                    raise SessionError("no_price")
+                await asyncio.sleep(0.02)
+        finally:
+            self.unsubscribe_market(key)
+
+    def first_tick_blocking(self, spec: rec.ContractSpec, timeout: float = FIRST_TICK_SECONDS) -> rec.MarketTick:
+        """`first_tick` for a worker thread."""
+        if self._loop is None or not self.is_live:
+            raise Unavailable()
+        return asyncio.run_coroutine_threadsafe(self.first_tick(spec, timeout), self._loop).result(timeout + 5)
 
     # ------------------------------------------------------------------------------------------------ contracts
 

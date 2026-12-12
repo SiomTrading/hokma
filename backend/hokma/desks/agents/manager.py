@@ -30,6 +30,7 @@ from hokma.contracts.identity import NoContract, parse_canonical
 from hokma.db import Database, get_database
 from hokma.db.timeutil import utcnow
 from hokma.desks.agents import analyst_kit as kit
+from hokma.desks.core import numbers as numbers_module
 from hokma.desks.core.graph import ChatModel, ModelReply
 from hokma.desks.core.output import parse_structured
 from hokma.desks.core.prompts import PromptComposer
@@ -50,6 +51,7 @@ MAX_ANALYSTS = 12
 MAX_STRATEGIES = 10
 
 # The analysts a desk can run: key of the plan -> seat that runs it. The key is what a mandate writes.
+ON_REQUEST_ANALYSTS = frozenset({"options"})        # run only when the mandate turns them on or the owner asks for them in the analysis
 ANALYSTS: Mapping[str, str] = {"market": "A01", "sentiment": "A02", "news": "A04", "fundamentals": "A06", "options": "A07"}
 # Names a mandate must never carry, in any nesting of a model's params: they name instruments.
 INSTRUMENT_KEYS = frozenset({"universe", "symbol", "symbols", "ticker", "tickers", "asset", "assets", "underlying",
@@ -165,16 +167,13 @@ class Mandate(BaseModel):
     @model_validator(mode="after")
     def _coherent(self) -> "Mandate":
         try:
-            seats = seats_for(self.line, self.variant)
+            seats = seats_for(self.line, self.variant)             # the line and the variant have to exist; the analysts are not limited by them
         except ValueError as exc:
             raise ValueError(str(exc)) from exc
         codes = {s.code for s in seats}
         keys = [a.key for a in self.analysts]
         if dupes := sorted({k for k in keys if keys.count(k) > 1}):
             raise ValueError(f"analysts: duplicate keys {dupes}")
-        for key in keys:
-            if ANALYSTS[key] not in codes:
-                raise ValueError(f"analysts: {key!r} is not a seat of a {self.line} desk")
         if self.analysts and not any(a.enabled for a in self.analysts):
             raise ValueError("analysts: at least one analyst must stay on")
         if len(set(self.asset_classes)) != len(self.asset_classes):
@@ -249,9 +248,10 @@ class AnalystStep:
 def analyst_plan(mandate: Mandate | Iterable[str] | None = None, *, line: Line = "SWO", variant: str | None = None) -> tuple[AnalystStep, ...]:
     """Which analysts a desk runs and in which order.
 
-    A mandate gives its own list (its order is the order); a mandate with no list, or None, gives every analyst of the
-    table that the line carries, in table order. A list of keys works like a mandate list. A key that is not in the table
-    raises AnalystPlanError."""
+    A mandate gives its own list (its order is the order); a mandate with no list, or None, gives the analysts of the table that every
+    analysis runs (all but options), in table order. Any key of the table works on any desk: the desks are dynamic and the owner decides
+    who sits in each one. A mandate that lists options turns them on or off by its `enabled`; with no entry they only run when the owner
+    asks for them in that analysis. A key that is not in the table raises AnalystPlanError."""
     if isinstance(mandate, Mandate):
         line, variant, entries = mandate.line, mandate.variant, [(a.key, a.enabled) for a in mandate.analysts]
     elif mandate is None:
@@ -261,16 +261,13 @@ def analyst_plan(mandate: Mandate | Iterable[str] | None = None, *, line: Line =
     for key, _ in entries:
         if key not in ANALYSTS:
             raise AnalystPlanError(f"unknown analyst {key!r}; the table has: {', '.join(ANALYSTS)}")
-    codes = {s.code for s in seats_for(line, variant)}
     if not entries:
-        entries = [(k, True) for k, code in ANALYSTS.items() if code in codes]
+        entries = [(k, True) for k in ANALYSTS if k not in ON_REQUEST_ANALYSTS]
     seen: set[str] = set()
     steps: list[AnalystStep] = []
     for key, enabled in entries:
         if key in seen:
             raise AnalystPlanError(f"analyst {key!r} is in the plan twice")
-        if ANALYSTS[key] not in codes:
-            raise AnalystPlanError(f"analyst {key!r} is not a seat of a {line} desk")
         seen.add(key)
         steps.append(AnalystStep(key, ANALYSTS[key], enabled))
     return tuple(steps)
@@ -925,7 +922,7 @@ def note_facts(as_of: datetime, *, positions: Sequence[Mapping[str, Any]] = (), 
     scheduled time), the keys of the analyst reports and the error of the previous note when there was one."""
     stamp = as_of.astimezone(timezone.utc).isoformat()
     body: dict[str, Any] = {"cutoff": stamp, "positions": [dict(p) for p in positions], "events_today": [dict(e) for e in events],
-                            "report_keys": sorted(reports or {}), "reports": dict(reports or {}), "last_note_error": last_note_error}
+                            "report_keys": sorted(reports or {}), "reports": {k: numbers_module.evidence_text(v) for k, v in (reports or {}).items()}, "last_note_error": last_note_error}
     body.update(extra or {})
     return body
 

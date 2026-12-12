@@ -298,7 +298,7 @@ def render(value: dict) -> AnalystReport:
 
 
 SPEC = OutputSpec(SCHEMA, extra_forbidden=frozenset({"exit_condition", "exit_condition_value", "gatillo"}),
-                  checks=(_thesis_can_fail, _congress_honest))
+                  checks=(_thesis_can_fail, _congress_honest), required_gaps=lambda ctx, evidence: tuple(str(g) for g in (ctx.facts.get("known_gaps") or ())))
 AGENT = AnalystAgent(CODE, KEY, SPEC, render, guard_factory=lambda ctx: dcf_guard)
 
 system_prompt = AGENT.system_prompt

@@ -15,7 +15,7 @@ from hokma.db.repos import desks as repo
 from hokma.db.timeutil import utcnow
 from hokma.desks import catalog, panels, plantel, service
 from hokma.desks import templates as template_data
-from hokma.desks.agents.manager import ANALYSTS, Mandate, parse_mandate
+from hokma.desks.agents.manager import ANALYSTS, ON_REQUEST_ANALYSTS, Mandate, parse_mandate
 from hokma.desks.errors import DeskError
 
 CHIEF_CODE = "A15"
@@ -99,7 +99,7 @@ def members_of(style: str, *, template: str | None, teams: Sequence[str], seats_
 def default_mandate(style: str, name: str, codes: Sequence[str], notes: str | None) -> dict[str, Any]:
     """The typed mandate of a desk that is not a stock options desk: the analysts of its plantel and one strategy at the horizon of the style."""
     chosen = plantel.STYLES[style]
-    analysts = [{"key": key} for key, code in ANALYSTS.items() if code in codes and chosen.line in plantel.SEATS[code].lines]
+    analysts = [{"key": key, **({"enabled": False} if key in ON_REQUEST_ANALYSTS else {})} for key, code in ANALYSTS.items() if code in codes]
     source = next(c for c in codes if c in ANALYSTS.values())
     body: dict[str, Any] = {
         "name": name[:80], "line": chosen.line, "rebalance": chosen.cadence, "asset_classes": ASSET_CLASSES[chosen.line], "risk": dict(DEFAULT_RISK),

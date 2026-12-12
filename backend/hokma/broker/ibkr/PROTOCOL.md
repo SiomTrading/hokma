@@ -43,7 +43,7 @@ Official documentation (TWS API, base `https://interactivebrokers.github.io/tws-
 
 | Call | When | Fields read |
 |---|---|---|
-| `reqMarketDataType(n)` | at connection and after every reconnection (default 1) | 1 live, 2 frozen, 3 delayed, 4 delayed frozen (verified) |
+| `reqMarketDataType(n)` | at connection and after every reconnection (default 3, bug 1314) | 1 live, 2 frozen, 3 delayed, 4 delayed frozen (verified). With 3 an instrument the account has a subscription for is expected to stream live and the others to stream the free delayed prices, each tick says which in its market data type; **unverified** against a real Gateway |
 | `reqMktData` | one per instrument, streaming (never a snapshot) | bid, ask, last and their sizes, volume, open, high, low, close, mark, market data type; for options also the model computation (IV, delta, gamma, theta, vega, option price, underlying price), call or put open interest and option volume |
 | `reqHistoricalData` (`keepUpToDate=True`, `formatDate=2`) | candle in progress, 1 minute | open, high, low, close, volume per bar, epoch seconds |
 | `reqHistoricalData` (one answer) | history fetcher | same |
@@ -79,6 +79,8 @@ Verified against the official table: 1100, 1101, 1102, 2104, 2106, 2158, 502, 10
 | 10197 | No market data during competing live session | `down` / `connections.ibkr_competing_session`; resumes at the next farm notice |
 | 354 | Requested market data is not subscribed | that key only: `market.not_entitled`, not asked again |
 | 10089 | Requested market data requires additional subscription | **unverified** (not in the official table): treated exactly like 354 |
+| 10186 | Not subscribed, and delayed data not enabled | **unverified** (listed by the library as ending a stream): treated exactly like 354 |
+| 162 with "permissions" in its text | Historical data refused for lack of a market data subscription | **unverified** text: a history answer with no bars and this refusal is `not_entitled` (the chart and the agent tool say the account has no subscription); the log line `ibkr error code=162` is what tells it apart from a contract that does not exist (200) |
 | 101 | Max number of tickers reached | **unverified**; that key only: line limit, not asked again |
 | 200 | No security definition found | **unverified**; that key only: unknown symbol |
 | 326 | Client id already in use | **unverified**; `reconnecting` / `client_id_busy` |

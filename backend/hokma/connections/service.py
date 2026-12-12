@@ -281,7 +281,7 @@ class ConnectionService:
         return self.settings.ibkr_mode()
 
     def set_ibkr_mode(self, mode: object, confirm: object = False) -> dict:
-        """`paper` or `live`. Live needs `confirm` and leaves the orders switch of the IBKR broker OFF until the owner turns it on. Returns
+        """`paper` or `live`. Live needs `confirm` and does not touch the orders switch of the IBKR broker (on by default since 1.8.9). Returns
         `{"mode", "changed"}`. The caller applies the new mode to the session (in the event loop)."""
         if mode not in IBKR_MODES:
             raise ServiceError("connections.bad_request", 422)
@@ -292,7 +292,7 @@ class ConnectionService:
         if mode == previous:
             return {"mode": mode, "changed": False}
         self.settings.set_ibkr_mode(mode)
-        self._ibkr_broker_config(orders_off=mode == "live")
+        self._ibkr_broker_config()
         return {"mode": mode, "changed": True}
 
     def _ibkr_broker_config(self, orders_off: bool = False) -> None:

@@ -16,6 +16,8 @@ from typing import Any, Callable
 
 from hokma.broker import external, management, rules
 from hokma.broker.contract import Broker, NotSupported
+from hokma.broker.external import ConnectorError
+from hokma.broker.order_shape import for_broker
 from hokma.broker.schwab import KIND as SCHWAB_KIND
 from hokma.broker.schwab import SchwabBroker
 from hokma.broker.sim import SimBroker
@@ -113,7 +115,7 @@ def _open(u, row: BrokerRow) -> Broker:
 
 
 def orders_enabled(row: BrokerRow) -> bool:
-    """The switch of 18.2 point 13 (`brokers.config.orders_enabled`): false unless it was turned on."""
+    """The switch of 18.2 point 13 (`brokers.config.orders_enabled`): a real broker is born with it on (1.8.9); false unless it is on."""
     return row.config.get("orders_enabled") is True
 
 
@@ -174,7 +176,7 @@ def _account(u, id: int) -> tuple[Broker, BrokerAccount]:
 
 def _broker_view(b: Broker) -> dict[str, Any]:
     """`commission` and `slippage_bps` are the internal broker's costs (None in a broker without them); `orders_enabled` is
-    the switch of 18.2 point 13, false by default and always false in a broker that cannot take orders."""
+    the switch of 18.2 point 13: on by default in a real broker since 1.8.9, and always false in a broker that cannot take orders."""
     from hokma.broker.external import PLATFORMS
 
     return {"id": b.id, "kind": b.kind, "name": b.row.name, **({"platform": PLATFORMS[b.kind]} if b.kind in PLATFORMS else {}), "commission": getattr(b, "commission", None),
@@ -239,7 +241,7 @@ def update_costs(broker_id: int, commission: Any = None, slippage_bps: Any = Non
 
 def set_orders_enabled(broker_id: int, enabled: Any, db: Database | None = None) -> dict[str, Any]:
     """Turn the orders of a broker on or off (18.2 point 13). Only a broker that takes orders has the switch: 422 otherwise.
-    Off is how every broker starts."""
+    A real broker starts ON since 1.8.9 (the owner turns it off from Connections)."""
     if not isinstance(enabled, bool):
         raise BrokerError("invalid", 422)
     with _db(db).write() as u:
@@ -248,6 +250,27 @@ def set_orders_enabled(broker_id: int, enabled: Any, db: Database | None = None)
             raise BrokerError("not_supported", 422)
         b.row = u.broker.set_broker_config(b.id, {**b.row.config, "orders_enabled": enabled})
         return _broker_view(b)
+
+
+def disable_orders(broker_id: Any = None, db: Database | None = None) -> list[dict[str, Any]]:
+    """Turn the orders OFF of one real broker, or of every real broker when `broker_id` is None (the chat tool `orders_disable`). The switch only goes
+    off here: turning it on is the owner's switch in Connections (a tool that turned it on would let an agent enable itself). A broker that is already off is
+    left as it is. Returns the brokers as they are now."""
+    if broker_id is not None and (not isinstance(broker_id, int) or isinstance(broker_id, bool)):
+        raise BrokerError("invalid", 422)
+    out: list[dict[str, Any]] = []
+    with _db(db).write() as u:
+        rows = [r for r in u.broker.list_brokers() if r.kind != "sim"] if broker_id is None else [_broker(u, broker_id).row]
+        for row in rows:
+            b = _broker(u, row.id)
+            if not b.capabilities.orders:
+                if broker_id is not None:
+                    raise BrokerError("not_supported", 422)
+                continue
+            if orders_enabled(b.row):
+                b.row = u.broker.set_broker_config(b.id, {**b.row.config, "orders_enabled": False})
+            out.append(_broker_view(b))
+    return out
 
 
 def schwab_orders_enabled(db: Database | None = None) -> bool:
@@ -472,6 +495,19 @@ def _fail(out: _Out, error: SchwabError, *, sending: bool = False) -> _Out:
     return out
 
 
+_CONNECTOR_BEFORE_SEND = ("bad_order", "no_instrument", "unsupported")      # refused before anything reached the broker
+_CONNECTOR_STATUS = {"bad_order": 422, "no_instrument": 422, "unsupported": 422, "unavailable": 503, "not_signed_in": 503, "no_keys": 503}
+
+
+def _fail_connector(out: _Out, error: ConnectorError, *, sending: bool = False) -> _Out:
+    """A connector of an outside broker said no: the agent gets its code and the reason ("bad_order: a limit order needs limit_price"), which
+    carry no identifier (bug 1313: the reason was dropped and the agent read a bare bad_order)."""
+    out.error = BrokerError(error.code, _CONNECTOR_STATUS.get(error.code, 409), text=str(error))
+    out.status = "failed" if sending else "refused"
+    out.why = out.error.message
+    return out
+
+
 def _run(db: Database, out: _Out) -> _Out:
     """Everything up to the call to the broker: the cheap refusals, the preview, the facts of the account, the rules and, when
     the rules allow it, the send. Nothing is written to the database here (`_record` does that)."""
@@ -522,7 +558,7 @@ def _run(db: Database, out: _Out) -> _Out:
                             out.rule, out.status, out.approved_by = verdict, "needs_owner", None
                             return out
                 else:
-                    out.preview = schwab_accounts.public(broker.preview_order(account.id, out.order))
+                    out.preview = schwab_accounts.public(broker.preview_order(account.id, for_broker(ctx.broker.kind, out.order)))
                     equity = broker.balance(account.id).equity if ctx.desk.capital is None else None        # the base of the percent limits of a desk without capital
                     positions = _read_positions(broker, account.id, owner=out.who.owner)
                     out.positions_at = time.monotonic()
@@ -536,6 +572,8 @@ def _run(db: Database, out: _Out) -> _Out:
                         replaces_order_id=out.order_id if out.action == "replace" else None)
             except SchwabError as error:
                 return _fail(out, error)
+            except ConnectorError as error:
+                return _fail_connector(out, error)
             if out.action == "preview":
                 out.status = "previewed"
                 return out
@@ -591,11 +629,14 @@ def _run(db: Database, out: _Out) -> _Out:
                     return out
                 out.approved_by = "owner"                                # the owner placed it in the app: nothing to ask
             try:
-                out.sent, out.http_status, out.status = exec_dispatch(broker, account.id, out.action, out.order, out.order_id,
+                sendable = None if out.order is None else for_broker(ctx.broker.kind, out.order)
+                out.sent, out.http_status, out.status = exec_dispatch(broker, account.id, out.action, sendable, out.order_id,
                                                                       owner=(out.desk_id, out.strategy_key))
                 out.correl_id = (out.sent or {}).get("correl_id")
             except SchwabError as error:
                 return _fail(out, error, sending=True)
+            except ConnectorError as error:
+                return _fail_connector(out, error, sending=error.code not in _CONNECTOR_BEFORE_SEND)
     return out
 
 

@@ -23,6 +23,7 @@ from decimal import Decimal
 from typing import Any
 
 from hokma.broker.contract import BaseBroker, NotSupported
+from hokma.broker.types import ORDERS_DEFAULT_MARK
 from hokma.contracts import symbols
 from hokma.contracts.identity import NoContract, canonical_id, parse_canonical
 from hokma.db.repos.broker import MAX_NAME, BrokerRepo, BrokerRow
@@ -55,6 +56,11 @@ class ConnectorError(Exception):
     def __init__(self, code: str, detail: str | None = None) -> None:
         super().__init__(code)
         self.code, self.detail = code, detail or code.replace("_", " ")
+
+    def __str__(self) -> str:
+        """The code and its detail ("bad_order: a limit order needs limit_price"): the detail has no identifier, key or provider text, so
+        whatever prints the exception (a tool, a log) says what failed and not only the stable word."""
+        return self.code if self.detail == self.code.replace("_", " ") else f"{self.code}: {self.detail}"
 
 
 def connector_class(kind: str) -> type[BaseBroker]:
@@ -137,19 +143,21 @@ class Scrubber:
 
 
 def ensure_broker(repo: BrokerRepo, kind: str) -> BrokerRow:
-    """The broker row of a connector kind; created once, with the orders switch OFF. Idempotent. A name taken by another broker is not touched:
-    the new row takes the next free name. The switch is never turned on here: only the owner does that."""
+    """The broker row of a connector kind; created once, with the orders switch ON (1.8.9, bug 1315: the owner could not find the switch and the agents
+    were refused). A row that has the switch (on or off) is never touched: what the owner chose stays. A row without it gets it on. `orders_default_v189`
+    says the default of 1.8.9 was applied, so the data step of version 47 does not turn it on again. Idempotent. A name taken by another broker is not touched:
+    the new row takes the next free name."""
     for row in repo.list_brokers():
         if row.kind == kind:
             if "orders_enabled" not in row.config:
-                return repo.set_broker_config(row.id, {**row.config, "orders_enabled": False})
+                return repo.set_broker_config(row.id, {**row.config, "orders_enabled": True, ORDERS_DEFAULT_MARK: True})
             return row
     base = BROKER_NAMES[kind]
     name, n = base, 1
     while repo.find_broker(name) is not None:
         n += 1
         name = f"{base} {n}"
-    return repo.create_broker(kind, name, {"orders_enabled": False})
+    return repo.create_broker(kind, name, {"orders_enabled": True, ORDERS_DEFAULT_MARK: True})
 
 
 def _account_name(repo: BrokerRepo, broker_id: int, base_name: str, nick: str | None, masked: str, mine: int | None = None) -> str:
@@ -303,41 +311,67 @@ def _price(value: Any, what: str) -> Decimal | None:
     return out
 
 
+def _names(keys: Any) -> str:
+    """Field names that came in an order, safe to put in a message: only word characters, short, at most 8."""
+    clean = sorted({re.sub(r"[^A-Za-z0-9_]", "", str(k))[:32] for k in keys} - {""})
+    return ", ".join(clean[:8]) + (", ..." if len(clean) > 8 else "")
+
+
 def parse_order(order: Any, provider: str) -> Neutral:
     """The neutral order, validated. The provider symbol of each leg is written from its canonical contract id with `symbols.to_provider`; the
-    contract id must round trip exactly. Raises ConnectorError (BAD_ORDER, NO_INSTRUMENT)."""
-    if not isinstance(order, Mapping) or set(order) - ORDER_KEYS or not isinstance(order.get("legs"), (list, tuple)) or not order["legs"]:
-        raise ConnectorError(BAD_ORDER, "the order is not in the neutral shape")
+    contract id must round trip exactly. Raises ConnectorError (BAD_ORDER, NO_INSTRUMENT) whose detail names the field or the rule that failed
+    (never an account identifier: an order carries none)."""
+    if not isinstance(order, Mapping):
+        raise ConnectorError(BAD_ORDER, "the order must be an object with type, tif and legs")
+    if set(order) - ORDER_KEYS:
+        raise ConnectorError(BAD_ORDER, f"the order has fields the neutral shape does not know: {_names(set(order) - ORDER_KEYS)}; "
+                                        f"it takes: {_names(ORDER_KEYS)}")
+    if not isinstance(order.get("legs"), (list, tuple)) or not order["legs"]:
+        raise ConnectorError(BAD_ORDER, "legs must be a list with at least one leg")
     if len(order["legs"]) > MAX_LEGS:
-        raise ConnectorError(BAD_ORDER, "the order has too many legs")
-    if order.get("type") not in TYPES or order.get("tif") not in TIFS:
-        raise ConnectorError(BAD_ORDER, "type or tif is not valid")
+        raise ConnectorError(BAD_ORDER, f"the order has more than {MAX_LEGS} legs")
+    if order.get("type") not in TYPES:
+        raise ConnectorError(BAD_ORDER, f"type must be one of {', '.join(TYPES)}")
+    if order.get("tif") not in TIFS:
+        raise ConnectorError(BAD_ORDER, f"tif must be one of {', '.join(TIFS)}")
     if not isinstance(order.get("reduce_only", False), bool):
         raise ConnectorError(BAD_ORDER, "reduce_only must be true or false")
     legs = []
-    for item in order["legs"]:
-        if not isinstance(item, Mapping) or set(item) - LEG_KEYS or not {"contract_id", "side", "qty"} <= set(item):
-            raise ConnectorError(BAD_ORDER, "a leg is not in the neutral shape")
+    for n, item in enumerate(order["legs"], 1):
+        if not isinstance(item, Mapping):
+            raise ConnectorError(BAD_ORDER, f"leg {n} must be an object")
+        if set(item) - LEG_KEYS:
+            raise ConnectorError(BAD_ORDER, f"leg {n} has fields the neutral shape does not know: {_names(set(item) - LEG_KEYS)}; "
+                                            f"it takes: {_names(LEG_KEYS)}")
+        if not {"contract_id", "side", "qty"} <= set(item):
+            raise ConnectorError(BAD_ORDER, f"leg {n} lacks: {_names({'contract_id', 'side', 'qty'} - set(item))}")
         cid = item["contract_id"]
-        if not isinstance(cid, str) or not _ID.fullmatch(cid) or item["side"] not in ("buy", "sell") or item.get("effect", "open") not in ("open", "close"):
-            raise ConnectorError(BAD_ORDER, "a leg has an invalid contract id, side or effect")
+        if not isinstance(cid, str) or not _ID.fullmatch(cid):
+            raise ConnectorError(BAD_ORDER, f"leg {n}: contract_id must be a canonical id such as EQ:AAPL, ETF:VOO or FUT:NQ:2026-12")
+        if item["side"] not in ("buy", "sell"):
+            raise ConnectorError(BAD_ORDER, f"leg {n}: side must be buy or sell")
+        if item.get("effect", "open") not in ("open", "close"):
+            raise ConnectorError(BAD_ORDER, f"leg {n}: effect must be open or close")
         try:
             parsed = parse_canonical(cid)
             if canonical_id(parsed) != cid:
                 raise NoContract(cid, "the contract id does not round trip")
             provider_symbol = symbols.to_provider(cid, provider)
         except NoContract as exc:
-            raise ConnectorError(NO_INSTRUMENT, f"{provider} does not carry {cid}") from exc
+            hint = "" if ":" in cid else "; contract_id is a canonical id such as EQ:AAPL, ETF:VOO or FUT:NQ:2026-12"
+            raise ConnectorError(NO_INSTRUMENT, f"leg {n}: {provider} does not carry {cid}{hint}") from exc
         except Exception as exc:                         # a malformed id of any kind is a bad order, not a crash
-            raise ConnectorError(BAD_ORDER, "a leg has an invalid contract id") from exc
-        qty = _price(item["qty"], "qty")
-        multiplier = _price(item.get("multiplier", "1"), "multiplier")
+            raise ConnectorError(BAD_ORDER, f"leg {n}: contract_id {cid} is not a valid canonical id") from exc
+        qty = _price(item["qty"], f"leg {n} qty")
+        multiplier = _price(item.get("multiplier", "1"), f"leg {n} multiplier")
         assert qty is not None and multiplier is not None
         legs.append(Leg(cid, provider_symbol, item["side"], item.get("effect", "open"), qty, multiplier, parsed.asset_type))
     limit, stop = _price(order.get("limit_price"), "limit_price"), _price(order.get("stop_price"), "stop_price")
     kind = order["type"]
-    if (kind in ("limit", "stop_limit") and limit is None) or (kind in ("stop", "stop_limit") and stop is None):
-        raise ConnectorError(BAD_ORDER, f"a {kind} order needs its price")
+    if kind in ("limit", "stop_limit") and limit is None:
+        raise ConnectorError(BAD_ORDER, f"a {kind} order needs limit_price")
+    if kind in ("stop", "stop_limit") and stop is None:
+        raise ConnectorError(BAD_ORDER, f"a {kind} order needs stop_price")
     return Neutral(str(order.get("fingerprint") or "")[:128], kind, order["tif"], limit, stop, _price(order.get("stop_loss"), "stop_loss"),
                    _price(order.get("take_profit"), "take_profit"), bool(order.get("reduce_only", False)), tuple(legs))
 

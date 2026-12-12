@@ -136,8 +136,7 @@ def test_AFS_005_caleb_gets_only_the_tools_of_his_role():
         with pytest.raises(ToolNotAllowed):
             box.call(other, {})
     assert not box.call("quant_call", {"name": "indicators.screens.vcp", "params": {}}).ok
-    with pytest.raises(kit.AnalystKitError):
-        options.system_prompt(line="SWC", desk_id=1, as_of=CAL_AS_OF)
+    assert "Line SWC" in options.system_prompt(line="SWC", desk_id=1, as_of=CAL_AS_OF)      # any analyst works on any desk
 
 
 # ---- AFS-027 ----------------------------------------------------------------------------------------------------------------

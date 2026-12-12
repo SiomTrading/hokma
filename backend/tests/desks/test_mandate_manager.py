@@ -146,9 +146,9 @@ def test_the_plan_follows_the_order_of_the_mandate_TA_21():
     assert [(s.key, s.seat_code, s.enabled) for s in plan] == [("options", "A07", True), ("market", "A01", True), ("news", "A04", False)]
 
 
-def test_a_mandate_without_a_list_runs_every_analyst_of_the_line_in_table_order_TA_21():
-    assert [s.key for s in analyst_plan(parse_mandate(BASE))] == list(ANALYSTS)
-    assert [s.key for s in analyst_plan(None, line="DT")] == ["market", "sentiment", "news"]
+def test_a_mandate_without_a_list_runs_the_analysts_of_every_analysis_in_table_order_and_not_options_TA_21():
+    assert [s.key for s in analyst_plan(parse_mandate(BASE))] == ["market", "sentiment", "news", "fundamentals"]
+    assert [s.key for s in analyst_plan(None, line="DT")] == ["market", "sentiment", "news", "fundamentals"]
     assert [s.key for s in analyst_plan(["news", "market"], line="SWO")] == ["news", "market"]
 
 
@@ -163,12 +163,9 @@ def test_a_key_that_does_not_exist_fails_when_the_mandate_loads_TA_21():
         parse_mandate(mandate(analysts=[{"key": "market"}, {"key": "market"}]))
 
 
-def test_an_analyst_the_line_does_not_carry_fails_TA_21():
-    with pytest.raises(AnalystPlanError, match="not a seat of a DT desk"):
-        analyst_plan(["fundamentals"], line="DT")
-    with pytest.raises(SpecError, match="not a seat"):
-        parse_mandate({**BASE, "line": "DT", "variant": None, "analysts": [{"key": "options"}],
-                       "strategies": [{"name": "s", "horizon": "days", "models": [{"name": "A20"}]}]})
+def test_any_analyst_works_on_any_line_TA_21():
+    assert [s.key for s in analyst_plan(["fundamentals"], line="DT")] == ["fundamentals"]
+    assert [s.key for s in analyst_plan(list(ANALYSTS), line="RF")] == list(ANALYSTS)
 
 
 # ---- TA-28: selection per run -----------------------------------------------------------------------------------------
@@ -176,7 +173,7 @@ def test_an_analyst_the_line_does_not_carry_fails_TA_21():
 def test_turning_an_analyst_off_takes_it_out_of_the_graph_and_leaves_its_report_absent_TA_28():
     plan = analyst_plan(None)
     chosen = select_analysts(plan, off=["sentiment", "news"])
-    assert chosen.run == ("market", "fundamentals", "options") and chosen.off == ("sentiment", "news")
+    assert chosen.run == ("market", "fundamentals") and chosen.off == ("sentiment", "news")
     assert set(chosen.reports) == {"sentiment", "news"} and all(is_absent(r) for r in chosen.reports.values())
     assert chosen.reports["news"]["source"] == "news" and "not an empty finding" in chosen.reports["news"]["text"]
 
@@ -192,11 +189,11 @@ def test_the_plan_of_the_mandate_decides_which_are_off_TA_28():
 def test_nothing_off_runs_everything_and_bad_requests_fail_TA_28():
     plan = analyst_plan(None)
     chosen = select_analysts(plan)
-    assert chosen.run == tuple(ANALYSTS) and chosen.off == () and dict(chosen.reports) == {}
+    assert chosen.run == tuple(k for k in ANALYSTS if k != "options") and chosen.off == () and dict(chosen.reports) == {}
     with pytest.raises(AnalystPlanError, match="not in the plan"):
         select_analysts(plan, off=["macro"])
     with pytest.raises(AnalystPlanError, match="at least one"):
-        select_analysts(plan, off=list(ANALYSTS))
+        select_analysts(plan, off=[s.key for s in plan])
     with pytest.raises(AnalystPlanError, match="at least one"):
         select_analysts(())
     with pytest.raises(SpecError, match="at least one"):

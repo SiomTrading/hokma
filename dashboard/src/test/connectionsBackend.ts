@@ -80,10 +80,31 @@ export class FakeConnections {
     return this.cards.find((c) => c.id === id)!;
   }
 
+  /** The real brokers the engine lists (GET /api/brokers). Since 1.8.9 they are born with the orders switch on. */
+  brokers: Array<Record<string, unknown>> = ["schwab", "ibkr", "alpaca", "crypto", "ninjatrader"].map((kind, index) => ({
+    id: index + 2, kind, name: kind, commission: { type: "bps", value: 0, min: 0 }, slippage_bps: 0,
+    capabilities: { accounts: true, reset: false, orders: true, positions: true }, orders_enabled: true,
+  }));
+  /** What the owner sent to PUT /api/brokers/{id}/orders-enabled. */
+  switchCalls: Array<{ id: number; enabled: boolean }> = [];
+
+  private brokersRoute(path: string, method: string, body: { enabled?: boolean } | undefined): Response {
+    const found = path.match(/^\/api\/brokers\/(\d+)\/orders-enabled$/);
+    if (found && method === "PUT") {
+      const broker = this.brokers.find((b) => b.id === Number(found[1]));
+      if (!broker) return reply({ detail: "unexpected" }, 404);
+      broker.orders_enabled = body?.enabled === true;
+      this.switchCalls.push({ id: broker.id as number, enabled: body?.enabled === true });
+      return reply(broker);
+    }
+    return path === "/api/brokers" && method === "GET" ? reply({ brokers: this.brokers }) : reply({ detail: "unexpected" }, 404);
+  }
+
   handle = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = new URL(String(input), "http://localhost");
     const method = init?.method ?? "GET";
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    if (url.pathname.startsWith("/api/brokers")) return this.brokersRoute(url.pathname, method, body);
     this.calls.push({ method, path: url.pathname, body });
     const parts = url.pathname.split("/").filter(Boolean); // api, connections, id, action...
     if (parts[1] === "mail") return reply(this.mail);

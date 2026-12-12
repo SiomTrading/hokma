@@ -102,7 +102,7 @@ def test_TA_02_sources_enter_only_through_the_data_module_and_only_the_text_cate
 
 def test_TA_02_a_number_that_no_module_or_snapshot_returned_is_unverified_and_does_not_validate():
     _, result = run_sam(report(summary="Mood fell 17.25 points this week."))
-    assert not result.valid and result.check.unverified == ("17.25",)
+    assert result.valid and result.check.unverified == ("17.25",) and "17.25 [unverified]" in result.report.summary     # text: marked, not rejected
     _, invented = run_sam(report(score={"value": -0.31, "sample_size": 40, "window_days": 7}))
     assert not invented.valid and any("-0.31" in p for p in invented.check.problems)
 

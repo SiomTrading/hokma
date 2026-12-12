@@ -44,18 +44,16 @@ def test_TA_13_every_seat_file_is_english_has_no_origin_and_passes_the_repo_rule
     assert repo_rules.check(ROOT, files) == []
 
 
-def test_TA_13_every_seat_file_declares_the_lines_it_works_on_and_a_seat_is_refused_on_any_other_line():
+def test_TA_13_every_seat_file_declares_the_lines_it_works_on_and_a_seat_is_never_refused_on_another_line():
     for seat in SEATS.values():
         meta, _ = split_frontmatter((ROOT / seat.kit_file).read_text(encoding="utf-8"), seat.kit_file)
         lines = meta["lines"]
         assert "SWO" in lines and set(lines) <= set(seat.lines) and set(lines) <= set(LINES), seat.code
         seat_file = kit.load_seat_file(seat.code)
         for line in LINES:
-            if line in lines:
-                kit._check_line(seat_file, line)
-            else:
-                with pytest.raises(kit.AnalystKitError):
-                    kit._check_line(seat_file, line)
+            kit._check_line(seat_file, line)              # any analyst works on any desk: the owner decides who sits in each one
+        with pytest.raises(kit.AnalystKitError):
+            kit._check_line(seat_file, "XX")
 
 
 def test_TA_13_the_skills_a_seat_file_declares_all_exist_and_a_skill_enters_only_the_seats_that_declare_it():

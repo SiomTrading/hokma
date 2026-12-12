@@ -81,11 +81,11 @@ def sent(session, method="POST", path="/orders"):
 # ---------------------------------------------------------------------------------------------- how a connector joins the system
 
 @pytest.mark.parametrize("name", ["alpaca", "ibkr", "crypto"])
-def test_a_connector_is_a_broker_row_with_orders_off_and_the_service_opens_it(name, request):
+def test_a_connector_is_a_broker_row_with_orders_on_and_the_service_opens_it(name, request):
     fixture_name = request.getfixturevalue(name)
     views = {v["kind"]: v for v in service.list_brokers(fixture_name.db)}
     view = views[name]
-    assert view["orders_enabled"] is False                              # the owner turns it on, never the connector
+    assert view["orders_enabled"] is True                               # 1.8.9: on when the broker is connected; the owner turns it off in Connections
     assert view["capabilities"] == {"accounts": True, "reset": False, "orders": True, "positions": True}
     accounts = service.list_accounts(view["id"], fixture_name.db)
     assert len(accounts) == 1 and accounts[0]["mask"].startswith("\u2022\u2022\u2022\u2022")

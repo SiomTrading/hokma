@@ -19,6 +19,9 @@
 .conn-menu-wrap { position: relative; }
 .conn-menu { top: 100%; bottom: auto; right: 0; left: auto; width: 220px; margin-top: 4px; }
 .conn-note { font-size: 12px; }
+.conn-orders .brk-orders { display: flex; flex-direction: column; gap: 6px; }
+.conn-orders .brk-orders-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.conn-orders .brk-cost-note { margin: 0; font-size: 12px; color: var(--t2); }
 
 .conn-use { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 14px; border-radius: 14px; border: 1px solid var(--border); background: var(--glass-subtle); }
 .conn-use-label { min-width: 200px; }

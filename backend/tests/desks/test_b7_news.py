@@ -177,8 +177,7 @@ def test_OA_03_the_sector_rotation_section_is_in_the_prompt_of_tim_and_only_in_h
 
     for other in (market, sentiment, fundamentals, options):
         assert "## Sector rotation" not in other.system_prompt(line="SWO", desk_id=1, as_of=AS_OF)
-    with pytest.raises(kit.AnalystKitError):
-        news.system_prompt(line="DT", desk_id=1, as_of=AS_OF)                       # a line the file does not carry never gets the piece
+    assert "## Sector rotation" in news.system_prompt(line="DT", desk_id=1, as_of=AS_OF)    # any analyst works on any desk
 
 
 def test_OA_03_the_rotation_is_an_instruction_with_the_macro_regime_and_has_no_code_and_no_signal():

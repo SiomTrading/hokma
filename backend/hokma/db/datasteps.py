@@ -173,4 +173,23 @@ def desks_with_analysis(session) -> list[Path]:
     return []
 
 
-STEPS: dict[int, Callable[[object], list[Path]]] = {8: move_documents_to_student_library, 25: desk_capital_optional, 27: assets_list_to_notice, 44: desks_with_analysis, 45: desks_drop_mode}
+def orders_default_on(session) -> list[Path]:
+    """Version 47 (1.8.9, bug 1315): every real broker (not `sim`) whose orders switch is off or missing gets it ON, once. `config.orders_default_v189` marks the broker
+    as done, so applying the version again never turns on a switch the owner turned off later. IBKR in Live too (decision of the owner: every broker that connects has the orders on). Idempotent."""
+    import json
+
+    for row in session.query("SELECT id, kind, config FROM brokers WHERE kind <> 'sim' ORDER BY id"):
+        try:
+            config = json.loads(row["config"] or "{}")
+        except ValueError:
+            continue
+        if not isinstance(config, dict) or config.get("orders_default_v189") is True:
+            continue
+        config["orders_default_v189"] = True
+        if config.get("orders_enabled") is not True:
+            config["orders_enabled"] = True
+        session.execute("UPDATE brokers SET config = :c WHERE id = :i", {"c": json.dumps(config, ensure_ascii=False), "i": row["id"]})
+    return []
+
+
+STEPS: dict[int, Callable[[object], list[Path]]] = {8: move_documents_to_student_library, 25: desk_capital_optional, 27: assets_list_to_notice, 44: desks_with_analysis, 45: desks_drop_mode, 47: orders_default_on}

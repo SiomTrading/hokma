@@ -93,14 +93,13 @@ def test_TA_01_in_swo_adam_reads_daily_and_weekly_bars_and_says_so_when_one_is_m
     assert WEEKLY in problems and "no daily bar or snapshot" in problems
     _, ok = run_adam(bars, weekly, report(weekly))
     assert ok.valid and "quant_call" in ok.calls and "data_bars" in ok.calls
-    with pytest.raises(kit.AnalystKitError):
-        market.system_prompt(line="DT", desk_id=1, as_of=AS_OF)
+    assert "Line DT" in market.system_prompt(line="DT", desk_id=1, as_of=AS_OF)               # any analyst works on any desk
 
 
 def test_TA_01_a_number_that_no_module_or_snapshot_returned_is_unverified_and_the_answer_does_not_validate(bars, weekly):
     invented = {**report(weekly), "summary": "The stock sits at 12345.67 now."}
     _, result = run_adam(bars, weekly, invented)
-    assert not result.valid and result.check.unverified == ("12345.67",) and "12345.67 [unverified]" in result.report.summary
+    assert result.valid and result.check.unverified == ("12345.67",) and "12345.67 [unverified]" in result.report.summary     # text: marked, not rejected
     wrong_level = report(weekly)
     wrong_level["levels"][0]["value"] = weekly["supports"][0] + 1.5
     _, result = run_adam(bars, weekly, wrong_level)

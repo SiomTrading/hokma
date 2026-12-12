@@ -36,7 +36,7 @@ from hokma.market import instruments, opening, symbols as symbol_map
 from hokma.market.adapters import ADAPTERS, PollingLiveSource
 from hokma.market.adapters.polling import PROVIDER_ID as POLLING_ID
 from hokma.market.aggregator import BarAggregator
-from hokma.market.errors import INTERVAL_UNAVAILABLE, SECONDS_NEED_TICKS, UNKNOWN_SYMBOL, MarketError
+from hokma.market.errors import INTERVAL_UNAVAILABLE, NOT_ENTITLED, SECONDS_NEED_TICKS, UNKNOWN_SYMBOL, MarketError
 from hokma.market.intervals import Interval, IntervalError, RangeInterval, parse, visible_bars
 from hokma.market.messages import CONNECTION_CODES, DOWN_CODES, connection_message, interval_message, market_message
 from hokma.market.models import Candle, ChartData, OpeningRange
@@ -653,6 +653,8 @@ class MarketHub:
         except MarketError as error:
             if error.code == UNKNOWN_SYMBOL:
                 raise HubError("market.unknown_symbol") from None
+            if error.code == NOT_ENTITLED:
+                raise HubError("market.not_entitled") from None
             if error.code == INTERVAL_UNAVAILABLE:
                 raise HubError("market.interval_unavailable", {**error.params, "interval": sub.tf} if own else error.params) from None
             if error.code == SECONDS_NEED_TICKS:

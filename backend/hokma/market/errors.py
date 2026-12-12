@@ -10,6 +10,7 @@ class MarketError(Exception):
 
 
 UNKNOWN_SYMBOL = "unknown_symbol"
+NOT_ENTITLED = "not_entitled"            # the broker knows the asset but the account has no market data subscription for it
 RATE_LIMITED = "rate_limited"
 NETWORK = "network"
 UPSTREAM = "upstream_error"

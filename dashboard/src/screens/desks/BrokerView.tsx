@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { ApiError } from "@/api";
-import { Button, EmptyState, ErrorState, Field, Icon, Input, Loading, Modal, Pill, Toggle } from "@/design";
+import { Button, EmptyState, ErrorState, Field, Icon, Input, Loading, Modal, Pill } from "@/design";
 import { useI18n } from "@/i18n";
 import { accountsApi } from "./accountsApi";
 import { isRealBroker } from "./accountsApi";
@@ -11,6 +11,7 @@ import { NewAccountModal } from "./NewAccountModal";
 import { PnlCell } from "./PnlCell";
 import { PNL_POLL_MS, pnlApi } from "./pnlApi";
 import type { PnlView } from "./pnlApi";
+import { OrdersSwitch } from "./OrdersSwitch";
 import { PendingOrders } from "./PendingOrders";
 import { refreshDesks, useDesks } from "./store";
 
@@ -147,36 +148,6 @@ function Costs({ broker, onSaved }: { broker: Broker; onSaved: () => void }) {
           <Button size="sm" onClick={edit}>{t("desks.broker.editCosts")}</Button>
         )}
       </span>
-    </div>
-  );
-}
-
-/** Switch of the orders of a real broker (SPEC-015 18.2 point 13). Off unless the owner turns it on; one line of risk under it, no extra step. */
-function OrdersSwitch({ broker, onChanged }: { broker: Broker; onChanged: (next: Broker) => void }) {
-  const { t } = useI18n();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const on = broker.orders_enabled === true;
-  const change = async (enabled: boolean) => {
-    if (busy) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const updated = await accountsApi.setOrdersEnabled(broker.id, enabled);
-      onChanged({ ...broker, ...updated, orders_enabled: updated.orders_enabled ?? enabled });
-    } catch (cause) {
-      setError(cause instanceof ApiError ? cause.message : t("desks.accounts.error"));
-    }
-    setBusy(false);
-  };
-  return (
-    <div className="brk-orders">
-      <div className="brk-orders-row">
-        <span className="lbl">{t("desks.broker.schwab.ordersToggle")}</span>
-        <Toggle checked={on} disabled={busy} label={t("desks.broker.schwab.ordersToggle")} onChange={(next) => void change(next)} />
-      </div>
-      <p className="brk-cost-note" data-testid="orders-risk">{t("desks.broker.schwab.ordersRisk")}</p>
-      {error ? <span className="err" role="alert">{error}</span> : null}
     </div>
   );
 }

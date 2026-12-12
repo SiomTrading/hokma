@@ -4,7 +4,7 @@ A money desk is a small team of agents that works on one idea with its capital. 
 mandate, its own agents, its own assets and its own token budget. Several desks can run side by side, and each one
 keeps its work apart from the others.
 
-A desk trades real money through its bots and the entries you approve, only through Hokma's order tools and when the broker has orders turned on in the Broker tab. The account of each desk is assigned in the Broker tab.
+A desk trades real money through its bots and the entries you approve, only through Hokma's order tools and when the broker has orders turned on (they start on when the broker is connected; you turn them off or on in Connections, on the account card). The account of each desk is assigned in the Broker tab.
 
 ## Open the desks
 

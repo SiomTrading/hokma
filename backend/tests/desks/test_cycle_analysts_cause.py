@@ -117,7 +117,7 @@ def test_load_turns_a_source_that_raises_into_a_cycle_error_with_its_cause_chain
     assert "ConnectionError: socket closed" in str(exc.value) and isinstance(exc.value.__cause__, ConnectionError)
 
 
-def test_load_without_fundamentals_keeps_the_market_data_and_marks_that_analyst_absent(monkeypatch):
+def test_load_without_fundamentals_keeps_the_market_data_and_lets_ezra_report_what_is_missing(monkeypatch):
     import hokma.data.fundamentals_src as fsrc
     import hokma.data.snapshot as snapshots
 
@@ -129,8 +129,8 @@ def test_load_without_fundamentals_keeps_the_market_data_and_marks_that_analyst_
     monkeypatch.setattr(fsrc, "fundamentals", lambda *a, **k: _down("financial_datasets", "provider_key_missing"))
     monkeypatch.setattr(snapshots, "snapshot", lambda *a, **k: Snap())
     data = app_runtime.load(4, "NVDA", NOW)
-    assert set(data.analysts) == {"market"} and set(data.problems) == {"fundamentals"}
-    assert msg("desks.cycle.fix_fundamentals") in data.problems["fundamentals"]
+    assert set(data.analysts) == {"market", "fundamentals"} and set(data.problems) == {"fundamentals"} and set(data.partial) == {"fundamentals"}
+    assert msg("desks.cycle.fix_fundamentals") in data.problems["fundamentals"] and data.partial["fundamentals"] == data.problems["fundamentals"]
     assert data.company.statements.empty and len(data.company.candles) == 130
 
 

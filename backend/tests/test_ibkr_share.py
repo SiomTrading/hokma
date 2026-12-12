@@ -44,7 +44,7 @@ def test_the_broker_row_and_the_account_exist_when_gateway_comes_up_with_no_add(
     (account,) = ibkr_accounts(db)
     assert account.status == "active"
     with db.read() as u:
-        assert next(r for r in u.broker.list_brokers() if r.kind == "ibkr").config.get("orders_enabled") is not True       # orders stay off
+        assert next(r for r in u.broker.list_brokers() if r.kind == "ibkr").config.get("orders_enabled") is True       # 1.8.9: on when the broker is connected
         assert u.broker.external_of(account.id).mask == "\u2022\u2022\u2022\u20220001"
 
 

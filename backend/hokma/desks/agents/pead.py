@@ -382,8 +382,7 @@ def system_prompt(*, line: str, desk_id: int, as_of: datetime, kit_root: Path | 
     """The prompt of Drew when he explains his view: the profile of his file and, one by one, the skills his file declares.
     Asked for a line other than SWO it is refused, so no skill of another line reaches it."""
     seat_file = kit.load_seat_file(CODE, kit_root)
-    if line not in seat_file.seat.lines or line not in seat_file.lines:
-        raise kit.AnalystKitError(f"{seat_file.seat.name} does not work on a {line} desk")
+    kit._check_line(seat_file, line)
     comp = composer or PromptComposer()
     base = comp.compose(role="investor", line=line, desk_id=desk_id, as_of=as_of, mode=mode, language=language,
                         lacks="the candle in progress, a live price as a base for a view, and any holiday calendar", persona=seat_file.body)

@@ -276,22 +276,22 @@ describe("Schwab in the Broker tab (SPEC-015 18.2)", () => {
     expect(screen.getAllByRole("switch")).toHaveLength(1);
   });
 
-  it("turning the switch on calls the route with enabled true and the line of View account becomes the trading one", async () => {
+  it("turning the switch on calls the route with enabled true", async () => {
     const calls = stubApi({ desks: [], accounts: [schwabAccount()], brokers: [SIM, schwabBroker()] });
     renderShell();
     await openBroker();
     await userEvent.click(await screen.findByRole("switch", { name: t("desks.broker.schwab.ordersToggle") }));
     await waitFor(() => expect(calls.find((c) => c.method === "PUT" && c.url === "/api/brokers/2/orders-enabled")?.body).toEqual({ enabled: true }));
     await waitFor(() => expect(screen.getByRole("switch", { name: t("desks.broker.schwab.ordersToggle") })).toHaveAttribute("aria-checked", "true"));
-    cleanup();
-    renderWithApp(<SchwabAccount />);
-    expect(await screen.findByTestId("schwab-readonly")).toHaveTextContent(t("connections.schwab.trading"));
   });
 
-  it("with the switch off, View account shows the line of orders off", async () => {
-    stubApi({ desks: [], accounts: [schwabAccount()], brokers: [SIM, schwabBroker()] });
+  it("View account shows the same switch, with its line of risk and no text about the Broker tab", async () => {
+    stubApi({ desks: [], accounts: [schwabAccount()], brokers: [SIM, schwabBroker({ orders_enabled: true })] });
     renderWithApp(<SchwabAccount />);
-    expect(await screen.findByTestId("schwab-readonly")).toHaveTextContent(t("connections.schwab.readOnly"));
+    const holder = await screen.findByTestId("conn-orders-schwab");
+    expect(within(holder).getByRole("switch", { name: t("desks.broker.schwab.ordersToggle") })).toHaveAttribute("aria-checked", "true");
+    expect(within(holder).getByTestId("orders-risk")).toHaveTextContent(t("desks.broker.schwab.ordersRisk"));
+    expect(holder.textContent).not.toMatch(/Broker tab|pesta.a Br/i);
   });
 
   it("turns it off again and shows the server's message when the change fails", async () => {
@@ -339,7 +339,7 @@ describe("Schwab in the Broker tab (SPEC-015 18.2)", () => {
   it("the texts of orders exist in es and en, with no dash and no 'simulated' wording", () => {
     for (const locale of ["es", "en"] as const) {
       const catalog = getCatalog(locale);
-      for (const key of ["desks.broker.schwab.ordersToggle", "desks.broker.schwab.ordersRisk", "desks.broker.externalText2", "connections.schwab.trading", "connections.schwab.readOnly", "agents.kit.desk-chief.desc2", "permissions.firstrun.body2", "permissions.modal.body2", "protections.real_money2", "block.why.real_money2"]) {
+      for (const key of ["desks.broker.schwab.ordersToggle", "desks.broker.schwab.ordersRisk", "desks.broker.externalText2", "agents.kit.desk-chief.desc2", "permissions.firstrun.body2", "permissions.modal.body2", "protections.real_money2", "block.why.real_money2"]) {
         const text = catalog[key] ?? "";
         expect(text, `${locale} ${key}`).toBeTruthy();
         expect(text, `${locale} ${key}`).not.toContain(String.fromCharCode(0x2014));

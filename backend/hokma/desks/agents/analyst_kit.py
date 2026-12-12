@@ -17,6 +17,7 @@ Nothing here calculates: the numbers come from the modules, the data tools or th
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -26,7 +27,7 @@ from hokma.desks.core import numbers
 from hokma.desks.core.graph import ChatModel, ModelReply
 from hokma.desks.core.output import SchemaError, StructuredResult, parse_structured, validate_schema
 from hokma.desks.core.prompts import PromptComposer
-from hokma.desks.core.signal import contains_execution_terms
+from hokma.desks.core.signal import LINES, contains_execution_terms
 from hokma.desks.core.skills import Skill, SkillError, parse_skill, split_frontmatter
 from hokma.desks.core.state import Message, ToolCall
 from hokma.desks.core.tools import ToolCatalog, ToolFailure, ToolSpec, Toolbox
@@ -38,6 +39,7 @@ MAX_FILE_BYTES = 200_000
 MAX_SKILLS = 12
 MAX_FACTS_CHARS = 60_000
 MAX_PARAMS = 60
+MAX_WINDOW = 400          # the longest window or period length that is not read as a measurement (SMA 200, 252 bars)
 DEFAULT_TOOL_ROUNDS = 4
 
 # Keys that no analyst answer may hold, at any depth: they are the fields of an order, a size, an exit or a signal.
@@ -49,13 +51,15 @@ FORBIDDEN_KEYS = frozenset({
 
 NUMBERS_RULE = (
     "Every number you write is copied from a tool result or from the snapshot of this run. You do not calculate, round, "
-    "convert or estimate. Write counts under ten as words and copy labels such as quarters and form names exactly as a tool returned them. A number that is not in the evidence is marked unverified and "
-    "your report is rejected."
+    "convert or estimate. Write counts under ten as words and copy labels such as quarters and form names exactly as a tool returned them. A measurement in your text (a price, a percentage, an amount, a count) "
+    "that is not in the evidence is marked [unverified]; a number field of your answer that is not in the evidence rejects the report. "
+    "Years, dates and the length of a window or period (SMA 20, RSI 14, 52 weeks) are not measurements and are not checked."
 )
 
 
 class AnalystKitError(ValueError):
     """The seat file, a skill or the line asked for cannot be used."""
+
 
 
 # ---- the kit ------------------------------------------------------------------------------------------------------
@@ -131,8 +135,10 @@ def base_prompt(code: str, *, line: str, desk_id: int, as_of: datetime, kit_root
 
 
 def _check_line(seat_file: SeatFile, line: str) -> None:
-    if line not in seat_file.seat.lines or line not in seat_file.lines:
-        raise AnalystKitError(f"{seat_file.seat.name} does not work on a {line} desk")
+    """Any analyst works on any desk: the desks are dynamic and the owner decides who sits in each one. The line only has to be a known one;
+    a seat file with no brief of its own for it uses the general brief of its role (the composer's), never a refusal."""
+    if line not in LINES:
+        raise AnalystKitError(f"unknown line {line!r}; expected one of {LINES}")
 
 
 def system_prompt(code: str, schema: Mapping[str, Any], *, line: str, desk_id: int, as_of: datetime, kit_root: Path | None = None,
@@ -367,6 +373,44 @@ def _all_keys(node: Any) -> Iterable[str]:
             yield from _all_keys(item)
 
 
+# Source stays ASCII: the accented letters of the Spanish words are written as escapes (\u00f3 and the like).
+_MONTHS = (r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|"
+           r"ene(?:ro)?|feb(?:rero)?|mar(?:zo)?|abr(?:il)?|may(?:o)?|jun(?:io)?|jul(?:io)?|ago(?:sto)?|sep(?:tiembre)?|set(?:iembre)?|oct(?:ubre)?|nov(?:iembre)?|dic(?:iembre)?")
+# Only the name of an indicator with its period: a bare "average", "period" or "window" is not enough, its number can be a price or a count.
+_INDICATORS = (r"sma|ema|wma|vwma|rsi|atr|adx|cci|roc|mfi|macd|bb|bollinger|stoch(?:astic)?|donchian|keltner|moving averages?|"
+               r"medias? m[o\u00f3]vil(?:es)?")
+_PERIOD_UNITS = (r"days?|d[i\u00ed]as?|sessions?|sesi[o\u00f3]n|sesiones|bars?|barras?|velas?|candles?|weeks?|semanas?|months?|meses|mes|"
+                 r"years?|a[\u00f1n]os?|hours?|horas?|minutes?|minutos?")
+_NON_MEASUREMENT = re.compile(
+    r"(?P<date>\b(?:\d{1,2}(?:st|nd|rd|th)?\s+(?:de\s+)?(?:" + _MONTHS + r")\b(?:\s+(?:de|of|,)?\s*\d{4})?|(?:" + _MONTHS + r")\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?"
+    r"|(?:" + _MONTHS + r")\.?(?:\s+(?:de|of)?\s*)\d{4}|(?:Q[1-4]|[1-4]Q|FY|H[12])\s*'?\d{0,4}|\d{1,2}/\d{1,2}/\d{2,4}))"
+    r"|(?P<before>\b(?:" + _INDICATORS + r")\b\s*(?:de\s+|of\s+|\(\s*|-\s*|=\s*)?\d+(?:\s*(?:[,/&-]|y|and|e)\s*\d+)*)"
+    r"|(?P<after>\b\d+(?:\s*(?:[,/-]|y|and|e)\s*\d+)*[\s-]*(?:" + _PERIOD_UNITS + r")\b)", re.IGNORECASE)
+_YEAR = re.compile(r"(?:19|20)\d{2}")
+
+
+def _non_measurement_spans(text: str) -> list[tuple[int, int]]:
+    """Spans of `text` whose numbers are not measurements: dates, quarters, indicator windows and lengths of a period."""
+    return [m.span() for m in _NON_MEASUREMENT.finditer(text)]
+
+
+def _is_measurement(check: numbers.NumberCheck, spans: Sequence[tuple[int, int]]) -> bool:
+    """False for a year, a date part or the length of a window; a percentage or an amount of money is always a measurement."""
+    if check.unit in ("pct", "currency"):
+        return True
+    if _YEAR.fullmatch(check.raw.strip()):
+        return False
+    if abs(check.value) > MAX_WINDOW or "." in check.raw or "," in check.raw:      # a window is a whole, small number
+        return True
+    return not any(s <= check.start and check.end <= e for s, e in spans)
+
+
+def unverified_measurements(text: str, known: Any) -> list[numbers.NumberCheck]:
+    """The numbers of a free text that are measurements and are not in the evidence."""
+    spans = _non_measurement_spans(text)
+    return [c for c in numbers.unverified_numbers(text, known) if _is_measurement(c, spans)]
+
+
 def check_value(value: Mapping[str, Any], spec: OutputSpec, ctx: RunContext, evidence: EvidenceLog) -> ReportCheck:
     """Schema, forbidden fields and phrases, numbers against the evidence, and the checks of the seat."""
     problems: list[str] = []
@@ -388,9 +432,8 @@ def check_value(value: Mapping[str, Any], spec: OutputSpec, ctx: RunContext, evi
         elif isinstance(leaf, str):
             if (bad := contains_execution_terms(leaf)):
                 problems.append(f"{path}: speaks of sizing, exits or timing ({bad!r})")
-            for check in numbers.unverified_numbers(leaf, known):
+            for check in unverified_measurements(leaf, known):            # free text: marked [unverified] in the report, it does not reject it
                 unverified.append(check.raw)
-                problems.append(f"{path}: the number {check.raw} is not in the evidence (unverified)")
         elif isinstance(leaf, (int, float)) and not isinstance(leaf, bool) and key not in spec.exempt_keys:
             if not numbers.is_in_snapshot(float(leaf), "number", known, rel_tol=1e-6):
                 unverified.append(str(leaf))
@@ -405,8 +448,9 @@ def mark_text(text: str, evidence: EvidenceLog, only: Iterable[str] | None = Non
     (the parameters an answer repeats, such as a window of days, are not marked)."""
     wanted = None if only is None else set(only)
     out, last = [], 0
+    spans = _non_measurement_spans(text)
     for item in numbers.check_text(text, evidence.values()):
-        if item.status != "unverified" or (wanted is not None and item.raw not in wanted):
+        if item.status != "unverified" or (wanted is not None and item.raw not in wanted) or not _is_measurement(item, spans):
             continue
         out.append(text[last:item.end])
         out.append(" [unverified]")
@@ -518,7 +562,7 @@ class AnalystAgent:
                                     language=language)
         messages: list[Message] = [Message("user", user_prompt(ctx, snapshot, derived), id="u0")]
         schemas = toolbox.schemas()
-        rounds, retried, serial = 0, False, 0
+        rounds, retried, corrected, serial = 0, False, False, 0
         while True:
             offered = schemas if rounds < max_tool_rounds else []
             reply: ModelReply = model.chat(system, messages, offered)
@@ -530,6 +574,16 @@ class AnalystAgent:
                 rounds += 1
                 continue
             parsed = parse_structured(reply.content or "", dict(self.spec.schema))
+            if parsed.value is not None and not corrected and not parsed.degraded:
+                problems = check_value(dict(parsed.value), self.spec, ctx, evidence).problems
+                if problems:                                  # the validator rejected the report: one chance to correct it, with the list of problems
+                    corrected = True
+                    messages.append(Message("assistant", reply.content or "", id="a-invalid"))
+                    messages.append(Message("user", "The report did not pass validation: " + "; ".join(problems[:8])
+                                            + ". Correct only those points, using only what the tools and the snapshot returned so far "
+                                            "(you may call a tool again if a point needs it), and answer again with only the JSON object of the schema.",
+                                            id="u-correct"))
+                    continue
             if parsed.degraded and not retried:
                 retried = True
                 messages.append(Message("assistant", reply.content or "", id="a-final"))

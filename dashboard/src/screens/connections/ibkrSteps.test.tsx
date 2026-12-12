@@ -106,7 +106,7 @@ describe("Interactive Brokers in five steps", () => {
 
     await userEvent.click(live);
     const ask = await screen.findByRole("alertdialog");
-    expect(within(ask).getByTestId("ibkr-live-confirm")).toHaveTextContent("Live sends real orders to account ••••0001. Orders stay off until you turn them on.");
+    expect(within(ask).getByTestId("ibkr-live-confirm")).toHaveTextContent("Live sends real orders to account ••••0001. Orders stay on; you turn them off on this screen, on the account card.");
     expect(backend.sent("PUT", "/ibkr/mode")).toHaveLength(0);
     await userEvent.click(within(ask).getByRole("button", { name: "Cancel" }));
     expect(paper).toBeChecked();

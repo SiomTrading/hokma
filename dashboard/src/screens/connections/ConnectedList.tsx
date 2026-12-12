@@ -6,12 +6,18 @@ import type { DialogView } from "./AddConnectionDialog";
 import { MAIL_ID, whatText } from "./AddConnectionDialog";
 import { codeText, connectionErrorText, connectionsApi, ibkrApi, isStoreUnavailable } from "./api";
 import type { MailState } from "./api";
+import { BrokerOrdersSwitch } from "./BrokerOrdersSwitch";
 import { IbkrLiveConfirm, applyMode, gatewayText, useIbkrGateway } from "./IbkrCard";
 import { daysLeft } from "./session";
 import type { AssetClass, ConnectionCard, DataState, SampleProvider, TestResult } from "./types";
 
 /** Yahoo Finance is the fixed fallback: it is not in the catalog of cards, it has no menu and it cannot be turned off. */
 export const FALLBACK_ID = "yahoo";
+
+/** The real brokers that take orders, by the card that connects them: their row shows the switch "Agents can trade in this account" (1.8.9, bug 1315). */
+const ORDER_BROKER_KIND: Record<string, string> = {
+  schwab: "schwab", ibkr: "ibkr", alpaca: "alpaca", kraken: "crypto", coinbase: "crypto", binanceus: "crypto", bitstamp: "crypto", gemini: "crypto",
+};
 
 const STATE_TONE = { connected: "ok", reconnecting: "warn", error: "bad", not_connected: "default" } as const;
 
@@ -298,6 +304,7 @@ function ProviderRow({ card, focused, onCard, onStoreMissing, onOpen, onViewAcco
           )
         }
       </RowMenu>
+      {card.enabled && ORDER_BROKER_KIND[card.id] ? <BrokerOrdersSwitch kind={ORDER_BROKER_KIND[card.id]} /> : null}
       {check ? (
         <p className={"conn-result conn-row-wide " + (check.ok ? "ok" : "bad")} role="status" data-testid="ibkr-check-result" data-ok={check.ok ? "true" : "false"}>
           {check.text}

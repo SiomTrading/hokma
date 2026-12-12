@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Button, IconButton, Loading, Modal } from "@/design";
 import { useI18n } from "@/i18n";
 import { connectionErrorText, ibkrApi } from "./api";
+import { BrokerOrdersSwitch } from "./BrokerOrdersSwitch";
 import type { IbkrAccountEntry, IbkrAccountPanel, IbkrOrder, IbkrPosition } from "./types";
 
 const DASH = "-";
@@ -60,11 +61,7 @@ export function IbkrAccount() {
 
   return (
     <div className="conn-account" data-testid="ibkr-account-panel">
-      {panel ? (
-        <p className="p conn-note" data-testid="ibkr-readonly">
-          {t(panel.orders_enabled === true ? "connections.ibkr.acct.trading" : "connections.ibkr.acct.readOnly")}
-        </p>
-      ) : null}
+      {panel ? <BrokerOrdersSwitch kind="ibkr" /> : null}
       {error ? (
         <div className="conn-failure">
           <p className="conn-error" role="alert" data-testid="ibkr-account-error">

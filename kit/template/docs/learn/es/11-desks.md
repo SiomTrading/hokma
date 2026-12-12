@@ -4,7 +4,7 @@ Una mesa de dinero es un equipo pequeño de agentes que trabaja una idea con su 
 propio mandato, sus propios agentes, sus propios activos y su propio presupuesto de tokens. Varias mesas pueden correr
 a la vez, y cada una mantiene su trabajo aparte de las demás.
 
-Los agentes de una mesa pueden enviar órdenes con dinero real solo por las herramientas de órdenes de Hokma, y solo cuando el bróker de la cuenta de la mesa tiene las órdenes encendidas en la pestaña Bróker. La cuenta de cada mesa se asigna en la pestaña Bróker.
+Los agentes de una mesa pueden enviar órdenes con dinero real solo por las herramientas de órdenes de Hokma, y solo cuando el bróker de la cuenta de la mesa tiene las órdenes encendidas (nacen encendidas al conectar el bróker; las apagas o enciendes en Conexiones, en la tarjeta de la cuenta). La cuenta de cada mesa se asigna en la pestaña Bróker.
 
 ## Abrir las mesas
 

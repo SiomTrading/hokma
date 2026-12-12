@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from hokma.market.errors import MarketError
+from hokma.market.errors import INTERVAL_UNAVAILABLE, NOT_ENTITLED, UPSTREAM, MarketError
 from hokma.market.intervals import IntervalError, parse_time
 from hokma.market.service import build_chart
 from hokma.market.yahoo import valid_symbol
@@ -16,6 +16,8 @@ DEFAULT_CANDLES = 60
 # What the agent is told for each failure of the source, in plain words.
 _WHY = {
     "unknown_symbol": "the market connection does not have this asset",
+    "not_entitled": "the broker account has no market data subscription for this asset (Interactive Brokers refused it: subscribe to the "
+                    "data in the account, or read the delayed price)",
     "rate_limited": "the market source is limiting requests right now; try again in a minute",
     "network": "there is no connection to the market source right now",
     "upstream_error": "the market source failed",
@@ -59,10 +61,51 @@ def quality_of(source: str) -> str:
     return "indicative" if isinstance(source, str) and source.startswith("Alpaca") else "real"
 
 
+def _delayed_quote(symbol: str, desk_id: int | None, reason: LookupError) -> dict[str, Any] | None:
+    """The price of a share or ETF from the ticks of Interactive Brokers when its bars could not be read (bug 1314: an account without the
+    subscription of the bars still gets the free delayed prices). The answer says `delayed` and `indicative`; when the account has no price
+    at all either, the reason says so. None when the broker of the data is not IBKR or it is not connected: the first reason stands."""
+    cause = reason.__cause__
+    if not isinstance(cause, MarketError) or cause.code not in (NOT_ENTITLED, UPSTREAM, INTERVAL_UNAVAILABLE):
+        return None
+    from hokma.broker.ibkr import session as ibkr_session
+    from hokma.market import symbols as symbol_map
+    from hokma.market.adapters import ibkr as feed
+
+    try:
+        source, _now = _source(desk_id)
+        chain = getattr(source, "_chain", source)
+        if symbol_map.classify(symbol) != "equity" or getattr(chain, "broker_for", lambda _a: None)("equity") != "ibkr":
+            return None
+        tick = ibkr_session.get_session().first_tick_blocking(feed.equity_spec(symbol_map.to_provider("ibkr", symbol, "equity") or symbol))
+    except ibkr_session.SessionError as error:
+        if error.code == "not_entitled":
+            raise LookupError(f"no market data for {symbol}: {_WHY[NOT_ENTITLED]} [{NOT_ENTITLED}]") from None
+        return None
+    except Exception:                                  # noqa: BLE001  (not connected, a drop: the first reason stands)
+        return None
+    last = next((v for v in (tick.last, tick.mark, tick.bid, tick.ask, tick.close) if v is not None), None)
+    if last is None:
+        return None
+    delayed = tick.market_data_type in (3, 4)
+    change = last - tick.close if tick.close else None
+    return {"symbol": symbol, "name": symbol, "last": last, "change": change,
+            "change_pct": change / tick.close * 100 if change is not None and tick.close else None, "previous_close": tick.close,
+            "high": tick.high, "low": tick.low, "volume": tick.volume, "range": "tick", "currency": "USD",
+            "time": (tick.last_ts_ms or tick.ts_ms) // 1000, "market_open": None, "delayed": delayed, "stale": False,
+            "source": "Interactive Brokers" + (" (delayed)" if delayed else ""), "quality": "indicative" if delayed else "real"}
+
+
 def quote(symbol: Any, desk_id: int | None = None) -> dict[str, Any]:
     """Last price, change, the day's high and low, volume, time and source of one symbol."""
     symbol = _symbol(symbol)
-    chart = _chart(symbol, "5m", keep=300, desk_id=desk_id)
+    try:
+        chart = _chart(symbol, "5m", keep=300, desk_id=desk_id)
+    except LookupError as error:
+        fallback = _delayed_quote(symbol, desk_id, error)
+        if fallback is None:
+            raise
+        return fallback
     if chart.last_price is None:
         raise LookupError(f"no market data for {symbol}: the source returned no bars")
     high = low = volume = None

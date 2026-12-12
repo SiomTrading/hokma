@@ -319,8 +319,7 @@ class InvestorAgent:
     # ---- prompts ----
     def system_prompt(self, ctx: SignalContext) -> str:
         seat_file = kit.load_seat_file(self.code, self._kit_root)
-        if ctx.line not in seat_file.seat.lines or ctx.line not in seat_file.lines:
-            raise kit.AnalystKitError(f"{self.profile.name} does not work on a {ctx.line} desk")
+        kit._check_line(seat_file, ctx.line)
         cap = min(self.profile.confidence_cap, ctx.confidence_cap)
         persona = f"{seat_file.body}\n\nYour confidence never goes above {cap}."
         base = self._composer.compose(role="investor", line=ctx.line, desk_id=ctx.desk_id, as_of=ctx.as_of, mode=self._mode,
