@@ -72,11 +72,16 @@ def contract_of(symbol: Any, held: list[Any] | None = None) -> str:
     try:
         if ":" in text:
             parsed = parse_canonical(text)
+            from hokma.contracts import expiry as _expiry
+
+            _expiry.check_listed(canonical_id(parsed))
             return canonical_id(parsed)
         from hokma.contracts import expiry
 
         if " " in text:                                                  # the name NinjaTrader gives a contract: "MNQ 03-27"
-            return symbols.from_provider("ninjatrader", text)
+            named = symbols.from_provider("ninjatrader", text)
+            expiry.check_listed(named)                                   # a month the root does not list (MNQ 01-27) is refused, never sent
+            return named
         if text in expiry.roots():
             for position in held or []:
                 cid = getattr(position, "contract_id", None)

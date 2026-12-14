@@ -375,6 +375,7 @@
   "desks.budget.exhausted": "Desk {name} used all of its weekly token budget ({used} of {budget}). New chats and tasks of this desk wait for the next week or a higher budget.",
   "desks.budget.blocked": "Desk {name} is stopped: {used} of {budget} weekly tokens used. Nothing new starts until the next week or a higher budget.",
   "desks.claude.no_mandate": "No mandate written yet. Ask the owner before taking any decision.",
+  "desks.mandate.operates_alone": "The desk operates alone: its agents place their orders straight to the broker and only the hard limits stop them.",
   "desks.claude.no_capital": "No capital set: the money of the desk is what its accounts hold.",
   "docs.err.duplicate": "That document is already in the Library.",
   "docs.err.too_large": "The file is larger than 50 MB.",

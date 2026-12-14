@@ -375,6 +375,7 @@
   "desks.budget.exhausted": "La mesa {name} gastó todo su presupuesto semanal de tokens ({used} de {budget}). Los chats y tareas nuevos de esta mesa esperan a la próxima semana o a un presupuesto mayor.",
   "desks.budget.blocked": "La mesa {name} está detenida: usó {used} de {budget} tokens de la semana. No arranca nada nuevo hasta la próxima semana o con un presupuesto mayor.",
   "desks.claude.no_mandate": "Aún no hay mandato escrito. Pregunta al dueño antes de tomar cualquier decisión.",
+  "desks.mandate.operates_alone": "La mesa opera sola: sus agentes colocan las órdenes directo al bróker y solo las frenan los límites duros.",
   "desks.claude.no_capital": "Sin capital definido: el dinero de la mesa es el que tienen sus cuentas.",
   "docs.err.duplicate": "Ese documento ya está en la Biblioteca.",
   "docs.err.too_large": "El archivo pesa más de 50 MB.",

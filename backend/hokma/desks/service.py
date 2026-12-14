@@ -6,6 +6,7 @@ call are never touched.
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -321,6 +322,87 @@ def refresh_claude_files(db: Database | None = None) -> list[str]:
             changed.append(name)
     except Exception as exc:                                              # noqa: BLE001  (a start never fails for this)
         log.warning("the files of the desks were not refreshed: %s", type(exc).__name__)
+    return changed
+
+
+# Task 3785 (Hokma 1.8.18): a desk born before the owner decided that Hokma operates alone can carry, in its mandate (`desks.mandate`, and the copy in its CLAUDE.md), a sentence
+# that says the desk sends no orders or only analyzes, and the agents read it as a ban. At the start of the app those sentences are replaced by one that says the desk
+# operates alone. Only a sentence that says that (no orders, only analysis) is touched; the rest of the mandate stays as it is. A desk the owner had put in level 2 goes to level 1 in the
+# migration 0048 (the rules he wrote stay).
+_SENTENCE = re.compile(r"[^.!?\n]+[.!?]?[ \t]*|\n+")
+_SUBJECT = re.compile(r"\b(?:el\s+desk|la\s+mesa|esta\s+mesa|este\s+desk|the\s+desk|this\s+desk)\b", re.IGNORECASE)
+_BAN = re.compile(
+    r"\b(?:no|tampoco|nunca|never|not)\s+(?:env[i\xed]a|enviar|manda|mandar|ejec[u]t\w*|coloca|colocar|opera|dispara|send|sends|place|places|execute|executes)\w*\s+"
+    r"(?:ninguna\s+|any\s+|las\s+|sus\s+|the\s+)?(?:[o\xf3]rdenes|orders)\b"
+    r"|\bsin\s+(?:enviar|colocar)\s+[o\xf3]rdenes\b|\bsolo\s+analiza\b|\bonly\s+analy[sz]es\b|\banalysis[\s-]+only\b", re.IGNORECASE)
+_QUALIFIER = re.compile(
+    r"\b(?:sin\s+stop|without\s+(?:a\s+)?stop|fuera|outside|horario|hours|rth|contratos?|contracts?|tama[n\xf1]o|size|mercado|market|limit\w*|riesgo|risk|m[a\xe1]x\w*|max\w*"
+    r"|antes|before|despu[e\xe9]s|after|cuan[d]o|when|si|if|unless|salvo|excepto|except|solo\s+si|only\s+if|only\s+when)\b", re.IGNORECASE)
+_NO_ORDERS = _BAN                                                    # the pattern of a ban (kept by this name for the tests)
+
+
+def _is_total_ban(sentence: str) -> bool:
+    """A sentence that bans every order of the desk: it says so about the desk (or is a short "analysis only") and carries no condition (a stop, hours, a size, a type of order).
+    A rule of risk such as "never place orders without a stop" is the owner's and is never touched."""
+    if not _BAN.search(sentence) or _QUALIFIER.search(sentence):
+        return False
+    return _SUBJECT.search(sentence) is not None or len(sentence.split()) <= 5
+
+
+def alone_mandate(text: str) -> str:
+    """The mandate with its sentences that ban every order replaced (the first one) or taken out (the rest) by the sentence that says the desk operates alone."""
+    pieces = _SENTENCE.findall(text or "")
+    if not any(_is_total_ban(p) for p in pieces):
+        return text
+    new, first, out = t("desks.mandate.operates_alone"), True, []
+    for piece in pieces:
+        if _is_total_ban(piece):
+            if first:
+                out.append(new + " ")
+                first = False
+            continue
+        out.append(piece)
+    return re.sub(r"[ \t]{2,}", " ", "".join(out)).strip()
+
+
+def _keep_original_mandate(desk_id: int, name: str, mandate: str) -> None:
+    """The mandate as the owner had it, before the sentence was changed: a line per desk in <data>/backups/desk-mandates-1818.jsonl (best effort, never fails the start)."""
+    try:
+        from hokma.core.config import hokma_data_dir
+
+        folder = hokma_data_dir() / "backups"
+        folder.mkdir(parents=True, exist_ok=True)
+        with (folder / "desk-mandates-1818.jsonl").open("a", encoding="utf-8") as out:
+            out.write(json.dumps({"desk_id": desk_id, "name": name, "mandate": mandate}, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def refresh_operate_alone(db: Database | None = None) -> list[str]:
+    """Put the desks that exist in the way of the owner's decision (Hokma operates alone): rewrite the mandate sentences that ban orders, in the base and in the CLAUDE.md of the
+    desk (the move of level 2 to level 1 is the migration 0048). Returns the names of the desks changed. Never raises."""
+    changed: list[str] = []
+    try:
+        database = db or get_database()
+        with database.read() as u:
+            desks = [(d.id, d.name, d.mandate, u.projects.find(d.project_id)) for d in u.desks.list(include_archived=True)]
+        for desk_id, name, mandate, project in desks:
+            fixed = alone_mandate(mandate) if mandate else mandate
+            if fixed != mandate:
+                _keep_original_mandate(desk_id, name, mandate)
+                with database.write() as u:
+                    u.desks.update(desk_id, mandate=fixed)
+                changed.append(name)
+            if project is not None and mandate and fixed != mandate:
+                file = Path(project.path) / CLAUDE_FILE
+                try:
+                    text = file.read_text(encoding="utf-8")
+                    if mandate in text:
+                        safefs.write_atomic(Path(project.path), CLAUDE_FILE, text.replace(mandate, fixed).encode("utf-8"))
+                except (OSError, UnicodeDecodeError):
+                    pass
+    except Exception as exc:                                              # noqa: BLE001  (a start never fails for this)
+        log.warning("the desks were not put in the way of operating alone: %s", type(exc).__name__)
     return changed
 
 

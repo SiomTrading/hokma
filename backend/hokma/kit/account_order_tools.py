@@ -41,6 +41,23 @@ def _who(c: Any):
     return hokma_tools._who(c)
 
 
+def _may_use(c: Any, account_id: Any) -> None:
+    """The main chat orders on any account. The seat that answers the owner in the chat of a desk (`Caller.desk_chat`, task 3785) orders on the accounts of ITS desk only."""
+    if getattr(c, "main_chat", False) is True:
+        return
+    if getattr(c, "desk_chat", False) is True:
+        from hokma.db import get_database
+        from hokma.kit import hokma_tools
+
+        desk_id = hokma_tools._own_desk_id(c)
+        if desk_id is not None and isinstance(account_id, int) and not isinstance(account_id, bool):
+            with get_database().read() as unit:
+                if account_id in {x.id for x in unit.broker.accounts_of_desk(desk_id)}:
+                    return
+        raise ToolError("blocked", "in the chat of a desk the orders of the owner go only on the accounts of that desk")
+    _main_chat_only(c)
+
+
 def _main_chat_only(c: Any) -> None:
     """Only the main chat, where the owner talks, places an order of the owner, and only with a POSITIVE identity: the hook of Claude Code said, for this very call, that it
     comes from the main agent (`Caller.main_chat`). No identity (no hook, no file, an unknown helper, a desk agent) is refused: the absence of an agent is not the owner."""
@@ -77,7 +94,7 @@ _PLACE = ("Place an order of the owner on an account, with no desk. Use it when 
 
 
 @TOOLSET.tool("account_order_place", _PLACE, {
-    "account_id": ACCOUNT, "symbol": _s("A future root (MNQ, NQ, ES), a contract (MNQ 03-27 or FUT:MNQ:2027-03), a share or ETF (SPY)."),
+    "account_id": ACCOUNT, "symbol": _s("A future ROOT (MNQ, NQ, ES): Hokma works out the contract and you never write its month. A contract name only if the owner wrote it (MNQ 03-27). A share or ETF (SPY)."),
     "side": _s("buy or sell.", enum=["buy", "sell"]), "qty": _num("Contracts or shares, above 0."),
     "order_type": _s("market (default), limit, stop or stop_limit.", enum=["market", "limit", "stop", "stop_limit"]),
     "limit_price": _num("For a limit or stop_limit order."), "stop_price": _num("For a stop or stop_limit order: the price that triggers it."),
@@ -87,7 +104,7 @@ _PLACE = ("Place an order of the owner on an account, with no desk. Use it when 
 def account_order_place(u, c, a: dict) -> str:
     from hokma.broker import owner_orders
 
-    _main_chat_only(c)
+    _may_use(c, a["account_id"])
     return _call(owner_orders.place, a["account_id"], a["symbol"], a["side"], a["qty"], order_type=a.get("order_type", "market"), limit_price=a.get("limit_price"),
                  stop_price=a.get("stop_price"), stop_loss=a.get("stop_loss"), take_profit=a.get("take_profit"), tif=a.get("tif"),
                  reduce_only=bool(a.get("reduce_only", False)), reason=a.get("reason"), who=_who(c))
@@ -100,7 +117,7 @@ def account_order_place(u, c, a: dict) -> str:
 def account_order_replace(u, c, a: dict) -> str:
     from hokma.broker import owner_orders
 
-    _main_chat_only(c)
+    _may_use(c, a["account_id"])
     return _call(owner_orders.replace, a["account_id"], a["order_id"], qty=a.get("qty"), limit_price=a.get("limit_price"), stop_price=a.get("stop_price"),
                  reason=a.get("reason"), who=_who(c))
 
@@ -110,7 +127,7 @@ def account_order_replace(u, c, a: dict) -> str:
 def account_order_cancel(u, c, a: dict) -> str:
     from hokma.broker import owner_orders
 
-    _main_chat_only(c)
+    _may_use(c, a["account_id"])
     return _call(owner_orders.cancel, a["account_id"], a["order_id"], reason=a.get("reason"), who=_who(c))
 
 
@@ -121,7 +138,7 @@ def account_order_cancel(u, c, a: dict) -> str:
 def account_position_close(u, c, a: dict) -> str:
     from hokma.broker import owner_orders
 
-    _main_chat_only(c)
+    _may_use(c, a["account_id"])
     return _call(owner_orders.close_position, a["account_id"], a["symbol"], qty=a.get("qty"), reason=a.get("reason"), who=_who(c))
 
 

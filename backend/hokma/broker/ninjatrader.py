@@ -168,6 +168,14 @@ class NinjaTraderBroker(ExternalBroker):
         leg = external.single_leg(parsed, "SiomTrading Futures")
         if leg.asset_type not in ("equity", "etf", "future"):
             raise ConnectorError(external.NO_INSTRUMENT, "SiomTrading Futures trades shares, ETFs and futures here")
+        if leg.asset_type == "future":
+            from hokma.contracts import expiry
+            from hokma.contracts.identity import NoContract
+
+            try:
+                expiry.check_listed(leg.contract_id)                    # task 3785: a month that the root does not list never reaches NinjaTrader
+            except NoContract as exc:
+                raise ConnectorError(external.NO_INSTRUMENT, str(exc)[:200]) from None
         qty = leg.qty
         if parsed.reduce_only:
             held = {p.contract_id: Decimal(repr(p.qty)) for p in self.positions(account_id) if p.contract_id}

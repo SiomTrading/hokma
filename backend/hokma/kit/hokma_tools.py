@@ -74,6 +74,7 @@ class Caller:
 
     def __init__(self, env: dict[str, str] | None = None) -> None:
         env = os.environ if env is None else env
+        self.desk_chat = False                  # True when the hook said, for THIS call, that it comes from the seat that answers the owner in the chat of a desk (task 3785): the owner asks there too
         self.main_chat = False                  # True only when the hook of this very call said it is the main agent of the owner (see `caller_for`): never from the absence of an agent
         self.agent = env.get("HOKMA_AGENT", "").strip() or None
         self.task_id = int(env["HOKMA_TASK_ID"]) if env.get("HOKMA_TASK_ID", "").isdigit() else None
@@ -139,8 +140,11 @@ def caller_for(call_id: str | None = None, data: str | None = None, env: dict[st
     claim = _claim(data, call_id)
     said = claim.get("agent")
     slug = said.strip() if isinstance(said, str) and said.strip() else None
-    if source.get(IDENTITY_TRUST_ENV) == "1" and claim.get("main") is True and not slug and caller.agent in (None, "hokma"):
-        caller.main_chat = True                 # task 3783: the hook said, for THIS call, that it comes from the main agent of the session
+    if source.get(IDENTITY_TRUST_ENV) == "1" and claim.get("main") is True and not slug:
+        if caller.agent in (None, "hokma"):
+            caller.main_chat = True             # task 3783: the hook said, for THIS call, that it comes from the main agent of the session
+        elif caller.conversation_id is not None and caller.task_id is None:
+            caller.desk_chat = True             # task 3785: the top agent of a chat session of a desk (a conversation, no task: the owner is asking). A run with a task, or a helper, never gets it
     if source.get(IDENTITY_TRUST_ENV) != "1" or not slug or slug == caller.agent:
         return caller
     from hokma.db import current_version, get_database

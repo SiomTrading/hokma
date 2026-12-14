@@ -100,6 +100,7 @@ def create_app(port: int | None = None, *, lifecycle: Lifecycle | None = None,
                 await nt8_bridge.startup()          # NinjaTrader 8 AddOns: opens their own port (47651) and finds out the state of the membership in the background
                 from hokma.desks import service as desks_service
 
+                await asyncio.to_thread(desks_service.refresh_operate_alone, app.state.db)      # 1.8.18: a mandate that bans orders and a desk in level 2 are put in the way of operating alone
                 await asyncio.to_thread(desks_service.refresh_claude_files, app.state.db)    # 1.8.17: the CLAUDE.md of the desks that still say "the order waits for the owner" (only where the old text is intact)
             try:
                 yield

@@ -109,6 +109,22 @@ def cycles(root: str) -> tuple[int, ...]:
     return tuple(sorted(MONTH_CODES.index(letter) + 1 for letter in root_info(root).cycle))
 
 
+def check_listed(contract_id: str) -> None:
+    """Raise NoContract when a future names a month that its root does not list (task 3785: MNQ 01-27 does not exist, the indices list H, M, U and Z only)."""
+    from hokma.contracts.identity import parse_canonical
+
+    parsed = parse_canonical(contract_id)
+    if parsed.asset_type != "future" or parsed.expiration is None or parsed.root is None:
+        return
+    try:
+        listed = cycles(parsed.root)
+    except NoContract:
+        return                                                   # a root the table does not carry cannot be checked here
+    if parsed.expiration.month not in listed:
+        months = ", ".join(f"{m:02d}" for m in cycles(parsed.root))
+        raise NoContract(contract_id, f"{parsed.root} lists only the months {months}: {parsed.expiration.month:02d}-{parsed.expiration.year % 100:02d} is not a contract")
+
+
 def listed_months(root: str, first: date, last: date) -> tuple[date, ...]:
     """The first day of every listed contract month from the month of `first` to the month of `last`."""
     months = cycles(root)

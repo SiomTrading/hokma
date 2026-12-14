@@ -52,6 +52,7 @@ log = logging.getLogger("hokma.nt8")
 
 PROTO = 3
 PORT = 47651
+PAIR_PREFIX = "hk-"                        # the name that Hokma gives to its orders (client_tag): the legs of a pair are <prefix><base>-sl and <prefix><base>-tp
 KEY_ENTRY = "hokma.fp.ninjatrader"          # the key of the fingerprints of the accounts (not a token)
 TOKENS_ENTRY = "hokma.nt8.tokens"           # JSON list: id (the kid), name, tk, last4, created, mid and bound_at (the machine the token is tied to)
 NET_ENTRY = "hokma.nt8.net"                 # JSON: allow_others, ips
@@ -1316,6 +1317,7 @@ class Nt8Bridge:
             record = clean_order(body)
             if record is not None:
                 cache.put_order(record)
+                self._pair_guard(session, cache, record)
         elif t == "execution":
             record = clean_execution(body)
             if record is not None:
@@ -1324,6 +1326,41 @@ class Nt8Bridge:
             instrument = _text(body.get("instrument"))
             if instrument is not None:
                 cache.put_quote({"instrument": instrument, **{k: _num(body.get(k)) for k in ("bid", "ask", "last", "bid_size", "ask_size", "ts")}})
+
+    _WORKING = ("submitted", "accepted", "working", "partfilled")
+
+    def _pair_guard(self, session: _Session, cache: "Cache", record: dict[str, Any]) -> None:
+        """Task 3785: the stop and the target of an entry are ONE pair. The AddOn names them <tag>-sl and <tag>-tp and asks NinjaTrader for an OCO; when one leg fills (or part fills)
+        or is cancelled and the other still works, the other is cancelled here too, whatever NinjaTrader did with the OCO. A normal order (never an ATM), and nothing is kept: the
+        decision comes from the order messages of the AddOn."""
+        tag, state = record.get("client_tag") or "", record.get("state")
+        if state not in ("filled", "partfilled", "cancelled") or not tag.startswith(PAIR_PREFIX) or not tag.endswith(("-sl", "-tp")) or len(tag) <= len(PAIR_PREFIX) + 3:
+            return                                                       # only the legs that Hokma named, with a base: an order of the owner or of another tool is never touched
+        other = tag[:-3] + ("-tp" if tag.endswith("-sl") else "-sl")
+        account = record["account"]
+        for sibling in cache.orders(account):
+            if sibling.get("client_tag") != other or sibling.get("state") not in self._WORKING or sibling.get("instrument") != record.get("instrument"):
+                continue
+            full = f"{session.name} / {account}"
+            if state == "partfilled":
+                # a leg filled in part: the position that is left is the unfilled part of that leg, so the other leg keeps covering exactly that (never a cancel: the stop would go)
+                left = (record.get("qty") or 0) - (record.get("filled") or 0)
+                if left > 0 and sibling.get("qty") != left:
+                    threading.Thread(target=self._shrink_leg, args=(full, sibling["order_id"], left), daemon=True, name="nt8-pair").start()
+            else:
+                threading.Thread(target=self._cancel_leg, args=(full, sibling["order_id"]), daemon=True, name="nt8-pair").start()
+
+    def _cancel_leg(self, full: str, order_id: str) -> None:
+        try:
+            self.command("cancel", {"account": full, "order_id": order_id})
+        except Exception as error:                                         # noqa: BLE001  (the AddOn also cancels the pair by itself: this is the second chance)
+            log.info("the other leg of a stop and target pair was not canceled: %s", type(error).__name__)
+
+    def _shrink_leg(self, full: str, order_id: str, qty: float) -> None:
+        try:
+            self.command("modify", {"account": full, "order_id": order_id, "qty": int(qty) if float(qty).is_integer() else qty})
+        except Exception as error:                                         # noqa: BLE001
+            log.info("the other leg of a stop and target pair was not adjusted: %s", type(error).__name__)
 
     @staticmethod
     def _activity() -> None:
