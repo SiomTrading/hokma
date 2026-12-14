@@ -61,6 +61,12 @@ export interface Nt8NewToken {
   token: string;
 }
 
+/** What "Descargar AddOn" answers: where the zip was saved and what happened to Newtonsoft.Json.dll (tarea 3789). */
+export interface Nt8AddonDownload {
+  path: string;
+  newtonsoft: { status: "ok" | "copied" | "source_missing" | "not_needed" | "failed"; path: string | null };
+}
+
 const BASE = "/api/nt8";
 /** Right after a token is made the card looks often: the AddOn is about to connect. */
 export const FAST_MS = 2000;
@@ -74,9 +80,10 @@ export const nt8Api = {
   applyNetwork: (allowOthers: boolean, ips: string[]) => api.put<Nt8Network>(BASE + "/network", { allow_others: allowOthers, ips }),
   login: (email: string, password: string) => api.post<{ status: string }>(BASE + "/portal/login", { email, password }, { timeoutMs: 30_000 }),
   logout: () => api.post<{ status: string }>(BASE + "/portal/logout", {}),
+  downloadAddon: () => api.post<Nt8AddonDownload>(BASE + "/addon/download", {}),
 };
 
-const KNOWN_ERRORS = ["invalid_credentials", "portal_unreachable", "rate_limited", "bad_request", "bad_ips", "name_taken", "bad_name", "too_many", "store_unavailable"];
+const KNOWN_ERRORS = ["addon_missing", "addon_not_saved", "invalid_credentials", "portal_unreachable", "rate_limited", "bad_request", "bad_ips", "name_taken", "bad_name", "too_many", "store_unavailable"];
 
 function errorText(cause: unknown, t: Translate): string {
   if (cause instanceof ApiError && KNOWN_ERRORS.includes(cause.code ?? "")) return t("nt8.err." + cause.code);
@@ -136,6 +143,9 @@ export function Nt8Card() {
   const [teamName, setTeamName] = useState("");
   const [created, setCreated] = useState<Nt8NewToken | null>(null);
   const [copied, setCopied] = useState(false);
+  const [addonBusy, setAddonBusy] = useState(false);
+  const [addonNote, setAddonNote] = useState<string[]>([]);
+  const [addonError, setAddonError] = useState<string | null>(null);
   const [revoking, setRevoking] = useState<string | null>(null);
   const [others, setOthers] = useState(false);
   const [ipsText, setIpsText] = useState("");
@@ -267,6 +277,29 @@ export function Nt8Card() {
     </p>
   ) : null;
 
+  const downloadAddon = () => {
+    setAddonBusy(true);
+    setAddonError(null);
+    setAddonNote([]);
+    nt8Api.downloadAddon().then(
+      (done) => {
+        if (!alive.current) return;
+        const lines = [t("nt8.addon.saved", { path: done.path })];
+        const dll = done.newtonsoft;
+        if (dll.status === "copied") lines.push(t("nt8.addon.newtonsoft.copied", { path: dll.path ?? "" }));
+        else if (dll.status === "source_missing") lines.push(t("nt8.addon.newtonsoft.missing", { path: dll.path ?? "" }));
+        else if (dll.status === "failed") lines.push(t("nt8.addon.newtonsoft.failed", { path: dll.path ?? "" }));
+        setAddonNote(lines);
+        setAddonBusy(false);
+      },
+      (cause: unknown) => {
+        if (!alive.current) return;
+        setAddonError(errorText(cause, t));
+        setAddonBusy(false);
+      },
+    );
+  };
+
   const addonBlock = (
     <div className="nt8-block">
       <div className="nt8-line">
@@ -275,13 +308,29 @@ export function Nt8Card() {
           <br />
           <span className="nt8-small">{t("nt8.addon.once")}</span>
         </span>
+        <Button size="sm" variant="primary" disabled={addonBusy} onClick={downloadAddon} data-testid="nt8-addon-download">
+          {addonBusy ? t("nt8.addon.downloading") : t("nt8.addon.download")}
+        </Button>
       </div>
+      {addonNote.length > 0 ? (
+        <div className="nt8-small" data-testid="nt8-addon-saved" role="status">
+          {addonNote.map((line) => (
+            <p key={line}>{line}</p>
+          ))}
+        </div>
+      ) : null}
+      {addonError ? (
+        <p className="conn-error" role="alert" data-testid="nt8-addon-error">
+          {addonError}
+        </p>
+      ) : null}
       <details>
         <summary>{t("nt8.install.title")}</summary>
         <ol>
           <li>{t("nt8.install.step1")}</li>
           <li>{t("nt8.install.step2")}</li>
           <li>{t("nt8.install.step3")}</li>
+          <li>{t("nt8.install.step4")}</li>
         </ol>
       </details>
     </div>

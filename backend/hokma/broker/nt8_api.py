@@ -46,7 +46,7 @@ from typing import Any, Protocol
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 
-from hokma.broker import nt8_bridge
+from hokma.broker import nt8_addon_file, nt8_bridge
 from hokma.broker.external import PLATFORMS as CONNECTOR_PLATFORMS
 from hokma.core.origin import token_matches
 from hokma.market.cache import RateLimiter
@@ -289,6 +289,20 @@ async def data_get(x_hokma_token: str = Header(default=""), token: str = Query(d
     except Exception as error:  # noqa: BLE001
         log.info("nt8 data: the folder could not be read (%s)", type(error).__name__)
         raise _fail(503, "data_unavailable", "The NinjaTrader data folder could not be read.") from None
+
+
+@router.post("/addon/download")
+async def addon_download(x_hokma_token: str = Header(default=""), token: str = Query(default="")) -> dict:
+    """Copy the AddOn zip to the Downloads folder of the user and, on Windows, leave Newtonsoft.Json.dll where the AddOn needs it (tarea 3789)."""
+    _guard(x_hokma_token, token)
+    try:
+        return await run_in_threadpool(nt8_addon_file.download)
+    except FileNotFoundError:
+        log.info("nt8 addon: the zip is not in this package")
+        raise _fail(404, "addon_missing", "The AddOn file is not in this version of Hokma.") from None
+    except OSError as error:
+        log.info("nt8 addon: the zip could not be saved (%s)", type(error).__name__)
+        raise _fail(500, "addon_not_saved", "The AddOn file could not be saved in Downloads.") from None
 
 
 @router.get("/network")

@@ -29,6 +29,7 @@ let status: Nt8Status;
 let loginAnswer: Response | null;
 let createAnswer: Response | null;
 let networkAnswer: Response | null;
+let addonAnswer: Response | null;
 let calls: Array<{ url: string; method: string; body: unknown }>;
 
 const handle = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -40,6 +41,10 @@ const handle = async (input: RequestInfo | URL, init?: RequestInit): Promise<Res
     if (loginAnswer) return loginAnswer.clone();
     status = { ...status, membership: "active" };
     return reply({ status: "ok" });
+  }
+  if (url.endsWith("/api/nt8/addon/download")) {
+    if (addonAnswer) return addonAnswer.clone();
+    return reply({ path: "C:\\Users\\ana\\Downloads\\Hokma-NT8-AddOn.zip", newtonsoft: { status: "ok", path: "C:\\Docs\\Newtonsoft.Json.dll" } });
   }
   if (url.endsWith("/api/nt8/portal/logout")) {
     status = { ...status, membership: "no_session" };
@@ -79,6 +84,7 @@ beforeEach(() => {
   loginAnswer = null;
   createAnswer = null;
   networkAnswer = null;
+  addonAnswer = null;
   calls = [];
   clearToken();
   setToken(TEST_TOKEN);
@@ -102,7 +108,10 @@ describe("SPEC-041: SiomTrading Futures card (via NinjaTrader 8)", () => {
     expect(screen.getByTestId("nt8-connection")).toHaveTextContent("NinjaTrader desconectado");
     expect(screen.getByTestId("nt8-activation")).toHaveTextContent("Inicia sesión en SiomTrading");
     expect(card.querySelector("details")).not.toBeNull();
+    expect(within(card).getByText(t("nt8.install.step1"))).toBeInTheDocument();
     expect(within(card).getByText(t("nt8.install.step3"))).toBeInTheDocument();
+    expect(within(card).getByText(t("nt8.install.step4"))).toBeInTheDocument();
+    expect(within(card).getByRole("button", { name: "Descargar AddOn" })).toBeEnabled();
     expect(within(card).queryByRole("link", { name: /Descargar AddOn/ })).toBeNull();
     expect(within(card).getByRole("button", { name: t("nt8.login") })).toBeDisabled();
     expect(screen.getByTestId("nt8-add")).toHaveTextContent("Agregar NinjaTrader");
@@ -244,6 +253,62 @@ describe("SPEC-041: SiomTrading Futures card (via NinjaTrader 8)", () => {
     const out = await screen.findByTestId("nt8-logout");
     expect(before(screen.getByTestId("nt8-status"), out)).toBe(true);
     expect(before(out, screen.getByTestId("nt8-teams"))).toBe(true);
+  });
+
+  describe("Descargar AddOn (tarea 3789)", () => {
+    it("the steps say: download, delete the loose files, import the zip", async () => {
+      renderWithApp(<Nt8Card />);
+      const card = await screen.findByTestId("nt8-card");
+      expect(within(card).getByText("Pulsa Descargar AddOn.")).toBeInTheDocument();
+      expect(within(card).getByText(/borra la carpeta Documents\\NinjaTrader 8\\bin\\Custom\\AddOns\\HKHokma y reinicia NinjaTrader/)).toBeInTheDocument();
+      expect(within(card).getByText("En NinjaTrader: Tools > Import > NinjaScript Add-On y elige el zip.")).toBeInTheDocument();
+      expect(card.textContent).not.toMatch(/\u2014/);
+    });
+
+    it("the button asks the engine and shows where the zip was saved", async () => {
+      const user = userEvent.setup();
+      renderWithApp(<Nt8Card />);
+      await user.click(await screen.findByTestId("nt8-addon-download"));
+      expect(await screen.findByTestId("nt8-addon-saved")).toHaveTextContent("Guardado en C:\\Users\\ana\\Downloads\\Hokma-NT8-AddOn.zip");
+      expect(calls.filter((call) => call.url.endsWith("/api/nt8/addon/download") && call.method === "POST")).toHaveLength(1);
+      expect(screen.getByTestId("nt8-addon-saved").textContent).not.toMatch(/Newtonsoft/);
+    });
+
+    it("says when Newtonsoft.Json.dll was copied", async () => {
+      addonAnswer = reply({ path: "C:\\D\\Hokma-NT8-AddOn.zip", newtonsoft: { status: "copied", path: "C:\\Docs\\Newtonsoft.Json.dll" } });
+      const user = userEvent.setup();
+      renderWithApp(<Nt8Card />);
+      await user.click(await screen.findByTestId("nt8-addon-download"));
+      expect(await screen.findByTestId("nt8-addon-saved")).toHaveTextContent("Newtonsoft.Json.dll copiado a C:\\Docs\\Newtonsoft.Json.dll.");
+    });
+
+    it("gives the manual step when NinjaTrader has no Newtonsoft.Json.dll to copy", async () => {
+      addonAnswer = reply({ path: "C:\\D\\Hokma-NT8-AddOn.zip", newtonsoft: { status: "source_missing", path: "C:\\Docs\\Newtonsoft.Json.dll" } });
+      const user = userEvent.setup();
+      renderWithApp(<Nt8Card />);
+      await user.click(await screen.findByTestId("nt8-addon-download"));
+      const saved = await screen.findByTestId("nt8-addon-saved");
+      expect(saved).toHaveTextContent("Guardado en C:\\D\\Hokma-NT8-AddOn.zip");
+      expect(saved).toHaveTextContent("Falta Newtonsoft.Json.dll");
+      expect(saved).toHaveTextContent("C:\\Docs\\Newtonsoft.Json.dll");
+    });
+
+    it("an engine error shows its own message and no 'Guardado'", async () => {
+      addonAnswer = reply({ detail: { code: "addon_not_saved", message: "x" } }, 500);
+      const user = userEvent.setup();
+      renderWithApp(<Nt8Card />);
+      await user.click(await screen.findByTestId("nt8-addon-download"));
+      expect(await screen.findByTestId("nt8-addon-error")).toHaveTextContent("No se pudo guardar el AddOn en Descargas.");
+      expect(screen.queryByTestId("nt8-addon-saved")).toBeNull();
+    });
+
+    it("in English", async () => {
+      setLocale("en");
+      const user = userEvent.setup();
+      renderWithApp(<Nt8Card />);
+      await user.click(await screen.findByRole("button", { name: "Download AddOn" }));
+      expect(await screen.findByTestId("nt8-addon-saved")).toHaveTextContent("Saved in C:\\Users\\ana\\Downloads\\Hokma-NT8-AddOn.zip");
+    });
   });
 
   it("sign out returns to the form", async () => {
