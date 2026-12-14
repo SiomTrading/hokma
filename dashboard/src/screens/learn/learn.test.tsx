@@ -3,7 +3,6 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "@/i18n";
 import { failure, mockApi } from "@/screens/system/testkit";
-import { formatShortcut, SHORTCUTS } from "@/shell/shortcuts";
 import { t } from "@/i18n";
 import { renderWithApp } from "@/test/utils";
 import { HomeScreen } from "@/screens/home/HomeScreen";
@@ -16,12 +15,10 @@ type Loc = "es" | "en";
 function learnWords(l: Loc) {
   return {
     search: t("learn.search.label", undefined, l),
-    first: t("learn.firstDay.title", undefined, l),
-    quick: t("learn.commands.title", undefined, l),
-    short: t("learn.shortcuts.title", undefined, l),
-    progress: t("learn.firstDay.progress", { done: 1, total: 3 }, l),
+    topics: t("learn.topics", undefined, l),
     none: t("learn.search.none", undefined, l),
     back: t("learn.back", undefined, l),
+    sections: ["empezar", "trabajo", "trading", "conectar", "herramientas", "seguridad", "ayuda"].map((id) => t(`learn.section.${id}`, undefined, l)),
   };
 }
 function homeWords(l: Loc) {
@@ -37,8 +34,10 @@ function homeWords(l: Loc) {
 
 const PROPS = { tabKey: "learn", params: {}, active: true };
 const TOPICS = [
-  { slug: "first-steps", title: "First steps" },
-  { slug: "extensions", title: "Extensions" },
+  { slug: "first-steps", title: "First steps", section: "empezar" },
+  { slug: "chat", title: "Chat", section: "empezar" },
+  { slug: "extensions", title: "Extensions", section: "herramientas" },
+  { slug: "doc-nuevo", title: "A new doc", section: "otros" },
 ];
 const PROGRESS = (done: number) => ({
   ready: true,
@@ -46,88 +45,100 @@ const PROGRESS = (done: number) => ({
   total: 3,
   steps: { first_conversation: done >= 1, first_project: done >= 2, first_image: done >= 3 },
 });
+const FIRST = { slug: "first-steps", title: "First steps", body: "# First steps\n\n1. Talk" };
 
 describe.each([
   ["es", learnWords("es")],
   ["en", learnWords("en")],
 ] as const)("Learn (%s)", (locale, words) => {
-  it("shows the three cards with real progress, the commands and every shortcut", async () => {
+  it("shows the menu grouped by section, opens first-steps in the reader and has no cards", async () => {
     setLocale(locale);
-    mockApi({ "GET /api/learn/topics": TOPICS, "GET /api/learn/progress": PROGRESS(1) });
+    mockApi({ "GET /api/learn/topics": TOPICS, "GET /api/learn/topics/first-steps": FIRST });
     renderWithApp(<LearnScreen {...PROPS} />);
 
-    expect(await screen.findByText(words.first)).toBeInTheDocument();
-    expect(screen.getByText(words.progress)).toBeInTheDocument();
-    expect(screen.getByText(words.quick)).toBeInTheDocument();
-    for (const command of ["hokma start", "hokma doctor", "hokma update", "hokma owner"]) {
-      expect(screen.getByText(new RegExp(command))).toBeInTheDocument();
-    }
-    const card = screen.getByRole("region", { name: words.short });
-    for (const shortcut of SHORTCUTS) {
-      expect(within(card).getByText(formatShortcut(shortcut))).toBeInTheDocument();
-      expect(within(card).getByText(t(shortcut.labelKey, undefined, locale))).toBeInTheDocument();
-    }
-    const commands = locale === "es" ? ["/modelo", "/agente", "/proyecto"] : ["/model", "/agent", "/project"];
-    for (const slash of commands) expect(within(card).getByText(slash)).toBeInTheDocument();
+    const menu = await screen.findByRole("region", { name: words.topics });
+    const heads = await within(menu).findAllByRole("button", { expanded: true });
+    expect(heads.map((h) => h.textContent)).toEqual([words.sections[0], words.sections[4], t("learn.section.otros", undefined, locale)]);
+    expect(within(menu).getByRole("button", { name: "First steps" })).toHaveAttribute("aria-current", "page");
+    expect(within(menu).getByRole("button", { name: "Chat" })).not.toHaveAttribute("aria-current");
+    expect(await screen.findByRole("heading", { name: "First steps" })).toBeInTheDocument();
     expect(screen.getByRole("searchbox", { name: words.search })).toBeInTheDocument();
+    expect(screen.queryByText(t("learn.firstDay.title", undefined, locale))).not.toBeInTheDocument();
+    expect(screen.queryByText(t("learn.commands.title", undefined, locale))).not.toBeInTheDocument();
+    expect(screen.queryByText(t("learn.shortcuts.title", undefined, locale))).not.toBeInTheDocument();
   });
 
-  it("searches every file of the guide and opens a topic", async () => {
+  it("opens a topic with the menu, marks it active and goes back to the menu when narrow", async () => {
+    setLocale(locale);
+    mockApi({
+      "GET /api/learn/topics": TOPICS,
+      "GET /api/learn/topics/first-steps": FIRST,
+      "GET /api/learn/topics/extensions": { slug: "extensions", title: "Extensions", body: "# Extensions\n\nTurn a plugin **on** with its switch." },
+    });
+    const { container } = renderWithApp(<LearnScreen {...PROPS} />);
+    const body = () => container.querySelector(".learn-body");
+    const menu = await screen.findByRole("region", { name: words.topics });
+    expect(body()).toHaveAttribute("data-view", "menu");
+
+    await userEvent.click(await within(menu).findByRole("button", { name: "Extensions" }));
+    expect(await screen.findByRole("heading", { name: "Extensions" })).toBeInTheDocument();
+    expect(within(menu).getByRole("button", { name: "Extensions" })).toHaveAttribute("aria-current", "page");
+    expect(body()).toHaveAttribute("data-view", "reader");
+
+    await userEvent.click(screen.getByRole("button", { name: words.back }));
+    expect(body()).toHaveAttribute("data-view", "menu");
+  });
+
+  it("collapses and expands a section", async () => {
+    setLocale(locale);
+    mockApi({ "GET /api/learn/topics": TOPICS, "GET /api/learn/topics/first-steps": FIRST });
+    renderWithApp(<LearnScreen {...PROPS} />);
+    const menu = await screen.findByRole("region", { name: words.topics });
+    const head = await within(menu).findByRole("button", { name: words.sections[4] });
+    await userEvent.click(head);
+    expect(head).toHaveAttribute("aria-expanded", "false");
+    expect(within(menu).queryByRole("button", { name: "Extensions" })).not.toBeInTheDocument();
+    await userEvent.click(head);
+    expect(within(menu).getByRole("button", { name: "Extensions" })).toBeInTheDocument();
+  });
+
+  it("searches every file of the guide, opens a topic and clears the term", async () => {
     setLocale(locale);
     const calls = mockApi({
       "GET /api/learn/topics": TOPICS,
-      "GET /api/learn/progress": PROGRESS(0),
+      "GET /api/learn/topics/first-steps": FIRST,
       "GET /api/learn/search": [{ slug: "extensions", title: "Extensions", snippet: "Add a marketplace by link", score: 4 }],
       "GET /api/learn/topics/extensions": { slug: "extensions", title: "Extensions", body: "# Extensions\n\nTurn a plugin **on** with its switch.\n\n<script>alert(1)</script>" },
     });
     renderWithApp(<LearnScreen {...PROPS} />);
-    await userEvent.type(await screen.findByRole("searchbox", { name: words.search }), "marketplace");
+    const box = await screen.findByRole("searchbox", { name: words.search });
+    await userEvent.type(box, "marketplace");
     const hit = await screen.findByText("Add a marketplace by link");
     expect(calls.find((c) => c.path.startsWith("/api/learn/search"))?.path).toContain(`q=marketplace&lang=${locale}`);
+    expect(screen.queryByRole("region", { name: words.topics })).not.toBeInTheDocument();
 
     await userEvent.click(hit);
     expect(await screen.findByRole("heading", { name: "Extensions" })).toBeInTheDocument();
     expect(screen.getByText("on").tagName).toBe("STRONG");
     expect(document.querySelector("script")).toBeNull();
-
-    await userEvent.click(screen.getByRole("button", { name: words.back }));
-    expect(await screen.findByText(words.first)).toBeInTheDocument();
+    expect(box).toHaveValue("");
+    expect(screen.getByRole("region", { name: words.topics })).toBeInTheDocument();
   });
 
   it("says so when the search finds nothing", async () => {
     setLocale(locale);
-    mockApi({ "GET /api/learn/topics": TOPICS, "GET /api/learn/progress": PROGRESS(0), "GET /api/learn/search": [] });
+    mockApi({ "GET /api/learn/topics": TOPICS, "GET /api/learn/topics/first-steps": FIRST, "GET /api/learn/search": [] });
     renderWithApp(<LearnScreen {...PROPS} />);
     await userEvent.type(await screen.findByRole("searchbox", { name: words.search }), "zzzz");
     expect(await screen.findByText(words.none)).toBeInTheDocument();
   });
 });
 
-describe("Learn topics and errors", () => {
-  it("opens a topic from the list of the guide", async () => {
-    mockApi({
-      "GET /api/learn/topics": TOPICS,
-      "GET /api/learn/progress": PROGRESS(0),
-      "GET /api/learn/topics/first-steps": { slug: "first-steps", title: "First steps", body: "# First steps\n\n1. Talk" },
-    });
-    renderWithApp(<LearnScreen {...PROPS} />);
-    const list = await screen.findByRole("region", { name: t("learn.topics", undefined, "es") });
-    await userEvent.click(await within(list).findByRole("button", { name: /First steps/ }));
-    expect(await screen.findByRole("heading", { name: "First steps" })).toBeInTheDocument();
-  });
-
+describe("Learn errors", () => {
   it("shows the error with retry when a topic cannot be read", async () => {
-    mockApi({ "GET /api/learn/topics": TOPICS, "GET /api/learn/progress": PROGRESS(0), "GET /api/learn/topics/first-steps": failure(404, "That guide topic does not exist.") });
+    mockApi({ "GET /api/learn/topics": TOPICS, "GET /api/learn/topics/first-steps": failure(404, "That guide topic does not exist.") });
     renderWithApp(<LearnScreen {...PROPS} />);
-    await userEvent.click(await screen.findByRole("button", { name: t("learn.firstDay.open", undefined, "es") }));
     expect(await screen.findByText("That guide topic does not exist.")).toBeInTheDocument();
-  });
-
-  it("marks the three steps done at 3 of 3", async () => {
-    mockApi({ "GET /api/learn/topics": TOPICS, "GET /api/learn/progress": PROGRESS(3) });
-    renderWithApp(<LearnScreen {...PROPS} />);
-    expect(await screen.findByText("3 de 3")).toBeInTheDocument();
-    expect(screen.getAllByText("hecho")).toHaveLength(3);
   });
 });
 

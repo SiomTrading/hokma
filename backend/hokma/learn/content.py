@@ -1,7 +1,7 @@
 """The guide: Markdown topics read from the working folder, with the copy shipped in the app as fallback.
 
-Layout: `<root>/docs/learn/<language>/<NN>-<slug>.md`. `NN-` only sets the order. The working folder wins over the
-app copy, and a topic missing in the chosen language falls back to English. Files are read with `safefs`, so a
+Layout: `<root>/docs/learn/<language>/<NN>-<slug>.md`. `NN-` is cosmetic: the order and the section of each
+topic come from SECTIONS, by slug. The working folder wins over the app copy, and a topic missing in the chosen language falls back to English. Files are read with `safefs`, so a
 link planted in the working folder is never followed. Everything returned is text: the screen renders it as
 Markdown without raw HTML."""
 import os
@@ -21,6 +21,22 @@ MAX_QUERY = 100
 FALLBACK_LANGUAGE = "en"
 LEARN_DIR = "docs/learn"
 
+# The menu of the guide: sections in display order, each with its topic slugs in order. A slug is the file name without
+# the `NN-` prefix, so it does not change when a file is renumbered. A topic missing here goes to FALLBACK_SECTION.
+SECTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("empezar", ("first-steps", "chat", "voz", "commands-and-shortcuts")),
+    ("trabajo", ("projects", "agents", "tasks", "tareas-programadas", "biblioteca-y-documentos")),
+    ("trading", ("desks", "motores", "chart", "fondo-y-mesas", "broker-y-capital")),
+    ("conectar", ("conectar-ninjatrader", "conectar-interactive-brokers", "conexiones-de-datos")),
+    ("herramientas", ("terminal", "extensions", "plugins-basicos", "settings", "telegram", "gmail", "github")),
+    ("seguridad", ("permisos-y-seguridad", "respaldo-y-papelera", "ips")),
+    ("ayuda", ("solucion-de-problemas",)),
+)
+FALLBACK_SECTION = "otros"
+SECTION_OF = {slug: section for section, slugs in SECTIONS for slug in slugs}
+_SECTION_INDEX = {section: i for i, (section, _) in enumerate(SECTIONS)}
+_POSITION = {slug: i for i, slug in enumerate(slug for _, slugs in SECTIONS for slug in slugs)}
+
 
 @dataclass(frozen=True)
 class Topic:
@@ -28,6 +44,7 @@ class Topic:
     title: str
     order: int
     body: str
+    section: str = FALLBACK_SECTION
 
 
 def app_template_root() -> Path:
@@ -68,8 +85,15 @@ def _read_folder(root: Path, language: str) -> dict[str, Topic]:
         except UnicodeDecodeError:
             continue
         slug = match.group(2)
-        found[slug] = Topic(slug, _title(body, slug), int(match.group(1) or 999), body)
+        found[slug] = Topic(slug, _title(body, slug), int(match.group(1) or 999), body, SECTION_OF.get(slug, FALLBACK_SECTION))
     return found
+
+
+def _sort_key(topic: Topic) -> tuple[int, int, str]:
+    """Catalog order for mapped topics; an unmapped one goes after all sections, by its `NN` and slug."""
+    if topic.slug in _POSITION:
+        return (_SECTION_INDEX[topic.section], _POSITION[topic.slug], topic.slug)
+    return (len(SECTIONS), topic.order, topic.slug)
 
 
 def topics(language: str) -> list[Topic]:
@@ -78,7 +102,7 @@ def topics(language: str) -> list[Topic]:
     for lang in dict.fromkeys([FALLBACK_LANGUAGE, chosen]):          # English first, the chosen language overrides
         for root in reversed(_roots()):                               # app copy first, working folder overrides
             merged.update(_read_folder(root, lang))
-    return sorted(merged.values(), key=lambda topic: (topic.order, topic.slug))
+    return sorted(merged.values(), key=_sort_key)
 
 
 def get(language: str, slug: str) -> Topic | None:

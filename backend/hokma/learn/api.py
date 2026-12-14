@@ -12,9 +12,9 @@ def _lang(value: str) -> str:
     return value if value in LANGUAGES else language()
 
 
-@router.get("/api/learn/topics", summary="Topics of the guide, in order")
+@router.get("/api/learn/topics", summary="Topics of the guide, in menu order, each with its section")
 def list_topics(lang: str = Query(default="", max_length=5)) -> list[dict]:
-    return [{"slug": x.slug, "title": x.title} for x in content.topics(_lang(lang))]
+    return [{"slug": x.slug, "title": x.title, "section": x.section} for x in content.topics(_lang(lang))]
 
 
 @router.get("/api/learn/topics/{slug}", summary="One topic as Markdown")

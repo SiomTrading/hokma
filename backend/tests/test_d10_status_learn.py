@@ -249,9 +249,42 @@ def test_guide_ships_both_languages_with_the_same_topics():
     assert content.get("es", "first-steps").title == "Primeros pasos"
 
 
+def test_guide_topics_come_in_the_order_of_the_catalog_with_their_section(client):
+    for lang in ("es", "en"):
+        listed = client.get("/api/learn/topics", params={"lang": lang}).json()
+        assert all(set(item) == {"slug", "title", "section"} for item in listed)
+        assert [item["slug"] for item in listed] == [slug for _, slugs in content.SECTIONS for slug in slugs]
+        sections = list(dict.fromkeys(item["section"] for item in listed))
+        assert sections == ["empezar", "trabajo", "trading", "conectar", "herramientas", "seguridad", "ayuda"]
+        by_slug = {item["slug"]: item["section"] for item in listed}
+        assert by_slug["conectar-ninjatrader"] == by_slug["conectar-interactive-brokers"] == by_slug["conexiones-de-datos"] == "conectar"
+        assert by_slug["ips"] == "seguridad" and by_slug["solucion-de-problemas"] == "ayuda"
+        assert len(listed) == 28
+
+
+def test_guide_new_connect_topics_have_a_title_and_are_found_by_search(client):
+    assert content.get("es", "conectar-ninjatrader").title == "Conectar NinjaTrader"
+    assert content.get("en", "conectar-ninjatrader").title == "Connect NinjaTrader"
+    assert content.get("es", "conectar-interactive-brokers").title == "Conectar Interactive Brokers"
+    assert content.get("en", "conectar-interactive-brokers").title == "Connect Interactive Brokers"
+    assert "conectar-ninjatrader" in [h["slug"] for h in client.get("/api/learn/search", params={"q": "ninjatrader", "lang": "es"}).json()]
+    assert "conectar-interactive-brokers" in [h["slug"] for h in client.get("/api/learn/search", params={"q": "read-only", "lang": "es"}).json()]
+
+
+def test_guide_a_topic_missing_from_the_catalog_goes_last_in_the_fallback_section(client, env):  # noqa: F811
+    write_topic(env / "work", "en", "02-doc-nuevo.md", "# A new doc\n\ntext")
+    write_topic(env / "work", "en", "01-otro-doc.md", "# Another doc\n\ntext")
+    listed = client.get("/api/learn/topics", params={"lang": "en"}).json()
+    assert [item["slug"] for item in listed[-2:]] == ["otro-doc", "doc-nuevo"]
+    assert all(item["section"] == "otros" for item in listed[-2:])
+    assert listed[0]["slug"] == "first-steps"
+    assert content.get("en", "doc-nuevo").section == "otros"
+    assert any(h["slug"] == "doc-nuevo" for h in client.get("/api/learn/search", params={"q": "new doc", "lang": "en"}).json())
+
+
 def test_guide_working_folder_overrides_the_app_copy(client, env):  # noqa: F811
     write_topic(env / "work", "es", "01-first-steps.md", "# Mi guia propia\n\ntexto")
-    assert client.get("/api/learn/topics", params={"lang": "es"}).json()[0] == {"slug": "first-steps", "title": "Mi guia propia"}
+    assert client.get("/api/learn/topics", params={"lang": "es"}).json()[0] == {"slug": "first-steps", "title": "Mi guia propia", "section": "empezar"}
     assert client.get("/api/learn/topics/first-steps", params={"lang": "en"}).json()["title"] == "First steps"
     assert client.get("/api/learn/topics/nothing").status_code == 404
     assert client.get("/api/learn/topics/..%2Fx").status_code in (404, 422)

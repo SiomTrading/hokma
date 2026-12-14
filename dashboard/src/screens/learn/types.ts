@@ -1,15 +1,19 @@
 /** Shapes of /api/learn/*. */
 
-export interface TopicSummary {
+export interface TopicRef {
   slug: string;
   title: string;
 }
 
-export interface Topic extends TopicSummary {
+export interface TopicSummary extends TopicRef {
+  section: string;
+}
+
+export interface Topic extends TopicRef {
   body: string;
 }
 
-export interface SearchHit extends TopicSummary {
+export interface SearchHit extends TopicRef {
   snippet: string;
   score: number;
 }

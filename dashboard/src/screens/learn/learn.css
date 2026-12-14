@@ -1,0 +1,18 @@
+/* Learn: menu of sections on the left, reader on the right. Under 760px one column: the menu, or the reader with Back. */
+.learn { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+.learn-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 8px; }
+.learn-menu { min-height: 0; overflow: auto; padding: 12px 10px; display: flex; flex-direction: column; gap: 10px; }
+.learn-reader { min-height: 0; min-width: 0; overflow: auto; display: flex; flex-direction: column; gap: 8px; }
+.learn-section { display: flex; flex-direction: column; gap: 2px; }
+.learn-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 4px 10px; background: none; border: 0; border-radius: 8px; color: var(--t3); font: 600 10px Montserrat, sans-serif; letter-spacing: 0.08em; text-transform: uppercase; cursor: pointer; text-align: left; }
+.learn-section-head:hover { color: var(--t1); }
+.learn-section-head svg { flex: none; transition: transform 150ms ease; }
+.learn-section-head[aria-expanded="true"] svg { transform: rotate(90deg); }
+.learn-back { display: none; }
+
+@media (max-width: 760px) {
+  .learn-body { grid-template-columns: minmax(0, 1fr); }
+  .learn-body[data-view="menu"] .learn-reader { display: none; }
+  .learn-body[data-view="reader"] .learn-menu { display: none; }
+  .learn-back { display: block; }
+}

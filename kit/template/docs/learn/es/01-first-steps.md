@@ -9,7 +9,7 @@ agente adecuado. Nada de esto opera dinero real por su cuenta.
 2. **Crea tu primer proyecto.** En el panel derecho pulsa el botón más, ponle un nombre y un tipo.
 3. **Sube una foto de un gráfico.** Arrastra una imagen al chat, pégala o usa el botón más del cuadro de mensaje.
 
-La tarjeta "Tu primer día con Hokma" en Aprende marca cada paso cuando lo completas.
+La tarjeta "Tu primer día con Hokma" en Panel marca cada paso cuando lo completas.
 
 ## Dónde está cada cosa
 

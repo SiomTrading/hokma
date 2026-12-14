@@ -9,7 +9,7 @@ right agent. Nothing here trades real money by itself.
 2. **Create your first project.** In the right panel press the plus button, give it a name and a type.
 3. **Upload a photo of a chart.** Drag an image into the chat, paste it, or press the plus button in the message box.
 
-The card "Your first day with Hokma" in Learn marks each step as you complete it.
+The card "Your first day with Hokma" on the Dashboard marks each step as you complete it.
 
 ## Where things are
 
