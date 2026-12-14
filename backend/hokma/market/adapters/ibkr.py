@@ -44,6 +44,7 @@ DELAYED_TYPES = (3, 4)                                   # market data types: 3 
 # The exchange IBKR needs to find a futures root. A root that is not here is asked with no exchange and IBKR answers every listing (unverified, see PROTOCOL.md).
 FUTURE_EXCHANGES = {"ES": "CME", "NQ": "CME", "MES": "CME", "MNQ": "CME", "RTY": "CME", "M2K": "CME", "YM": "CBOT", "MYM": "CBOT",
                     "CL": "NYMEX", "MCL": "NYMEX", "NG": "NYMEX", "GC": "COMEX", "MGC": "COMEX", "SI": "COMEX"}
+INDEX_FUTURE_ROOTS = frozenset({"NQ", "MNQ", "MES", "M2K", "MYM"})      # roots that are no share of any exchange: asked as a share they only give Error 200
 _EXACT_FUTURE = re.compile(rf"([A-Z0-9]{{1,4}}?)([{MONTH_CODES}])(\d{{1,2}})")
 _CONID = re.compile(r"conid:(\d{1,12})")
 _OPTION_BODY = re.compile(r"(\d{2})(\d{2})(\d{2})([CP])(\d{8})")
@@ -98,10 +99,13 @@ class FutureTarget:
     exact: bool
 
 
-def _year_of(digits: str, today: date) -> int:
+def _year_of(digits: str, today: date, month: int | None = None) -> int:
+    """A two digit year is that year. A one digit year is the nearest year that ends in it and is not over: the year of `today` only while `month` has not passed
+    (bug 1326: `H6` in December 2026 is not March 2026, a contract that ended; it is the next one that ends in 6)."""
     if len(digits) == 2:
         return 2000 + int(digits)
-    return next(y for y in range(today.year - 1, today.year + 10) if y % 10 == int(digits))
+    year = next(y for y in range(today.year, today.year + 11) if y % 10 == int(digits))
+    return year + 10 if year == today.year and month is not None and month < today.month else year
 
 
 def future_target(symbol: str, today: date) -> FutureTarget | None:
@@ -118,10 +122,24 @@ def future_target(symbol: str, today: date) -> FutureTarget | None:
         root, code, digits = exact.groups()
         month = MONTH_CODES.index(code) + 1
         return FutureTarget(root, rec.ContractSpec(rec.FUTURE, root, exchange=FUTURE_EXCHANGES.get(root),
-                                                   expiry=f"{_year_of(digits, today)}{month:02d}"), True)
+                                                   expiry=f"{_year_of(digits, today, month)}{month:02d}"), True)
     if re.fullmatch(r"[A-Z0-9]{1,6}", body):
         return FutureTarget(body, rec.ContractSpec(rec.FUTURE, body, exchange=FUTURE_EXCHANGES.get(body)), False)
     return None
+
+
+def is_expired(target: FutureTarget, today: date) -> bool:
+    """True for an exact contract whose last trading day (third Friday for the quarterly roots of the index futures, as the table of roots says) is before `today`.
+    IBKR does not list an ended contract (Error 200), so it is never asked. A root, a conId or a rule that cannot be worked out is not expired."""
+    month = target.spec.expiry
+    if not target.exact or target.spec.con_id or not month or len(month) < 6 or not month[:6].isdigit():
+        return False
+    try:
+        from hokma.contracts import expiry as contract_expiry
+
+        return contract_expiry.rules(target.root).expiry(int(month[:4]), int(month[4:6])).day < today
+    except Exception:                                                  # noqa: BLE001  (an unknown root: IBKR is asked and says)
+        return False
 
 
 def _day_of(text: str | None) -> date | None:
@@ -321,6 +339,10 @@ class IbkrSource(LiveSource):
             self._symbols.add(symbol)
             if symbol.startswith("/") or symbol.lower().startswith("conid:"):
                 self._spawn(self._open_future(symbol))
+            elif symbol.upper() in INDEX_FUTURE_ROOTS:                   # bug 1326: NQ is a future, never a share
+                self._symbols.discard(symbol)
+                self._symbols.add("/" + symbol.upper())
+                self._spawn(self._open_future("/" + symbol.upper()))
             else:
                 self._open_equity(symbol)
         if over:
@@ -519,8 +541,8 @@ class IbkrSource(LiveSource):
                 return
             session = self._live_session()
             target = future_target(key, self._today_fn())
-            if target is None:
-                self.emit(SymbolError(key, UNKNOWN_SYMBOL_CODE))
+            if target is None or is_expired(target, self._today_fn()):
+                self.emit(SymbolError(key, UNKNOWN_SYMBOL_CODE))          # an ended contract is not asked (bug 1326)
                 return
             try:
                 infos = await session.contract_details(target.spec)

@@ -10,13 +10,14 @@ With no AddOn connected every read and every order raises ConnectorError(UNAVAIL
 that nobody keeps fresh. An order for a team that is not connected is refused at once and never queued. Blocking: call it from a thread."""
 from __future__ import annotations
 
+import functools
 import logging
 import re
 import uuid
 from decimal import Decimal
 from typing import Any
 
-from hokma.broker import external, nt8_bridge
+from hokma.broker import external, nt8_bridge, nt8_share
 from hokma.broker.contract import NotSupported
 from hokma.broker.external import ConnectorError, ExternalBroker, Neutral
 from hokma.broker.types import Balance, Capabilities, Order, Position
@@ -43,6 +44,20 @@ def _decimal(value: Any) -> Decimal | None:
 def _qty(value: Decimal) -> int | float:
     """A quantity as a JSON number: a whole number when it is whole."""
     return int(value) if value == value.to_integral_value() else float(value)
+
+
+def _forwarded(method):
+    """A command of the connector (place, replace, cancel) needs the socket of the AddOn, which only the server has. In the process of the chat (the MCP server: no socket
+    of its own, only the state the server wrote) the command is handed to the server and the answer is the one its connector gave (task 3783, Hokma 1.8.17)."""
+    @functools.wraps(method)
+    def wrapper(self, account_id, *args):
+        bridge = nt8_bridge.get_bridge()
+        if bridge.share_dir is None and not bridge.connected() and nt8_bridge.shared_view() is not None:
+            from hokma.backoffice import desk_owner
+
+            return nt8_share.forward(method.__name__, (account_id, *args), context=desk_owner.current_context())
+        return method(self, account_id, *args)
+    return wrapper
 
 
 class NinjaTraderBroker(ExternalBroker):
@@ -177,6 +192,7 @@ class NinjaTraderBroker(ExternalBroker):
         if not closing and not self.bridge().cache.account_ready(name):
             raise ConnectorError(external.UNAVAILABLE, "SiomTrading Futures has not sent the full state of the account yet")
 
+    @_forwarded
     def place_order(self, account_id: int, order: dict) -> dict[str, Any]:
         name, _ref, _mask = self._who(account_id)
         try:
@@ -193,6 +209,7 @@ class NinjaTraderBroker(ExternalBroker):
                 body[key] = float(value)
         return self._result(name, self.bridge().command("place", body))
 
+    @_forwarded
     def replace_order(self, account_id: int, order_id: Any, order: dict) -> dict[str, Any]:
         """Replacing is placing a change: the new quantity and prices are those of the order after the same checks as `place_order` (one leg, the cut of a
         reduce-only order to the live position)."""
@@ -211,6 +228,7 @@ class NinjaTraderBroker(ExternalBroker):
                 body[field] = float(value)
         return self._result(name, self.bridge().command("modify", body), key)
 
+    @_forwarded
     def cancel_order(self, account_id: int, order_id: Any) -> dict[str, Any]:
         name, _ref, _mask = self._who(account_id)
         key = self._order_key(order_id)
@@ -220,6 +238,19 @@ class NinjaTraderBroker(ExternalBroker):
                 raise NotSupported("the order is not working")
             raise ConnectorError(str(answer.get("code") or external.UNAVAILABLE)[:64], "SiomTrading Futures refused to cancel the order")
         return {"order_id": key, "status": "CANCELED"}
+
+    @_forwarded
+    def flatten_position(self, account_id: int, contract_id: str) -> dict[str, Any]:
+        """Close what the account holds in one instrument and cancel its working orders, with the own command of the AddOn (NinjaTrader's Flatten). The owner's close in the chat."""
+        name, _ref, _mask = self._who(account_id)
+        try:
+            instrument = symbols.to_provider(contract_id, KIND)
+        except Exception:                                                  # noqa: BLE001
+            raise ConnectorError(external.NO_INSTRUMENT, "SiomTrading Futures does not carry that instrument") from None
+        answer = self.bridge().command("flatten", {"account": name, "instrument": instrument})
+        if answer["t"] == "reject":
+            return external.refused(str(answer.get("code") or "rejected_by_broker")[:64])
+        return {"order_id": None, "status": "FLATTENED"}
 
     def preview_order(self, account_id: int, order: dict) -> dict[str, Any]:
         raise NotSupported("SiomTrading Futures gives no preview of an order")

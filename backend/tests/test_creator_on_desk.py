@@ -11,7 +11,7 @@ from hokma.db import Actor
 from hokma.kit import hokma_tools
 from hokma.kit.hokma_tools import Caller
 
-SERVICES = ("strategy-researcher", "strategy-coder", "strategy-reviewer")
+SERVICES = ("strategy-creator", "strategy-reviewer")                       # 1.3.0: one Creator and the reviewer; the researcher and the coder of 1.2.x are retired
 
 
 def run(name, args, agent, task=None):
@@ -32,7 +32,7 @@ def test_the_chief_gives_a_task_to_each_service_and_each_takes_it_without_being_
         taken, is_error = run("task_claim", {"task_id": made["id"]}, slug)
         assert not is_error and taken["claimed_by"] == slug, taken
     text, is_error = run("task_create", {"title": "x", "project_id": desk["project_id"], "assigned_agent": "joel"}, "desk-chief")
-    assert not is_error and text["assigned_agent"] == "joel"                 # 1.2.9: nobody checks who a task is given to
+    assert is_error and "not an active member of the desk" in text            # SPEC-035: only the services of the Creator serve every desk; any other agent outside the team stays refused
 
 
 def test_what_the_services_create_from_a_desk_says_the_desk_and_the_main_chat_says_hokma(desks_db):
@@ -41,11 +41,11 @@ def test_what_the_services_create_from_a_desk_says_the_desk_and_the_main_chat_sa
         for slug in SERVICES:
             u.agents.upsert_kit(slug, slug.title(), f"{slug} agent", "deep", f"agents/{slug}.md")
             u.agents.set_status(slug, "active")
-        task = u.tasks.create("Requirement", actor=Actor.system(), project_id=desk["project_id"], assigned_agent="strategy-researcher", status="ready").id
+        task = u.tasks.create("Requirement", actor=Actor.system(), project_id=desk["project_id"], assigned_agent="strategy-creator", status="ready").id
     from code_support import make_bank
 
     bank_id = make_bank(desks_db)
-    made, is_error = run("strategy_brief_write", {"bank_id": bank_id, "slug": "from_desk", "title": "From the desk", "brief": BRIEF}, "strategy-researcher", task)
+    made, is_error = run("strategy_brief_write", {"bank_id": bank_id, "slug": "from_desk", "title": "From the desk", "brief": BRIEF}, "strategy-creator", task)
     assert not is_error, made
     put_files("from_desk")
     kept, is_error = run("strategy_code_save", {"rule_id": made["rule_id"]}, "strategy-coder", task)

@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 from hokma.core import session
 from hokma.factory import library_catalog, questions, thresholds
 from hokma.factory import verdict as factory_verdict
+from hokma.i18n import both as _t
 from hokma.i18n import t
 from hokma.status.auth import require_token
 from hokma.verdict import panel_lists, service
@@ -515,7 +516,7 @@ def run_now(body: RunBody) -> dict[str, Any]:
         result = backtest_tools._run(**args)
         seconds = time.monotonic() - started
         if result["status"] == "account_blown":
-            runlog.add("La cuenta llegó a cero en este backtest: los resultados se muestran, pero una corrida así no se puede evaluar.", "The account went to zero in this backtest: the results are shown, but a run like that cannot be evaluated.", level="warn")
+            runlog.add(*_t("backtest.log.account_blown"), level="warn")
         if result["status"] in FINISHED:
             runlog.add(f"Backtest {result['run_id']} terminado en {seconds:.1f} s: {result['trades']} operaciones, resultado {result['realized_pnl_usd']} USD, costos {sum(float(v) for v in result['costs_usd'].values()):.2f} USD.",
                        f"Backtest {result['run_id']} done in {seconds:.1f} s: {result['trades']} trades, result {result['realized_pnl_usd']} USD, costs {sum(float(v) for v in result['costs_usd'].values()):.2f} USD.")
@@ -569,7 +570,7 @@ def optimize_now(body: OptimizeBody) -> dict[str, Any]:
     from hokma.backtest.optimize import SearchCancelled
 
     _check_source(body.data_source)
-    _begin(body, "Optimización", "Optimization")
+    _begin(body, *_t("backtest.log.optimization_name"))
     if body.run_token:
         search_state.open_search(body.strategy_id, body.run_token)       # open for the screens from now on: the data take minutes to load
     try:
@@ -578,12 +579,11 @@ def optimize_now(body: OptimizeBody) -> dict[str, Any]:
         started = time.monotonic()
         found = backtest_tools._optimize(**args, space=body.space, method="grid", objective="net_pnl", n_trials=backtest_tools.build_space(body.space).size)
         best = found.get("best") or {}
-        runlog.add(f"Optimización {found['run_id']} terminada en {time.monotonic() - started:.1f} s: {found['trials_run']} combinaciones, {found['failed_trials']} con error. Mejor: {best.get('params')}.",
-                   f"Optimization {found['run_id']} done in {time.monotonic() - started:.1f} s: {found['trials_run']} combinations, {found['failed_trials']} with an error. Best: {best.get('params')}.")
+        runlog.add(*_t("backtest.log.optimization_done", run_id=found["run_id"], seconds=f"{time.monotonic() - started:.1f}", trials=found["trials_run"], failed=found["failed_trials"], best=best.get("params")))
         _finish_search(body.strategy_id, body.run_token, "done", optimization_id=found["run_id"], best=best.get("params"))
         return found
     except SearchCancelled as exc:
-        runlog.add("La optimización se detuvo a pedido tuyo.", "The optimization was stopped at your request.", level="warn")
+        runlog.add(*_t("backtest.log.optimization_stopped"), level="warn")
         _finish_search(body.strategy_id, body.run_token, "cancelled", optimization_id=None, best=None)
         raise HTTPException(409, detail={"code": "cancelled", "message": str(exc)}) from None
     except Exception as exc:                                    # noqa: BLE001 - the cause goes to the log, and the error goes on as it was

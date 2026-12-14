@@ -134,9 +134,20 @@ def format_code(code: int | None) -> str:
 
 # ---------------------------------------------------------------------------------------------------- the child
 
+_BOOT = ("import runpy, sys; sys.path.insert(0, sys.argv[1]); sys.argv = ['hokma.core.nativeprobe', sys.argv[2]]; "
+         "runpy.run_module('hokma.core.nativeprobe', run_name='__main__')")
+
+
+def child_argv(part: str) -> list[str]:
+    """The command of the probe child. `-I` isolates it from PYTHONPATH and the user site, so a Hokma that is not installed in the interpreter (it is loaded from its own
+    folder) was not found: "No module named 'hokma'" in engine.log at every start (task 3779). The folder that holds this package goes first in the path, by argument."""
+    root = str(Path(__file__).resolve().parents[2])
+    return [sys.executable, "-I", "-c", _BOOT, root, part]
+
+
 def run_child(part: str, timeout: float) -> tuple[int | None, str]:
     """Run the probe of `part` in a new Python. Returns (exit code or None on timeout, tail of its standard error)."""
-    argv = [sys.executable, "-I", "-m", "hokma.core.nativeprobe", part]
+    argv = child_argv(part)
     try:
         done = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                               timeout=timeout, **spawn_kwargs())

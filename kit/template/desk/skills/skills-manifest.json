@@ -14,12 +14,32 @@
    "digest": "fd599845dd854380224c8e62e1632a63fba64478ed237a19d9acb8a65cbaf0eb",
    "version": "1.0.0"
   },
+  "distribution-days": {
+   "digest": "698b531015e580e736e37ed4efad18648a41fcb88714840d815c947d85fa0197",
+   "version": "1.0.0"
+  },
   "double-review": {
-   "digest": "687ee3b74de0c40fa562265b0457d4ccd9010a8cc1032d9e369af1268b841258",
+   "digest": "15fb204c545efc229790e3094e76401721ca8f73b2824d03aadc7a07ffb23efd",
+   "version": "1.0.0"
+  },
+  "earnings-data-discipline": {
+   "digest": "a0ceae1d75f43f538fc40aaa25c2994ba5ab757089c8ce67d18aa7af98c52b0a",
+   "version": "1.0.0"
+  },
+  "earnings-preview": {
+   "digest": "e4cf2b80166a135a27d55f9f871b3c8353bd78a82545ed4e5aab4760aa43be07",
+   "version": "1.0.0"
+  },
+  "earnings-reaction-score": {
+   "digest": "4da82f202a037866e2840ebdc997330d16709bab6251bcfe2a024f4bbdaeeac2",
    "version": "1.0.0"
   },
   "economic-releases": {
    "digest": "2241bc37ace040b8bcc14b815a07ab1e9ddd203af47d5a8026d2a505c23909f0",
+   "version": "1.0.0"
+  },
+  "episodic-pivot": {
+   "digest": "ec39b59f035c799245f5d4f9d74cce488dcfb066062baf31d944f935cd08d639",
    "version": "1.0.0"
   },
   "filing-events": {
@@ -30,12 +50,40 @@
    "digest": "832a882c7009c0ccb54670d28e199ffd0c1294b9c6dc216bc2539c969b12a64c",
    "version": "1.0.0"
   },
+  "greeks-management": {
+   "digest": "0c1afdb472c83d0bddc34198ab622cbaa63028f9cc7be2709ddd8c9cf2707c8c",
+   "version": "1.0.0"
+  },
+  "liquidity-risk": {
+   "digest": "cf9643196be17617e4ab9cb28bef9385cf2acd1140d1a890d79831694fe53a00",
+   "version": "1.0.0"
+  },
+  "momentum-burst": {
+   "digest": "55155b8be6e29a4bbf62b0dd354eb706a3542bafa9a9330ea8d0635e40199f2c",
+   "version": "1.0.0"
+  },
   "morning-note": {
    "digest": "f6bb20137398d9c4cd7e7487b924d4eec0a321aa858436ad7e230288213412a0",
    "version": "1.0.0"
   },
+  "news-reaction-failure": {
+   "digest": "c9650e8b7fb1cb2a0b5babfa7d3674e10dd6addc43316eb23f389fb6a00b5cfa",
+   "version": "1.0.0"
+  },
+  "options-structures": {
+   "digest": "59aac2cacf371d69b39aa3640fc3487de9fcb7f8168e1c4a279904630564fbd8",
+   "version": "1.0.0"
+  },
   "overfitting-checks": {
    "digest": "aef8e5232625162e63123cf8b9faa41ae0adce40fa0df881f8c957708cf6232b",
+   "version": "1.0.0"
+  },
+  "pead-screen": {
+   "digest": "1de4185fb68b0cefae37abfa9532f0c48dc5e32914a977bbf53583751b616071",
+   "version": "1.0.0"
+  },
+  "sentiment-scoring": {
+   "digest": "f58e1ee1dadfa239d2a6395389731aef2e2c86d39e158f8f2681b553e7d34ebe",
    "version": "1.0.0"
   },
   "signal-postmortem": {
@@ -58,8 +106,20 @@
    "digest": "97dffc7b518cb2fdada53d5881e52391dd8de003319a9bf8c7548cb14f272083",
    "version": "1.0.0"
   },
+  "vcp": {
+   "digest": "f8db485f0ca4b613cc32a22719f6c3fc09df686e316b97c14a82225b59388b69",
+   "version": "1.0.0"
+  },
   "volatility-premium": {
    "digest": "5cd2d56688730aa7b0abd260229b584a0d49afa456729254b21cb27e8e9f581d",
+   "version": "1.0.0"
+  },
+  "volatility-richness": {
+   "digest": "597e91eccc1d1ceb6cee538fd15538046b416f97f748207e7aefa8c689d51121",
+   "version": "1.0.0"
+  },
+  "weekly-structure": {
+   "digest": "329bdfcab01b3f11c0291cb597cd1ffee332def517c2b1b5829d21d873adf09b",
    "version": "1.0.0"
   }
  }

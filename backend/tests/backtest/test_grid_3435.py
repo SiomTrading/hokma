@@ -152,7 +152,7 @@ def test_the_log_hides_secrets_including_bearer(text, hidden):
 
 
 def test_the_log_leaves_plain_lines_alone():
-    line = "Combinación {'fast': 9, 'slow': 30}: resultado 120.5"
+    line = "Combination {'fast': 9, 'slow': 30}: result 120.5"
     assert runlog.clean(line) == line
 
 

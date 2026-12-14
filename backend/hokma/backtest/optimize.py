@@ -32,6 +32,7 @@ from typing import Any, Literal, Protocol
 import pandas as pd
 
 from hokma.backtest import _lib, gridpool
+from hokma.i18n import both as _t
 from hokma.backtest._lib import Decide
 from hokma.backtest.engine import RunOutput
 from hokma.backtest.results import ResultError
@@ -149,7 +150,7 @@ def _checkpoint(strategy_id: str, *, advance: bool = False) -> None:
                 from hokma.backtest import runlog
 
                 minutes = (time.monotonic() - live["started"]) / 60
-                runlog.add(f"Combinación {done} de {total} ({minutes:.1f} min).", f"Combination {done} of {total} ({minutes:.1f} min).")
+                runlog.add(*_t("backtest.log.grid_progress", done=done, total=total, minutes=f"{minutes:.1f}"))
         elif live["cancel"]:
             raise SearchCancelled("cancelled: the owner stopped the search")
 
@@ -414,9 +415,7 @@ class _Book:
         todo = [p for p in points if self.space.key(p) not in self.cache]
         method = gridpool.start_method()
         if workers > 1 and len(todo) > 1 and not gridpool.usable(method, recipe):
-            why = ("Este sistema no puede iniciar procesos para la grilla", "This system cannot start processes for the grid") if method is None else \
-                ("Esta corrida no puede armarse en procesos nuevos (no trae receta)", "This run cannot be built in new processes (it has no recipe)")
-            runlog.add(f"{why[0]}: la grilla corre en un solo proceso.", f"{why[1]}: the grid runs in a single process.", level="warn")
+            runlog.add(*(_t("backtest.log.grid_no_processes") if method is None else _t("backtest.log.grid_no_recipe")), level="warn")
             workers = 1
         if workers <= 1 or len(todo) <= 1:
             for p in todo:
@@ -449,7 +448,7 @@ class _Book:
         self.cache[key] = trial
         from hokma.backtest import runlog
 
-        runlog.add(f"Combinación {point}: {'error: ' + str(error) if error else 'resultado ' + str(value)}", None, level="error" if error else "info", ui=False)
+        runlog.add(_t("backtest.log.point_error", point=point, error=error)[0] if error else _t("backtest.log.point_result", point=point, value=value)[0], None, level="error" if error else "info", ui=False)
         _checkpoint(self.strategy_id, advance=True)
         return trial
 
@@ -619,8 +618,7 @@ def search(spec: BacktestSpec, space: ParamSpace, *, method: Literal["grid", "tp
 
     total_points = len(points) if points is not None else n
     procs = max(1, workers) if gridpool.usable(gridpool.start_method(), recipe) else 1
-    runlog.add(f"Optimización {method} de {spec.strategy_id}: {total_points} combinaciones, objetivo {objective}, {procs} procesos en paralelo.",
-               f"Optimization {method} of {spec.strategy_id}: {total_points} combinations, objective {objective}, {procs} parallel processes.")
+    runlog.add(*_t("backtest.log.optimization_start", method=method, strategy=spec.strategy_id, points=total_points, objective=objective, procs=procs))
     try:
         return _search(spec, space, method=method, n=n, objective=objective, evaluate=evaluate, presweep=presweep, fast=fast, hypothesis=hypothesis, ledger=ledger,
                        top_k=top_k, steps=steps, points=points, use_fast=use_fast, workers=workers, recipe=recipe)
@@ -658,7 +656,7 @@ def _search(spec: BacktestSpec, space: ParamSpace, *, method: str, n: int, objec
         _extend_total(spec.strategy_id, len(ranked))
         from hokma.backtest import runlog
 
-        runlog.add(f"Se confirman con el motor las {len(ranked)} mejores combinaciones del barrido rápido.", f"The {len(ranked)} best combinations of the fast sweep are confirmed with the engine.")
+        runlog.add(*_t("backtest.log.confirm_best", count=len(ranked)))
         for t in ranked:
             official.run(t.params, evaluate)
         trials += official.trials
@@ -681,8 +679,7 @@ def _search(spec: BacktestSpec, space: ParamSpace, *, method: str, n: int, objec
         from hokma.backtest import runlog
 
         names = ", ".join(inert)
-        runlog.add(f"Estos ejes no cambiaron el resultado en ninguna combinación: {names}. El motor no los usa (los costos salen de la tabla de comisiones y el deslizamiento de los ticks de la corrida); quítalos de la grilla.",
-                   f"These axes did not change the result in any combination: {names}. The engine does not use them (costs come from the fee table and slippage from the ticks of the run); take them out of the grid.", level="warn")
+        runlog.add(*_t("backtest.log.inert_axes", names=names), level="warn")
     if best is None:
         warnings.append("no_valid_trial")
     return OptimizationResult(spec.strategy_id, hypothesis, method, objective, space, tuple(trials), best, ledger.count(spec.strategy_id), hits, edge,

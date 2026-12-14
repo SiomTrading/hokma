@@ -754,9 +754,10 @@ def build_result(run_id: int, spec: BacktestSpec, driver: StrategyDriver, out: R
 
 def _failed(run_id: int, spec: BacktestSpec, error: StageError, data_hash: str = "") -> BacktestResult:
     from hokma.backtest import runlog
+    from hokma.i18n import both as _t
 
     es, en = runlog.explain(error.code, error.detail)
-    runlog.add(f"La corrida {run_id} falló en la etapa «{error.stage}». {es}", f"Run {run_id} failed in the stage '{error.stage}'. {en}", level="error")
+    runlog.add(_t("backtest.log.run_failed", run_id=run_id, stage=error.stage, cause=es)[0], _t("backtest.log.run_failed", run_id=run_id, stage=error.stage, cause=en)[1], level="error")
     version = engine.status().get("engine_version") or "unknown"
     return BacktestResult(run_id, "failed", spec.fingerprint(), data_hash, version, spec.seed, (), EquityCurve((), ()), ZERO, ZERO, {}, 0, {}, {},
                           (f"failed_stage:{error.stage}", f"failed_code:{error.code}"))

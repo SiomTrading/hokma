@@ -35,13 +35,18 @@ def rules_order(p: OrderProposal, contracts: Any) -> dict[str, Any]:
     return order
 
 
+_PREFIX_ASSET = {"FUT": "FUTURE", "OPT": "OPTION", "FOP": "OPTION", "CFD": "CFD"}
+
+
 def rules_positions(positions: Any) -> list[Any]:
     out = []
     for x in positions:
         qty = float(getattr(x, "qty", 0) or 0)
+        kind = str(getattr(x, "contract_id", "") or "").split(":", 1)[0].upper()
+        asset_type = getattr(x, "asset_type", None) or _PREFIX_ASSET.get(kind)
         out.append(SimpleNamespace(symbol=getattr(x, "contract_id", None) or getattr(x, "symbol", ""), qty=qty, long_qty=max(qty, 0.0),
                                    short_qty=max(-qty, 0.0), market_value=getattr(x, "market_value", None),
-                                   multiplier=getattr(x, "multiplier", None), day_pl=getattr(x, "day_pl", None)))
+                                   multiplier=getattr(x, "multiplier", None), day_pl=getattr(x, "day_pl", None), asset_type=asset_type))
     return out
 
 

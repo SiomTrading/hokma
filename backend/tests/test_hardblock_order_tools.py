@@ -16,6 +16,7 @@ ROOT = Path(hokma.__file__).parent
 HOST = "api.schwabapi.com"
 HOKMA_ORDER_TOOLS = ("mcp__hokma__order_place", "mcp__hokma__order_replace", "mcp__hokma__order_cancel",
                      "mcp__hokma__order_preview")
+ACCOUNT_ORDER_TOOLS = ("mcp__hokma__account_order_place", "mcp__hokma__account_order_replace", "mcp__hokma__account_order_cancel")   # the orders of the owner on an account (task 3783)
 ORDER = {"orderType": "LIMIT", "session": "NORMAL", "duration": "DAY", "price": "210.50", "orderStrategyType": "SINGLE",
          "orderLegCollection": [{"instruction": "SELL", "quantity": 10, "instrument": {"symbol": "AAPL", "assetType": "EQUITY"}}]}
 
@@ -32,8 +33,8 @@ def args_for(tool: str) -> dict:
 
 # ------------------------------------------------------------------------------------------- the list
 
-def test_the_list_is_exactly_the_four_tools_of_the_spec():
-    assert hardblock.load_brokers()["hokma_order_tools"] == list(HOKMA_ORDER_TOOLS)
+def test_the_list_is_exactly_the_four_tools_of_the_spec_and_the_three_of_the_owner_on_an_account():
+    assert hardblock.load_brokers()["hokma_order_tools"] == [*HOKMA_ORDER_TOOLS, *ACCOUNT_ORDER_TOOLS]
 
 
 @pytest.mark.parametrize("tool", HOKMA_ORDER_TOOLS)

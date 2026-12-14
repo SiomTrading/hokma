@@ -62,11 +62,11 @@ def record(r, result):
     return runs.get(result.run_id, db=r.db)["record"]["outputs"]
 
 
-def test_AH_22_level_1_the_mesa_only_informs_the_proposal_is_analysis_only_and_no_order_leaves(swo):
+def test_AH_22_level_1_the_mesa_operates_alone_and_the_proposal_goes_to_the_broker_with_no_approval(swo):        # task 3783 (1.8.17): level 1 no longer means "never sends"
     result, engines = cycle(swo)
-    assert isinstance(result, CycleResult) and result.exec_status == "analysis_only", (result, record(swo, result)["delivery"])
+    assert isinstance(result, CycleResult) and result.exec_status in ("filled", "sent"), (result, record(swo, result)["delivery"])
     assert result.rating == "APPROVE" and result.proposal_id and result.stopped_at is None
-    assert rows(swo, "SELECT * FROM sim_orders") == [] and rows(swo, "SELECT * FROM broker_orders WHERE action = 'place' AND rule_result = 'auto'") == []
+    assert len(rows(swo, "SELECT * FROM sim_fills")) == 1 and rows(swo, "SELECT * FROM exec_proposals WHERE status = 'awaiting_owner'") == []
     out = record(swo, result)
     assert out["trail"][:3] == ["plan", "analysts", "company_filter"] and out["trail"][-1] == "close" and out["final"]["level"] == 1
     assert set(result.absent) == {"market", "news", "fundamentals", "options"}      # their reports did not arrive and the cycle went on
@@ -122,7 +122,7 @@ def test_AH_22_the_cycle_never_calls_a_broker_and_hands_the_proposal_to_exec_pro
 
     monkeypatch.setattr("hokma.desks.swo.graph.deliver", spy)
     result, _ = cycle(swo)
-    assert calls == [("exec_propose", "exec_status", "contract_get")] and "order_place" not in calls[0] and result.exec_status == "analysis_only"
+    assert calls == [("exec_propose", "exec_status", "contract_get")] and "order_place" not in calls[0] and result.exec_status in ("filled", "sent")
     import hokma.desks.swo.graph as graph_module
     import inspect
 
@@ -317,9 +317,9 @@ def test_AH_22_the_regime_rule_ranks_the_latest_volatility_inside_its_own_histor
 def test_CTS_024_the_views_of_an_executed_cycle_come_from_its_records_and_never_from_one_that_did_not_leave(swo):
     levels.set_level(swo.swo_id, 3, rules={"id": "r1", "max_qty": 50, "symbols": ["OPT:AAPL"]}, who=swo.owner, db=swo.db)
     sent, _ = cycle(swo)
-    levels.set_level(swo.swo_id, 1, who=swo.owner, db=swo.db)
-    held, _ = cycle(swo)                                                       # level 1: analysis only, its views never leave
-    assert sent.exec_status in ("filled", "sent") and held.exec_status == "analysis_only"
+    levels.set_level(swo.swo_id, 2, who=swo.owner, db=swo.db)
+    held, _ = cycle(swo)                                                       # level 2 (ask): it waits for the owner, its views never leave (task 3783: level 1 goes alone now)
+    assert sent.exec_status in ("filled", "sent") and held.exec_status == "awaiting_owner"
     views, left_out = mg.executed_views(swo.swo_id, db=swo.db)
     assert {v.order_id for v in views} == {rows(swo, "SELECT broker_order_record_id AS b FROM exec_proposals WHERE id = :i", i=sent.proposal_id)[0]["b"]}
     assert {"A16", "A17", "A18", "A19", "A20", "A21"} <= {v.source for v in views} <= {"A16", "A17", "A18", "A19", "A20", "A21", "A22"} and all(v.bias == 1 and v.entry_price == 199.95 for v in views)
@@ -345,7 +345,7 @@ def test_AH_22_the_runtime_comes_from_a_factory_the_app_registers_and_a_client_m
         result = run_cycle(swo.swo_id, symbol="AAPL", as_of=AS_OF, db=swo.db)
     finally:
         graph_module.register_runtime_factory(None)
-    assert result.exec_status == "analysis_only"
+    assert result.exec_status in ("filled", "sent")                              # task 3783: a desk at level 1 operates alone
 
     class Client:
         model = "fake"

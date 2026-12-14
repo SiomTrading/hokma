@@ -91,7 +91,9 @@ def world(desks_db, monkeypatch):
     from hokma.desks.swo.create import desk_agent_slug
 
     with desks_db.write() as u:                               # the seat agent exists in a real desk; the ledger rows point at it
-        u.agents.create_custom(desk_agent_slug(SEATS["A07"], desk["id"]), "Caleb")
+        slug = desk_agent_slug(SEATS["A07"], desk["id"])
+        if u.agents.find(slug) is None:                      # the seat agents are seeded now (analysts of any desk): only a missing one is made
+            u.agents.create_custom(slug, "Caleb")
     state["desk"] = desk
     state["db"] = desks_db
     return state

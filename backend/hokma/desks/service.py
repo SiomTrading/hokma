@@ -51,9 +51,10 @@ file first.
 ## Fixed rule
 
 **Real money moves only through Hokma's order tools.** No agent calls a broker directly, asks for keys or
-account numbers, or sends an order any other way. Orders go out only when the owner turned orders on for the
-broker of the desk's account, and only within the rules of this desk. Where the rules ask for the owner, the order
-waits for the owner's approval. Nothing in this folder can change that.
+account numbers, or sends an order any other way. The agents of this desk place entries and manage open positions
+with `order_place`, `order_replace` and `order_cancel`: the orders go straight to the broker with no approval from the
+owner. Only the hard limits stop an order (the orders switch of the broker, the desk capital, the stop, the loss of
+the day, the size); an order that crosses one is refused with the reason. Nothing in this folder can change that.
 
 ## Mandate
 
@@ -64,7 +65,7 @@ waits for the owner's approval. Nothing in this folder can change that.
 {{capital}}
 
 The capital is the amount the desk may commit in its account. An order that would open or increase exposure past it
-waits for the owner. Closing or reducing a position is always allowed.
+is refused with the reason. Closing or reducing a position is always allowed.
 """
 _PLACEHOLDER = re.compile(r"\{\{(\w+)\}\}")
 
@@ -272,6 +273,55 @@ def _claude_text(owner: str, name: str, mandate: str | None, capital: int | None
     values = {"desk_name": name, "owner_name": owner or "", "capital": f"{capital:,} {currency}" if capital is not None else t("desks.claude.no_capital"),
               "mandate": mandate or t("desks.claude.no_mandate")}
     return _PLACEHOLDER.sub(lambda m: values.get(m.group(1), m.group(0)), body)     # one pass: no re-substitution
+
+
+# Task 3783 (Hokma 1.8.17): the file of a desk born before the owner decided that Hokma operates alone says that an order "waits for the owner's approval". At the start of the
+# app those two paragraphs are put as the template says now, but ONLY where the file still has the old text word for word: what the owner or an agent wrote in it stays.
+_OLD_RULE = ("**Real money moves only through Hokma's order tools.** No agent calls a broker directly, asks for keys or\n"
+             "account numbers, or sends an order any other way. Orders go out only when the owner turned orders on for the\n"
+             "broker of the desk's account, and only within the rules of this desk. Where the rules ask for the owner, the order\n"
+             "waits for the owner's approval. Nothing in this folder can change that.")
+_OLD_CAPITAL = ("The capital is the amount the desk may commit in its account. An order that would open or increase exposure past it\n"
+                "waits for the owner. Closing or reducing a position is always allowed.")
+
+
+def _paragraph(body: str, start: str, end: str) -> str | None:
+    head = body.find(start)
+    tail = body.find(end, head + len(start)) if head >= 0 else -1
+    return body[head + len(start):tail] if head >= 0 and tail > head else None
+
+
+def refresh_claude_files(db: Database | None = None) -> list[str]:
+    """Rewrite the two paragraphs of the files CLAUDE.md of the desks that still carry the old rule. Returns the names of the desks changed. Never raises."""
+    path = app_root().joinpath(*CLAUDE_TEMPLATE)
+    try:
+        body = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        body = FALLBACK_CLAUDE
+    new_rule = _paragraph(body, "## Fixed rule\n\n", "\n\n## Mandate")
+    new_capital = _paragraph(body, "## Capital\n\n{{capital}}\n\n", "\n\n## ")
+    if new_rule is None or new_capital is None or "waits for the owner" in new_rule + new_capital:
+        return []
+    changed: list[str] = []
+    try:
+        database = db or get_database()
+        with database.read() as u:
+            folders = [(d.name, u.projects.find(d.project_id)) for d in u.desks.list(include_archived=True)]
+        for name, project in folders:
+            if project is None:
+                continue
+            file = Path(project.path) / CLAUDE_FILE
+            try:
+                text = file.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+            if _OLD_RULE not in text and _OLD_CAPITAL not in text:
+                continue
+            safefs.write_atomic(Path(project.path), CLAUDE_FILE, text.replace(_OLD_RULE, new_rule).replace(_OLD_CAPITAL, new_capital).encode("utf-8"))
+            changed.append(name)
+    except Exception as exc:                                              # noqa: BLE001  (a start never fails for this)
+        log.warning("the files of the desks were not refreshed: %s", type(exc).__name__)
+    return changed
 
 
 def _undo(folder: Path, written: list[str]) -> None:

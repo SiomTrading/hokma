@@ -71,3 +71,15 @@ def t(key: str, /, **params: object) -> str:
         return text.format(**params)
     except (KeyError, IndexError, ValueError):
         return text
+
+
+def both(key: str, /, **params: object) -> tuple[str, str]:
+    """The text of `key` in Spanish and in English, for a line that is stored in both languages (the run log of a backtest)."""
+    out = []
+    for lang in ("es", "en"):
+        text = catalog(lang).get(key, key)
+        try:
+            out.append(text.format(**params))
+        except (KeyError, IndexError, ValueError):
+            out.append(text)
+    return out[0], out[1]

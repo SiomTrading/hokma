@@ -31,7 +31,10 @@
     "mcp__hokma__order_place",
     "mcp__hokma__order_replace",
     "mcp__hokma__order_cancel",
-    "mcp__hokma__order_preview"
+    "mcp__hokma__order_preview",
+    "mcp__hokma__account_order_place",
+    "mcp__hokma__account_order_replace",
+    "mcp__hokma__account_order_cancel"
   ],
   "order_exceptions": [
     {

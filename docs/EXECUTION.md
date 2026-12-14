@@ -15,11 +15,13 @@ This page describes what the code does. The single door from an order idea to a 
 
 | Level | What the desk does |
 |---|---|
-| 1 | Only analyzes: the proposal is recorded as `analysis_only`, nothing is sent. |
-| 2 | Proposes and asks the owner yes or no for each order (app and Telegram buttons). |
-| 3 | Sends alone under rules the owner approved (symbols, quantity, computed risk). An order outside the rules asks the owner. |
+| 1 | Operates alone (1.8.17): the proposal of an agent goes straight to the broker; only the hard limits refuse it, with their reason. A desk with no account records the proposal as `analysis_only`. |
+| 2 | The owner chose "Ask for my approval": proposes and asks the owner yes or no for each order (app and Telegram buttons). |
+| 3 | Operates alone too (1.8.17). The rules of level 3 are no longer a gate: an order outside them is not held for the owner, a hard limit still refuses it. |
 
-Raising the level, and approving the rules of level 3, is the owner's. Lowering it is free.
+Hokma operates alone (task 3783): the agents of a desk place entries and manage positions with no approval and no button. `hokma.exec.alone` says what stops an order: the
+orders switch of the broker, the capital of the desk, the stop, the loss of the day and the size; a broker review or a price that cannot be found do not. Only level 2 asks, because the owner put the desk there on purpose.
+Raising the level to 2, and approving the rules of level 3, is the owner's. Lowering it is free.
 
 ## What is approved is what is sent
 

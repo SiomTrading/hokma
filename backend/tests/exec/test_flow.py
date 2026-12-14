@@ -17,11 +17,11 @@ def rows(r, table, where="1=1"):
         return u.session.query(f"SELECT * FROM {table} WHERE {where} ORDER BY id")
 
 
-def test_level_1_only_records_and_nothing_goes_out(ready):
+def test_level_1_operates_alone_and_the_proposal_goes_straight_to_the_broker(ready):       # task 3783 (1.8.17): level 1 no longer means "never sends"
     out = hexec.submit(proposal(ready), who=AGENT, db=ready.db)
-    assert out.status == "analysis_only" and out.code == "level_1"
-    assert [x["status"] for x in rows(ready, "exec_proposals")] == ["analysis_only"]
-    assert rows(ready, "broker_orders", "action = 'place'") == [] and rows(ready, "sim_orders") == []
+    assert out.status == "filled", (out.status, out.code, out.why)
+    assert [x["status"] for x in rows(ready, "exec_proposals")] == ["filled"] and rows(ready, "exec_proposals")[0]["approved_by"] is None
+    assert len(rows(ready, "broker_orders", "action = 'place' AND rule_result = 'auto'")) == 1 and len(rows(ready, "sim_orders")) == 1
 
 
 def test_level_2_asks_the_owner_then_fills_on_the_sim_broker_at_the_real_price_with_cost(ready):
@@ -81,10 +81,9 @@ def test_level_3_sends_alone_under_the_rules_the_owner_approved_and_asks_when_th
     sent = hexec.submit(proposal(ready, qty="2"), who=AGENT, db=ready.db)
     assert sent.status == "filled"
     assert rows(ready, "exec_proposals")[0]["approved_by"] == "rule:r1"
-    asks = hexec.submit(proposal(ready, qty="3"), who=AGENT, db=ready.db)
-    assert asks.status == "awaiting_owner"
-    other = hexec.submit(proposal(ready, contract=SPY), who=AGENT, db=ready.db)
-    assert other.status == "awaiting_owner"
+    outside = hexec.submit(proposal(ready, qty="3"), who=AGENT, db=ready.db)
+    assert outside.status == "filled"                                  # task 3783: the rules of level 3 are no longer a gate, the order goes alone all the same
+    assert [r["approved_by"] for r in rows(ready, "exec_proposals")] == ["rule:r1", None]
 
 
 def test_the_limits_of_the_committee_apply_at_every_level_and_each_attempt_is_recorded(ready):

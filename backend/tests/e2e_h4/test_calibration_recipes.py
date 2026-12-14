@@ -11,6 +11,7 @@ from backtest.calibration_support import fair_history, rich_history
 from exec_support import AGENT, db, desks_db, env, ready  # noqa: F401  (fixtures)
 
 from hokma import exec as hexec
+from hokma.exec import levels
 from hokma.backtest.calibration import gate as gate_mod
 from hokma.backtest.calibration import premium
 from hokma.exec.guards.premium_selling import switch_state
@@ -87,10 +88,11 @@ def test_while_the_switch_is_closed_the_desk_cannot_send_the_wheel_or_the_stradd
 
 
 def test_the_switch_opens_for_the_calibrated_underlying_only_and_closes_when_a_recalibration_fails(swo):
+    levels.set_level(swo.desk_id, 2, who=swo.owner, db=swo.db)                       # the desk asks (task 3783: level 1 goes alone): what holds the order past the switch is the owner
     found = premium.calibrate(swo.desk_id, "SPY", as_of=AS_OF, source=lambda n, a: rich_history(), db=swo.db, gate=GATE)
     assert found.status == "calibrated"
     opened = send(swo, *WHEEL_PUT, stop=Decimal("14.00"))                              # a naked put sold needs its stop above the entry (SPEC-026)
-    assert (opened.status, opened.code) == ("analysis_only", "level_1")                # past the premium switch: the level of the desk is what holds it now
+    assert (opened.status, opened.code) == ("awaiting_owner", "awaiting_owner")        # past the premium switch: the level of the desk is what holds it now
     straddle = send(swo, *PROTECTED_STRADDLE)
     assert (straddle.status, straddle.code) == ("refused", "stop_shape")               # past the premium switch too: 1.1.0 refuses the shape of a straddle by its stop guard, not by the switch
     assert refused(send(swo, (QQQ_PUT, "sell")))                                         # another underlying has no calibration

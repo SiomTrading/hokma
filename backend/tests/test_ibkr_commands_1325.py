@@ -46,7 +46,13 @@ def test_the_chat_previews_and_places_through_the_server(server):
     order = hc.neutral("EQ:SPY", limit="490", fingerprint=ibkr.fp(1))
     preview = share.forward("preview_order", (ibkr.id, order), folder, 10)
     assert preview["initMarginChange"] is not None and [s for s in ibkr.sent() if not s.order.whatIf] == []                       # a what if, nothing was sent as an order
-    placed = share.forward("place_order", (ibkr.id, order), folder, 10)
+    from desks_support import make_desk
+    from hokma.broker import desk_accounts
+
+    desk = make_desk(ibkr.db)                                    # an order of the chat always carries the context of its desk (it is checked again in the server)
+    desk_accounts.add_account(desk["id"], ibkr.id, db=ibkr.db)
+    context = {"desk_id": desk["id"], "strategy_key": "principal", "by_owner": True, "agent": None, "order": None, "order_id": None}
+    placed = share.forward("place_order", (ibkr.id, order), folder, 10, context=context)
     assert placed["status"] in ("WORKING", "PARTIALLY_FILLED", "FILLED") and len([s for s in ibkr.sent() if not s.order.whatIf]) == 1
     assert share.forward("cancel_order", (ibkr.id, placed["order_id"]), folder, 10)["status"] == "CANCELED"
 

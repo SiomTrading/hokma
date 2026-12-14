@@ -317,7 +317,7 @@ def reset_account(account_id: int, confirmed: Any, db: Database | None = None) -
 # ---------------------------------------------------------------------------------------------------------------------
 
 _REFUSAL_STATUS = {"orders_off": 409, "desk_inactive": 409, "no_trading_account": 409, "needs_account": 409, "rejected": 422,
-                   "not_editable": 409, "order_not_found": 404}
+                   "not_editable": 409, "order_not_found": 404, "no_capital_base": 409}
 _JOURNAL: dict[str, Callable[..., str]] = {         # one literal t(...) per message, for the catalog check
     "sent": lambda **p: t("broker.journal.sent", **p),
     "replaced": lambda **p: t("broker.journal.replaced", **p),
@@ -495,7 +495,7 @@ def _fail(out: _Out, error: SchwabError, *, sending: bool = False) -> _Out:
     return out
 
 
-_CONNECTOR_BEFORE_SEND = ("bad_order", "no_instrument", "unsupported")      # refused before anything reached the broker
+_CONNECTOR_BEFORE_SEND = ("bad_order", "no_instrument", "unsupported", "desk_rule_refused", "orders_off")      # refused before anything reached the broker
 _CONNECTOR_STATUS = {"bad_order": 422, "no_instrument": 422, "unsupported": 422, "unavailable": 503, "not_signed_in": 503, "no_keys": 503}
 
 
@@ -652,8 +652,10 @@ def _run(db: Database, out: _Out) -> _Out:
                 out.approved_by = "owner"                                # the owner placed it in the app: nothing to ask
             try:
                 sendable = None if out.order is None else for_broker(ctx.broker.kind, out.order)
+                queued = {"desk_id": out.desk_id, "strategy_key": out.strategy_key, "by_owner": out.approved_by == "owner",
+                          "agent": out.who.agent, "order": out.order, "order_id": out.order_id}
                 out.sent, out.http_status, out.status = exec_dispatch(broker, account.id, out.action, sendable, out.order_id,
-                                                                      owner=(out.desk_id, out.strategy_key))
+                                                                      owner=(out.desk_id, out.strategy_key), context=queued)
                 out.correl_id = (out.sent or {}).get("correl_id")
             except SchwabError as error:
                 return _fail(out, error, sending=True)
@@ -662,7 +664,50 @@ def _run(db: Database, out: _Out) -> _Out:
     return out
 
 
-HARD_FLAGS_PASS = frozenset({"review", "unpriced"})      # the broker reviews and validates the buying power itself; a percent limit of the owner that cannot be measured (pct_base) refuses
+def revalidate_queued(u, broker: Broker, account: BrokerAccount, action: str, context: dict) -> dict | None:
+    """Bug 1330: the order of a chat is checked in the process of the chat and sent by the server, some time later. The server repeats here the rules of the desk that
+    the chat ran (the account is still one of the desk and of its strategy, the desk is active, the switch is on, and for an order of an agent the limits and the
+    guards) before anything reaches the broker. None when it may go; otherwise the refusal in the shape of `rules.evaluate`."""
+    def refused(code: str, why: str) -> dict:
+        return {"result": "refused", "code": code, "flags": [], "numbers": {}, "why": why}
+
+    desk_id = context.get("desk_id")
+    if desk_id is None and context.get("by_owner") is True:               # task 3783: an order of the owner in the chat belongs to an account, not to a desk: only the switch and the account apply
+        return rules.gate(orders_enabled(broker.row), "active", account.status == "active" and broker.capabilities.orders, "ok")
+    desk = u.desks.find(desk_id) if isinstance(desk_id, int) and not isinstance(desk_id, bool) else None
+    if desk is None:
+        return refused("desk_not_found", "the desk of the order does not exist")
+    if account.id not in {a.id for a in u.broker.accounts_of_desk(desk.id)}:
+        return refused("account_not_in_desk", "the account is no longer one of the accounts of the desk")
+    bound = u.broker.account_of_strategy(desk.id, context.get("strategy_key") or PRINCIPAL)
+    if bound is not None and bound.id != account.id:
+        return refused("account_not_in_desk", "the strategy of the order trades through another account now")
+    trading = account.status == "active" and broker.capabilities.orders
+    gate = rules.gate(orders_enabled(broker.row), desk.status, trading, "ok")
+    if gate is not None:
+        return gate
+    order = context.get("order")
+    if context.get("by_owner") is True or order is None:                 # the owner placed or approved it: only the gate above applies
+        return None
+    action = "replace" if context.get("order_id") is not None else "place"
+    equity = broker.balance(account.id).equity if desk.capital is None else None
+    positions = _read_positions(broker, account.id, owner=False)
+    marks, _notes = _price_marks(broker.kind, order)
+    today = u.broker.count_sent_orders(desk.id, _day_start()) if "max_orders_per_day" in u.broker.get_limits(desk.id) else 0
+    rule = rules.evaluate(action=action, orders_enabled=True, desk_status=desk.status, account_ok=True, order=order, preview=None,
+                          capital=None if desk.capital is None else float(desk.capital), equity=None if equity is None else float(equity),
+                          positions=positions, open_orders=broker.orders(account.id), limits=u.broker.get_limits(desk.id),
+                          assets=[a.symbol for a in u.desks.list_assets(desk.id)], orders_today=today, marks=marks,
+                          replaces_order_id=context.get("order_id"))
+    if rule["result"] == "needs_owner":
+        rule = _alone_rule(rule)                                          # a limit of the desk refuses with its reason; a broker review or a missing price goes
+    if rule["result"] == "refused":
+        return rule
+    return exec_native.check(desk.id, order, preview=None, who=Who(agent=context.get("agent")), account_id=account.id,
+                             replaces_order_id=context.get("order_id"))
+
+
+from hokma.exec.alone import HARD_FLAGS_PASS      # the broker reviews and validates the buying power itself; a percent limit of the owner that cannot be measured (pct_base) refuses
 
 
 def asks_owner(desk_id: int, db: Database | None = None) -> bool:

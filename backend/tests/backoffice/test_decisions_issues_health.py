@@ -23,7 +23,10 @@ def decision_row(r, decision_id):
 # ----------------------------------------------------------------------------------------------------- TA-48
 
 def test_the_decision_of_a_cycle_is_pending_and_linked_to_the_proposal_TA_48(ready):
-    out = hexec.submit(proposal(ready), who=AGENT, db=ready.db)                            # level 1: analysis only, no order
+    with ready.db.write() as u:                                                            # a desk with no account only analyzes (task 3783: level 1 operates alone, so no account is what keeps an order in)
+        u.session.execute("DELETE FROM desk_strategy_accounts WHERE desk_id = :d", {"d": ready.desk_id})
+        u.session.execute("DELETE FROM desk_account_links WHERE desk_id = :d", {"d": ready.desk_id})
+    out = hexec.submit(proposal(ready), who=AGENT, db=ready.db)
     assert out.status == "analysis_only"
     decision_id = decisions.record(ready.desk_id, "Buy one NQ above 21000 if the open holds", proposal_id=out.proposal_id, db=ready.db)
     d = decision_row(ready, decision_id)

@@ -88,7 +88,10 @@ def _command(method):
         if getattr(sessions.get_session(), "forwards_commands", False):
             from hokma.broker.ibkr import share
 
-            return share.forward(method.__name__, args)
+            from hokma.backoffice import desk_owner
+
+            context = desk_owner.current_context()
+            return share.forward(method.__name__, args, context=context) if context is not None else share.forward(method.__name__, args)
         return method(self, *args)
     return wrapper
 

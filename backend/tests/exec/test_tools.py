@@ -23,11 +23,11 @@ def body(**extra):
     return {"line": "DT", "order_type": "market", "thesis": "test", "legs": [{"contract_id": NQ, "side": "buy", "effect": "open", "qty": 1}], "stop_loss": "20990", **extra}
 
 
-def test_an_agent_proposes_and_at_level_1_nothing_goes_out(ready):
+def test_an_agent_places_an_order_and_at_level_1_it_goes_out_alone(ready):         # task 3783 (1.8.17)
     out, err = call("exec_propose", {"desk_id": ready.desk_id, "proposal": body()})
-    assert not err and out["status"] == "analysis_only"
+    assert not err and out["status"] == "filled", out
     status, err = call("exec_status", {"proposal_id": out["proposal_id"]})
-    assert not err and status["status"] == "analysis_only"
+    assert not err and status["status"] == "filled"
     pending, err = call("exec_pending", {"desk_id": ready.desk_id})
     assert not err and pending["pending"] == []
 
@@ -102,7 +102,7 @@ def test_the_line_comes_from_the_desk_profile_and_a_different_line_is_refused(re
     out, err = call("exec_propose", {"desk_id": ready.desk_id, "proposal": body(line="SWO")})
     assert err and out["error_code"] == "refused" and "line_mismatch" in out["message"]
     out, err = call("exec_propose", {"desk_id": ready.desk_id, "proposal": {k: v for k, v in body().items() if k != "line"}})
-    assert not err and out["status"] == "analysis_only"                          # the line was taken from the profile
+    assert not err and out["status"] in ("filled", "sent")                       # the line was taken from the profile
     from hokma import exec as hexec
     from hokma.exec.proposal import Leg, OrderProposal
     wrong = OrderProposal(ready.desk_id, "LP", "desk", (Leg(NQ, "buy", "open", Decimal(1)),), "market", created_by="x")

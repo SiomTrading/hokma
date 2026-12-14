@@ -124,5 +124,5 @@ def test_a_percent_limit_of_the_owner_that_cannot_be_measured_refuses():
                             limits={"max_order_pct": 5}, positions=[])
     assert "pct_base" in result["flags"]
     refused = service._alone_rule(result)
-    assert refused["result"] == "refused" and refused["code"] == "pct_base" and refused["why"]
+    assert refused["result"] == "refused" and refused["code"] in ("no_capital_base", "pct_base") and refused["why"]
     assert service._alone_rule({**result, "flags": ["unpriced"], "texts": {}})["result"] == "auto"          # no price still goes

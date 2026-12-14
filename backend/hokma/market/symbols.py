@@ -10,6 +10,7 @@ FOREX = re.compile(r"^([A-Z]{3})([A-Z]{3})=X$")
 FUTURE = re.compile(r"^([A-Z0-9]{1,4})=F$")
 EQUITY = re.compile(r"^[A-Z]{1,5}(?:[.-][A-Z])?$")
 
+NEVER_A_SHARE = frozenset({"NQ", "MNQ", "MES", "M2K", "MYM"})       # roots of index futures that are no share of any exchange
 KIND_CLASS = {"crypto": "crypto", "future": "future", "currency": "forex", "equity": "equity", "etf": "equity"}
 
 
@@ -25,6 +26,8 @@ def classify(symbol: str, kind: str | None = None) -> str | None:
         return "future"                                              # an exact contract written for Schwab (/NQZ26): only Schwab serves it
     if symbol.startswith("^"):
         return None
+    if kind is None and symbol in NEVER_A_SHARE:
+        return "future"                                              # NQ is a future: asked as a share it only gives "no security definition" (bug 1326)
     if kind in KIND_CLASS:
         return KIND_CLASS[kind]
     if kind is None and EQUITY.match(symbol):
@@ -51,6 +54,8 @@ def to_provider(provider_id: str, symbol: str, asset_class: str | None, today: d
         if asset_class == "future":
             if parse_schwab_future(symbol) is not None:
                 return symbol
+            if symbol in NEVER_A_SHARE:
+                return "/" + symbol
             return "/" + FUTURE.match(symbol).group(1) if FUTURE.match(symbol) else None
         return symbol if asset_class == "equity" and EQUITY.match(symbol) else None
     if provider_id == "finnhub":

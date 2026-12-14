@@ -63,6 +63,9 @@ SPANISH_ALLOWED = (
     "kit/template/docs/learn/es/",
     "scripts/check_repo_rules.py",
     "backend/tests/test_repo_rules.py",
+    "nt8-addon/GUIA-IMPORTAR.md",              # the manual the student follows to import the AddOn: Spanish is its language, as the guides of kit/template/docs/learn/es/
+    "backend/hokma/db/migrations/0046_telegram_outbox_kind.sql",   # patterns that match the Spanish notices already stored in the outbox of the student (data, a migration is never edited)
+    "backend/tests/test_telegram_outbox_broker_data.py",           # the same stored notices, as the migration above must read them
     "dashboard/src/screens/library/libraryFolders.test.tsx",   # asserts real texts of the Spanish catalog
     "backend/tests/test_hokma_tools.py",       # two Spanish questions against a Spanish document: the same kind of data
     "backend/tests/test_hybrid_search.py",     # the questions a Spanish student asks: the data of a retrieval-quality test

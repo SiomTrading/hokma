@@ -19,15 +19,25 @@ Owner = tuple[int | None, str | None]
 _placing: contextvars.ContextVar[tuple[int, str] | None] = contextvars.ContextVar("hokma_placing_owner", default=None)
 
 
+_context: contextvars.ContextVar[dict | None] = contextvars.ContextVar("hokma_placing_context", default=None)
+
+
+def current_context() -> dict | None:
+    """What the desk rules need to be checked again where the order is really sent (bug 1330): desk, strategy, who placed it and the order as the desk wrote it."""
+    return _context.get()
+
+
 @contextlib.contextmanager
-def placing(desk_id: int | None, strategy_key: str | None) -> Iterator[None]:
+def placing(desk_id: int | None, strategy_key: str | None, context: dict | None = None) -> Iterator[None]:
     """Say, around the send of an order, which desk and strategy it belongs to. A simulated broker fills a market order inside the send, before
     `broker_orders` has a row with the broker id, so it reads the owner from here and keeps it with the order. The book is append-only: an entry is
     written with its desk once, never corrected afterwards."""
     token = _placing.set(None if desk_id is None else (desk_id, strategy_key or PRINCIPAL))
+    held = _context.set(context)
     try:
         yield
     finally:
+        _context.reset(held)
         _placing.reset(token)
 
 

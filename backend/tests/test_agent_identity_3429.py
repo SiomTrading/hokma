@@ -49,8 +49,11 @@ def test_the_hook_does_not_depend_on_what_another_hook_answers_in_the_same_call(
         assert left(tmp_path, "toolu_" + tool[-8:].replace("_", "x")) == {"agent": REVIEWER}
 
 
-def test_the_main_agent_a_call_without_id_and_an_odd_id_leave_no_file(tmp_path):
-    for payload in ({"tool_name": "x", "tool_input": {}, "tool_use_id": "toolu_main"},
+def test_the_main_agent_says_so_positively_and_a_call_without_id_and_an_odd_id_leave_no_file(tmp_path):
+    assert run_hook({"tool_name": "x", "tool_input": {}, "tool_use_id": "toolu_main"}, tmp_path).returncode == 0      # task 3783: the main agent leaves {"main": true}, never "no file"
+    assert left(tmp_path, "toolu_main") == {"main": True}
+    os.unlink(os.path.join(str(tmp_path), *identity_hook.FOLDER, "toolu_main.json"))
+    for payload in ({"tool_name": "x", "tool_input": {}},
                     {"tool_name": "x", "tool_input": {}, "agent_type": CODER},
                     {"tool_name": "x", "tool_input": {}, "agent_type": CODER, "tool_use_id": "../../escape"},
                     {"tool_name": "x", "tool_input": {}, "agent_type": "  ", "tool_use_id": "toolu_blank"}):

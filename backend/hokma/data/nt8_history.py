@@ -17,6 +17,7 @@ from pathlib import Path
 import pandas as pd
 
 from hokma.data.providers import NoDataError, RawBars
+from hokma.i18n import both as _t
 
 NT8_SOURCE = "nt8"
 NT8_NAME = "NinjaTrader 8 (saved data)"
@@ -242,18 +243,18 @@ def effective_range(first: str, last: str, start: datetime, end: datetime) -> tu
         length = max(end - start, timedelta(days=1))
         if end <= low:
             new_start, new_end = low, min(high, low + length)
-            where_es, where_en = "antes de", "before"
+            where = _t("backtest.nt8.before")
         else:
             new_start, new_end = max(low, high - length), high
-            where_es, where_en = "después de", "after"
-        notes.append((f"El rango pedido ({start.date()} a {end.date()}) queda {where_es} los datos de NinjaTrader 8 ({first} a {last}); se usa el tramo más cercano: {new_start.date()} a {new_end.date()}.",
-                      f"The range asked ({start.date()} to {end.date()}) is {where_en} the NinjaTrader 8 data ({first} to {last}); the nearest stretch is used: {new_start.date()} to {new_end.date()}."))
+            where = _t("backtest.nt8.after")
+        notes.append((_t("backtest.nt8.outside", start=start.date(), end=end.date(), where=where[0], first=first, last=last, new_start=new_start.date(), new_end=new_end.date())[0],
+                      _t("backtest.nt8.outside", start=start.date(), end=end.date(), where=where[1], first=first, last=last, new_start=new_start.date(), new_end=new_end.date())[1]))
         return new_start, new_end, notes
     new_start, new_end = max(start, low), min(end, high)
     if new_start - start > timedelta(days=1):
-        notes.append((f"Los datos empiezan el {first}: el rango se ajustó de {start.date()} a {new_start.date()}.", f"The data start on {first}: the range was moved from {start.date()} to {new_start.date()}."))
+        notes.append(_t("backtest.nt8.data_start", first=first, start=start.date(), new_start=new_start.date()))
     if end - new_end > timedelta(days=1):
-        notes.append((f"Los datos terminan el {last}: el rango se ajustó de {end.date()} a {new_end.date()}.", f"The data end on {last}: the range was moved from {end.date()} to {new_end.date()}."))
+        notes.append(_t("backtest.nt8.data_end", last=last, end=end.date(), new_end=new_end.date()))
     return new_start, new_end, notes
 
 
@@ -319,12 +320,13 @@ def join(root: str, start: datetime, end: datetime, *, base: Path | None = None)
         adjusted.append(out)
     series = pd.concat(adjusted)
     series = series[~series.index.duplicated(keep="last")].sort_index()
-    names = " + ".join(f"{segment.span.contract} ({segment.start} a {segment.end or 'hoy'})" for segment, _ in parts)
-    notes.append((f"Contratos cosidos ({len(parts)}): {names}.", f"Contracts joined ({len(parts)}): " + names.replace(" a ", " to ").replace("hoy", "today") + "."))
-    how_es = "las fechas de rollover que envió el AddOn" if table else "la regla de NinjaTrader 8 (lunes de la semana del vencimiento)"
-    how_en = "the rollover dates that the AddOn sent" if table else "the rule of NinjaTrader 8 (Monday of the expiry week)"
-    notes.append((f"Cambio de contrato por {how_es}. Las barras viejas se ajustan por la diferencia de precio en cada rollover (Merge back adjusted, como NinjaTrader 8).",
-                  f"Roll by {how_en}. The old bars are back adjusted by the price difference at each roll (Merge back adjusted, like NinjaTrader 8)."))
+    spans = [(segment, _t("backtest.nt8.span", contract=segment.span.contract, start=segment.start, end=segment.end or "{today}")) for segment, _ in parts]
+    names_es = " + ".join(s[1][0].replace("{today}", _t("backtest.nt8.today")[0]) for s in spans)
+    names_en = " + ".join(s[1][1].replace("{today}", _t("backtest.nt8.today")[1]) for s in spans)
+    notes.append((f"Contratos cosidos ({len(parts)}): {names_es}.", f"Contracts joined ({len(parts)}): {names_en}."))
+    how = _t("backtest.nt8.rollover_table") if table else _t("backtest.nt8.rollover_rule")
+    notes.append((f"Cambio de contrato por {how[0]}. Las barras viejas se ajustan por la diferencia de precio en cada rollover (Merge back adjusted, como NinjaTrader 8).",
+                  f"Roll by {how[1]}. The old bars are back adjusted by the price difference at each roll (Merge back adjusted, like NinjaTrader 8)."))
     for roll in rolls:
         notes.append((f"Rollover {roll['from']} a {roll['to']} el {roll['day']}: diferencia {roll['gap']:+.2f} puntos.", f"Roll {roll['from']} to {roll['to']} on {roll['day']}: difference {roll['gap']:+.2f} points."))
     if excluded:

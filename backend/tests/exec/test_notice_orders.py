@@ -116,7 +116,7 @@ def test_the_rest_of_the_day_is_a_recorded_temporary_permission_that_never_edits
     assert len(grants) == 1 and grants[0]["rule_id"] == "size_contracts" and grants[0]["granted_by"] == "owner" and grants[0]["account_id"] == ready.account_id
     assert grants[0]["proposal_id"] == first.proposal_id and grants[0]["ended_at"] is None
     ends = dt.datetime.fromisoformat(grants[0]["expires_at"]).replace(tzinfo=dt.UTC)
-    assert dt.datetime.now(dt.UTC) < ends <= dt.datetime.now(dt.UTC) + dt.timedelta(days=1, hours=1)
+    assert dt.datetime.now(dt.UTC) < ends <= dt.datetime.now(dt.UTC) + dt.timedelta(days=3)       # a weekend: the grant ends when the next session opens (Sunday evening), up to about two days away
     nxt = hexec.submit(proposal(ready, qty="2"), who=AGENT, db=ready.db)
     assert notices.notice_of(_row(ready, nxt.proposal_id)) is None                              # A19: the notice rule did not jump again (level 2 still asks to send)
     with ready.db.write() as u:                                                                  # when the session ends the permission ends with it

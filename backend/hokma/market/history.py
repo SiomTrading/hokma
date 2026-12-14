@@ -323,9 +323,12 @@ def _ibkr(fetch: HttpGet, secret: str, symbol: str, asset: str, base: str, now: 
     session = ibkr_session.get_session()
     try:
         if asset == "future":
-            found = session.run_blocking(session.contract_details(
-                feed.future_target("/" + mapped.lstrip("/"), datetime.fromtimestamp(now, NEW_YORK).date()).spec), IBKR_SECONDS)
-            front = feed.front_of(found, datetime.fromtimestamp(now, NEW_YORK).date())
+            today = datetime.fromtimestamp(now, NEW_YORK).date()
+            target = feed.future_target("/" + mapped.lstrip("/"), today)
+            if target is None or feed.is_expired(target, today):          # an ended contract is not listed by IBKR (Error 200): never asked (bug 1326)
+                raise MarketError(UNKNOWN_SYMBOL, 404)
+            found = session.run_blocking(session.contract_details(target.spec), IBKR_SECONDS)
+            front = feed.front_of(found, today)
             if front is None:
                 raise MarketError(UNKNOWN_SYMBOL, 404)
             spec = front.spec

@@ -102,7 +102,7 @@ def _desk_target(name: str, tool_input: Any) -> str:
         except DraftUnreadable:
             return "draft=" + str(tool_input.get("draft_id")) + " | UNREADABLE: this request is denied"
     if short in ("today_configure", "account_create", "account_reset", "desk_add_test_account", "desk_add_demo_account", "desk_add_account", "desk_remove_account", "desk_bind_strategy", "desk_money_set", "gmail_send",
-                 "order_place", "order_replace", "order_cancel") and isinstance(tool_input, dict):
+                 "order_place", "order_replace", "order_cancel", "account_order_place", "account_order_replace", "account_order_cancel", "account_position_close") and isinstance(tool_input, dict):
         return " | ".join(f"{k}={json.dumps(v, ensure_ascii=False)}" for k, v in tool_input.items())
     if short in TEAM_TOOLS and isinstance(tool_input, dict):
         return _team_target(short, tool_input)

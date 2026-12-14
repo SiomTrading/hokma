@@ -206,7 +206,7 @@ def test_the_refusal_is_in_the_language_of_the_owner_ECT_042(swo):
 def test_a_debit_spread_and_a_purchase_pass_the_whole_filter_ECT_042(swo):
     for legs in ((leg(C600, "buy"),), (leg(C600, "buy"), leg(C610, "sell"))):
         out = hexec.submit(OrderProposal(swo.desk_id, "SWO", "desk", legs, "market", created_by="desk-chief", thesis="debit"), who=AGENT, db=swo.db)
-        assert out.status == "analysis_only" and out.code == "level_1", (legs, out)
+        assert out.status in ("filled", "sent") and out.code != "premium_selling_closed", (legs, out)           # task 3783: past the filter, level 1 goes alone
 
 
 def test_the_order_of_the_owner_in_the_chat_is_not_subject_to_the_guard_ECT_042(swo):

@@ -630,6 +630,19 @@ def evaluate(*, action: str, orders_enabled: bool, desk_status: str, account_ok:
     return _result("auto", "ok", "", **numbers)
 
 
+MARGIN_ASSETS = frozenset({"FUTURE", "CFD"})
+
+
+def _on_margin_leg(leg: Mapping[str, Any]) -> bool:
+    """A leg that is paid with margin and not with its value (bug 1334): a future, a CFD or a sold option. The premium of a bought option is its value and counts."""
+    return leg["asset"] in MARGIN_ASSETS or (leg["asset"] == "OPTION" and str(leg.get("instruction") or "").upper().startswith("SELL"))
+
+
+def _on_margin_position(p: Any) -> bool:
+    asset = str(_get(p, "asset_type") or "").upper()
+    return asset in MARGIN_ASSETS or (asset == "OPTION" and (_num(_get(p, "qty")) or 0.0) < 0)
+
+
 def _soft_flags(facts: Mapping[str, Any], limits: Mapping[str, Any], assets: Iterable[str], capital: float | None,
                 equity: float | None, positions: Sequence[Any], open_orders: Sequence[Any], held: Mapping[str, tuple[float, float]],
                 marks: Mapping[str, float], order_value: float, orders_today: int, replaces_order_id: Any,
@@ -645,9 +658,28 @@ def _soft_flags(facts: Mapping[str, Any], limits: Mapping[str, Any], assets: Ite
         value, _missing = _nodes_value(_get(open_order, "data") or {}, held, marks)
         in_orders += value
     committed = in_positions + in_orders + order_value
+    # bug 1334 (futures): the notional of a future, a CFD or a sold option is not what the account has to hold (the margin is), so with no capital in the desk the ceiling by
+    # the value of the account measures shares, ETFs, crypto and the premium of a bought option, and the broker validates the margin of the rest, as with an order with no price.
+    derivative = any(_on_margin_leg(leg) for leg in facts["opening"])
+    cash_committed = committed
+    if capital is None:
+        cash_committed = (sum(abs(_num(_get(p, "market_value")) or 0.0) for p in positions if not _on_margin_position(p))
+                          + sum(_nodes_value(_get(o, "data") or {}, held, marks)[0] for o in open_orders
+                                if str(_get(o, "status") or "") in OPEN_ORDER_STATUSES
+                                and not (replaces_order_id is not None and str(_get(o, "order_id")) == str(replaces_order_id))
+                                and not any(_on_margin_leg(leg) for n in _nodes(_get(o, "data") or {}) for leg in _legs(n)))
+                          + (0.0 if derivative else order_value))
     numbers.update(committed=committed, capital=capital, in_positions=in_positions, in_open_orders=in_orders)
-    if capital is not None and committed > capital:             # a desk without capital (SPEC-027) has no ceiling of its own
-        flags.append(("capital", t("broker.why.capital", committed=_money(committed), capital=_money(capital))))
+    # bug 1334: a desk without capital (SPEC-027) takes as its ceiling the value of the account that the broker reports (Hokma does not compute it: it reads it).
+    # With neither one there is no ceiling to hold the order to, and an order of an agent is refused (a hard flag, see HARD_FLAGS_PASS in the service).
+    ceiling = capital if capital is not None else (equity if equity is not None and equity > 0 else None)
+    numbers["ceiling"] = ceiling
+    if capital is None and derivative:
+        pass                                                           # futures and options: no ceiling by notional, the broker validates the margin
+    elif ceiling is None:
+        flags.append(("no_capital_base", t("broker.why.no_capital_base")))
+    elif committed > ceiling if capital is not None else cash_committed > ceiling:
+        flags.append(("capital", t("broker.why.capital", committed=_money(committed if capital is not None else cash_committed), capital=_money(ceiling))))
     # what a percent limit is a percent of: the capital of the desk, else the equity of the account. With neither it cannot be
     # measured, and a limit that cannot be measured is not skipped: the order waits for the owner.
     base = capital if capital is not None and capital > 0 else (equity if equity is not None and equity > 0 else None)

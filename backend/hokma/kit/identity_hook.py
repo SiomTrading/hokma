@@ -12,7 +12,7 @@ The model cannot forge it: it does not know the id of a call before it makes it,
 and the hardblock refuse any write there). No hook, no file: the server then acts as the principal of the session, never as what the arguments say.
 
 The hook prints nothing and gives no `permissionDecision`, so the permission flow of the mode and the answer of every other hook are untouched. It fails CLOSED: anything
-unexpected ends with exit code 2. A call without `agent_type` (the main agent) or without a usable `tool_use_id` leaves no file.
+unexpected ends with exit code 2. A call without a usable `tool_use_id` leaves no file. A call without `agent_type` (the main agent) leaves `{"main": true}` (task 3783): it is how a tool knows the call is of the main chat of the owner.
 
 Run it by absolute path with an isolated interpreter (`python -I identity_hook.py --data D --protect P ...`): it uses only the standard library. Its file is among the protected paths:
 the agent cannot edit it nor take its registration out.
@@ -38,15 +38,18 @@ def record(payload: dict, data: str) -> str | None:
     if not isinstance(payload, dict) or not isinstance(payload.get("tool_input"), dict):
         raise ValueError("no tool_input")
     agent, call = payload.get("agent_type"), payload.get("tool_use_id")
-    if not (isinstance(agent, str) and agent.strip() and isinstance(call, str) and _ID.match(call)):
+    if not (isinstance(call, str) and _ID.match(call)):
         return None
+    if agent is not None and not (isinstance(agent, str) and agent.strip()):
+        return None                                                   # a blank or odd agent_type says nothing: no file, so no identity
+    main_chat = agent is None                                         # task 3783: the main agent of the session is said POSITIVELY (its call has no agent_type), so the tools that act as the owner never rely on "no file"
     folder = identity_dir(data)
     os.makedirs(folder, mode=0o700, exist_ok=True)
     sweep(folder)
     final = os.path.join(folder, call + ".json")
     tmp = os.path.join(folder, f".{call}.{os.getpid()}.tmp")
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"agent": agent.strip()}, f)
+        json.dump({"main": True} if main_chat else {"agent": agent.strip()}, f)
     os.replace(tmp, final)
     return final
 

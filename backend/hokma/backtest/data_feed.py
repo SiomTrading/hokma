@@ -23,6 +23,7 @@ import pandas as pd
 from hokma.backtest.catalog import Catalog
 from hokma.data import ohlcv
 from hokma.data.sentinels import DataResult
+from hokma.i18n import both as _t
 from hokma.i18n import t
 from hokma.data.timeframe import SERVED, IntervalError, TimeInterval, bases_for, fold, parse_bar, session_of
 from hokma.quant import limits
@@ -246,8 +247,7 @@ def load_nt8_continuous(root: str, bar: str, *, start: datetime, end: datetime, 
         closes = frame.index.normalize() + pd.Timedelta(days=1) if interval.canonical == "1D" else frame.index + span
         frame = frame[closes <= pd.Timestamp(cut)]
     if len(frame) < MIN_BUILT_BARS:
-        runlog.add(f"Con el rango {joined.used[0]} a {joined.used[1]} solo hay {len(frame)} barras de {interval.canonical}: se necesitan al menos {MIN_BUILT_BARS}. Amplía el rango.",
-                   f"The range {joined.used[0]} to {joined.used[1]} gives only {len(frame)} bars of {interval.canonical}: at least {MIN_BUILT_BARS} are needed. Widen the range.", level="error")
+        runlog.add(*_t("backtest.log.too_few_bars", start=joined.used[0], end=joined.used[1], bars=len(frame), interval=interval.canonical, minimum=MIN_BUILT_BARS), level="error")
         raise _insufficient(interval.canonical, "1m", nt8_history.NT8_NAME, len(frame), f"range {joined.used[0]} to {joined.used[1]}")
     runlog.add(f"Barras de {interval.canonical} para la corrida: {len(frame):,}.".replace(",", "."), f"Bars of {interval.canonical} for the run: {len(frame):,}.")
     warnings = ["continuous_adjusted:difference", f"nt8_continuous:{len(joined.segments)}_contracts",

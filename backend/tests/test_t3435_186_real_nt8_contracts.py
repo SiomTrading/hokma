@@ -17,6 +17,7 @@ from permissions_support import OWNER_NONCE, OWNER_ONCE
 from hokma.backtest import runlog
 from hokma.backtest.runner import Services
 from hokma.core import session
+from hokma import i18n
 from hokma.data import nt8_history
 from hokma.factory import spec as factory_spec
 from hokma.factory.registry import Entry, Registry
@@ -25,6 +26,17 @@ from hokma.rpc.ws import SESSION_TOKEN
 from hokma.verdict import api as verdict_api
 
 pytestmark = requires_engine
+def frag(key: str) -> str:
+    """The longest fixed piece of a Spanish message of the catalog: what a line of the log must carry, without writing the text here."""
+    import re
+
+    return max(re.split(r"\{[a-z_]+\}", i18n.catalog("es")[key]), key=len)
+
+
+def marks_of_adjusted() -> list[str]:
+    return [i18n.catalog("es")[key].split("{")[0] for key in ("backtest.nt8.data_start", "backtest.nt8.data_end", "backtest.nt8.outside")]
+
+
 TOKEN = {"X-Hokma-Token": SESSION_TOKEN}
 OWNER = {**TOKEN, "X-Hokma-Owner": OWNER_NONCE}
 RUN = {"strategy_id": "cross", "version": 1, "instruments": ["CONT:NQ"], "bar": "5m", "start": "2025-01-02", "end": "2026-11-30", "capital_usd": 5000000, "fee_table": "ibkr_futures",
@@ -125,7 +137,7 @@ def test_a_range_outside_the_data_is_brought_inside_and_says_so():
     start, end, notes = nt8_history.effective_range("2024-09-05", "2026-12-10", datetime(2024, 1, 1, tzinfo=utc), datetime(2027, 6, 1, tzinfo=utc))
     assert start.date().isoformat() == "2024-09-04" and end.date().isoformat() == "2026-12-11" and len(notes) == 2
     start, end, notes = nt8_history.effective_range("2024-09-05", "2026-12-10", datetime(2027, 2, 1, tzinfo=utc), datetime(2027, 3, 1, tzinfo=utc))
-    assert end.date().isoformat() == "2026-12-11" and (end - start).days == 28 and "tramo más cercano" in notes[0][0]
+    assert end.date().isoformat() == "2026-12-11" and (end - start).days == 28 and frag("backtest.nt8.outside") in notes[0][0]
     start, end, notes = nt8_history.effective_range("2024-09-05", "2026-12-10", datetime(2025, 2, 1, tzinfo=utc), datetime(2025, 3, 1, tzinfo=utc))
     assert notes == []
 
@@ -152,7 +164,7 @@ def test_the_backtest_of_the_eight_contracts_runs_and_the_log_tells_how(panel):
     assert any("terminado" in line for line in lines)
 
 
-@pytest.mark.parametrize("start,end,adjusted", [("2026-11-02", "2026-11-06", False), ("2026-11-02", "2026-11-04", False), ("2026-11-02", "2027-03-30", False), ("2024-01-01", "2025-02-01", True), ("2026-10-01", "2026-12-30", False),
+@pytest.mark.parametrize("start,end,adjusted", [("2026-11-02", "2026-11-06", False), ("2026-11-02", "2026-11-04", False), ("2026-11-02", "2027-03-30", "clock"), ("2024-01-01", "2025-02-01", True), ("2026-10-01", "2026-12-30", "clock"),
                                                 ("2027-02-01", "2027-03-01", True), ("2020-01-01", "2020-02-01", True)])
 def test_a_short_range_and_a_range_outside_the_data_always_run(panel, start, end, adjusted):
     client, _ = panel
@@ -161,7 +173,11 @@ def test_a_short_range_and_a_range_outside_the_data_always_run(panel, start, end
     assert made.status_code == 200, made.text
     assert made.json()["status"] in DONE, made.text
     joined = "\n".join(log_of(client, token))
-    assert any(mark in joined for mark in ("el rango se ajustó", "tramo más cercano")) is adjusted, joined
+    if adjusted == "clock":                       # the end is cut to today: the range moves only once today is past the day after the last day of the data (2026-12-10)
+        from datetime import date
+
+        adjusted = date.today() > date(2026, 12, 11)
+    assert any(mark in joined for mark in marks_of_adjusted()) is adjusted, joined
 
 
 def test_the_evaluation_of_a_short_run_finishes(panel):
@@ -178,7 +194,7 @@ def test_a_run_that_fails_says_why_in_words_and_returns_the_message(panel):
     made = client.post("/api/verdict/run", headers=OWNER, json={**RUN, "instruments": ["FUT:NQ:2026-12"], "start": "2026-11-02", "end": "2026-11-06", "run_token": "wrong"})
     body = made.json()
     assert body["status"] == "failed" and "wrong_contract" in body["message"] and "opera un contrato distinto" in body["message"]
-    assert any("falló" in line for line in log_of(client, "wrong"))
+    assert any(frag("backtest.log.run_failed") in line for line in log_of(client, "wrong"))
 
 
 # ---- 3. a result is the one of its run -------------------------------------------------------------------------------------------------------------------
@@ -190,7 +206,7 @@ def test_the_optimization_of_other_dates_never_travels_with_a_run(panel):
     assert opt.status_code == 200, opt.text
     found = opt.json()
     assert found["status"] == "done" and found["trials_run"] == 18 and found["best"] is not None
-    assert any("combinaciones" in line for line in log_of(client, "opt")) and any(line.startswith(f"Optimización {found['run_id']} terminada") for line in log_of(client, "opt"))
+    assert any(frag("backtest.log.optimization_start") in line for line in log_of(client, "opt")) and any(line.startswith(i18n.catalog("es")["backtest.log.optimization_done"].split("{")[0] + str(found['run_id'])) for line in log_of(client, "opt"))
     ran = client.post("/api/verdict/run", headers=OWNER, json={**RUN, "start": start, "params": found["best"]["params"], "run_token": "best"}).json()
     done = wait_job(client, client.post("/api/verdict/cross/1/evaluate", headers=TOKEN).json()["job_id"])
     assert done["state"] == "done", done
@@ -209,5 +225,5 @@ def test_everything_is_in_the_independent_log_file_without_secrets(panel):
     body = client.get("/api/verdict/log/file", headers=TOKEN).json()
     assert body["path"].endswith("optimizer.log")
     text_ = "\n".join(body["lines"])
-    assert "REQUEST Backtest" in text_ and "Contratos cosidos (8)" in text_ and "Combinación" in text_ and "wrong_contract" in text_
+    assert "REQUEST Backtest" in text_ and "Contratos cosidos (8)" in text_ and frag("backtest.log.grid_progress") in text_ and "wrong_contract" in text_
     assert "ABC123" not in text_ and "SECRET9" not in text_ and "| full |" in text_

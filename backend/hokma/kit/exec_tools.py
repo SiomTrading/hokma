@@ -1,8 +1,8 @@
 """Tools of execution, contracts and the calendar for the desk agents (SPEC-018, B10).
 
 Every tool validates its sizes before it does anything, takes no path and no pattern from the agent, and runs through the services of `hokma.exec`,
-`hokma.contracts`, `hokma.econ_calendar` and `hokma.scheduler`. An agent proposes (`exec_propose`); it never sends: the order leaves only through
-`hokma.exec.submit`, after the filter and the level of the desk. A desk chief operates only the desk of its own project. Failures are classified
+`hokma.contracts`, `hokma.econ_calendar` and `hokma.scheduler`. An agent places an order with `exec_propose`; the order leaves only through
+`hokma.exec.submit`, after the hard limits of the filter (a desk the owner put in level 2 holds it for his button). A desk chief operates only the desk of its own project. Failures are classified
 (`no_data`, `unavailable`, `stale`, `bad_input`, `blocked`, plus `refused` and `awaiting_owner`)."""
 from __future__ import annotations
 
@@ -82,7 +82,7 @@ def _service_error(exc: Exception) -> ToolError:
     return ToolError("bad_input", str(exc)[:300])
 
 
-@TOOLSET.tool("exec_propose", "Propose an order for your desk. You only propose: the code applies the limits of the committee, and what happens next depends on the autonomy level of the desk (1 only analyzes, 2 asks the owner, 3 sends alone under rules the owner approved). Legs use canonical contract ids (see contract_get). Amounts are numbers or text of numbers. The thesis is required: it travels as the message the owner reads. On a SWO desk an entry may add structure, expiration, net_premium, max_loss_usd and underlying, which are checked against the legs. Never put a size or a stop you did not compute.", {
+@TOOLSET.tool("exec_propose", "Place an order for your desk: the way futures and CFDs go out (shares, ETFs and options also go with order_place). The code applies the hard limits (the orders switch of the broker, the capital of the desk, the stop, the loss of the day, the size) and then the order goes STRAIGHT to the broker with its stop_loss and take_profit, with no approval from the owner: an order that crosses a limit is refused with the reason. Only a desk the owner put in level 2 (\"ask for my approval\") holds it for his button and answers awaiting_owner. Legs use canonical contract ids (see contract_get). Amounts are numbers or text of numbers. The thesis is required: it travels as the message the owner reads. On a SWO desk an entry may add structure, expiration, net_premium, max_loss_usd and underlying, which are checked against the legs. Never put a size or a stop you did not compute.", {
     "desk_id": _i("Desk id."), "proposal": _o("{line, order_type, limit_price?, stop_price?, tif?, stop_loss?, take_profit?, reduce_only?, strategy_key? (default principal; the account is never yours to name), thesis, legs:[{contract_id, side, effect, qty}], SWO only: structure?, expiration?, net_premium?, max_loss_usd?, underlying?}")},
     ["desk_id", "proposal"], writes=True)
 def exec_propose(u, c, a: dict) -> str:

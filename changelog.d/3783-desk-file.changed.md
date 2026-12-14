@@ -1,0 +1,1 @@
+Changed: the CLAUDE.md of the desks you already had says now that the orders of its agents go straight to the broker and are refused only by a hard limit. At the start of the app the two old paragraphs are replaced only where they are intact; what you wrote there stays (task 3783)

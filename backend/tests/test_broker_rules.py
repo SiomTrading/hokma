@@ -92,11 +92,49 @@ def test_a_closing_order_still_asks_when_schwab_asks_for_a_review():
     assert answer["result"] == "needs_owner" and answer["flags"] == ["review"]
 
 
-def test_a_desk_without_capital_has_no_ceiling_but_still_has_the_other_rules():
+def test_a_desk_without_capital_takes_the_value_of_the_account_as_its_ceiling_and_refuses_with_neither():
     huge = preview_body(value=1e9)
-    assert good(capital=None, preview=huge)["result"] == "auto"                       # SPEC-027: the capital is optional
+    assert good(capital=None, equity=50000.0, preview=huge)["flags"] == ["capital"]             # bug 1334: the account value is the ceiling
+    assert good(capital=None, equity=50000.0, preview=preview_body(value=900.0))["result"] == "auto"
+    blind = good(capital=None, equity=None, preview=huge)                                         # neither one: no ceiling to hold the order to
+    assert blind["flags"] == ["no_capital_base"] and blind["result"] == "needs_owner"
+    assert blind["why"] == t("broker.why.no_capital_base")
+    assert good(capital=None, equity=0.0, preview=huge)["flags"] == ["no_capital_base"]
     assert good(capital=100.0, preview=huge)["flags"] == ["capital"]
     assert good(capital=None, preview=huge, desk_status="paused")["code"] == "desk_inactive"
+
+
+def _future_order(qty=1, price="21000.00"):
+    return {"orderStrategyType": "SINGLE", "session": "NORMAL", "duration": "DAY", "orderType": "LIMIT", "price": price,
+            "orderLegCollection": [{"instruction": "BUY", "positionEffect": "OPENING", "quantity": qty,
+                                    "instrument": {"symbol": "FUT:NQ:2026-12", "assetType": "FUTURE", "optionMultiplier": 20}}]}
+
+
+def test_bug_1334_the_ceiling_by_the_account_value_measures_shares_and_never_the_notional_of_a_future():
+    nq = _future_order()                                                                        # 1 NQ: about 420,000 of notional on a 50,000 account
+    assert good(capital=None, equity=50000.0, order=nq, preview=None)["result"] == "auto"
+    assert good(capital=None, equity=None, order=nq, preview=None)["result"] == "auto"           # no value of the account: the broker validates the margin
+    over = good(capital=None, equity=50000.0, preview=preview_body(value=60000.0))              # shares worth more than the account
+    assert over["flags"] == ["capital"]
+    held_future = [position("FUT:NQ:2026-12", long=1, value=420000.0, asset="FUTURE")]
+    assert good(capital=None, equity=50000.0, preview=preview_body(value=900.0), positions=held_future)["result"] == "auto"   # a held future does not count against shares
+    assert good(capital=100.0, order=nq, preview=None)["flags"] == ["capital"]                  # a desk WITH capital keeps its ceiling
+
+
+def test_bug_1334_the_premium_of_a_bought_option_counts_against_the_ceiling_and_a_sold_option_does_not():
+    def option(instruction, price="30.00", qty=10):
+        return {"orderStrategyType": "SINGLE", "session": "NORMAL", "duration": "DAY", "orderType": "LIMIT", "price": price,
+                "orderLegCollection": [{"instruction": instruction, "positionEffect": "OPENING", "quantity": qty,
+                                        "instrument": {"symbol": "SPY   261218C00500000", "assetType": "OPTION", "underlyingSymbol": "SPY", "optionMultiplier": 100}}]}
+
+    bought = good(capital=None, equity=20000.0, order=option("BUY_TO_OPEN"), preview=None)          # 10 x 30 x 100 = 30,000 of premium on a 20,000 account
+    assert bought["flags"] == ["capital"] and bought["numbers"]["order_value"] == 30000.0
+    assert good(capital=None, equity=50000.0, order=option("BUY_TO_OPEN"), preview=None)["result"] == "auto"
+    assert good(capital=None, equity=20000.0, order=option("SELL_TO_OPEN"), preview=None)["result"] == "auto"      # margin: the broker validates it
+    unpriced = option("BUY_TO_OPEN")
+    del unpriced["price"]
+    assert good(capital=None, equity=20000.0, order=unpriced, preview=None, marks={})["flags"] == ["unpriced"]    # no price: it goes, the broker validates
+    assert good(capital=None, equity=None, order=option("BUY_TO_OPEN"), preview=None)["flags"][0] == "no_capital_base"
 
 
 def test_percent_limits_of_a_desk_without_capital_are_measured_on_the_equity_of_the_account_and_never_skipped():
@@ -108,8 +146,7 @@ def test_percent_limits_of_a_desk_without_capital_are_measured_on_the_equity_of_
     assert loss["flags"] == ["max_daily_loss_pct"]
     for equity in (None, 0.0):                                                                                   # nothing to measure against: it fails closed
         blind = good(capital=None, equity=equity, limits=limits)
-        assert blind["result"] == "needs_owner" and blind["flags"] == ["pct_base"] and blind["why"]
-    assert good(capital=None, equity=None)["result"] == "auto"                                                  # no percent limit, nothing to measure
+        assert blind["result"] == "needs_owner" and blind["flags"] == ["no_capital_base", "pct_base"] and blind["why"]
     old = good(capital=10000.0, equity=1.0, preview=preview_body(value=600.0), limits=limits)                  # an old desk keeps its capital as base
     assert old["flags"] == ["max_order_pct"] and old["numbers"]["pct_base"] == 10000.0
     assert good(capital=10000.0, preview=preview_body(value=400.0), limits=limits)["result"] == "auto"

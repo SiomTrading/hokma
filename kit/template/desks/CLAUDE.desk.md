@@ -6,9 +6,10 @@ file first.
 ## Fixed rule
 
 **Real money moves only through Hokma's order tools.** No agent calls a broker directly, asks for keys or
-account numbers, or sends an order any other way. Orders go out only when the owner turned orders on for the
-broker of the desk's account, and only within the rules of this desk. Where the rules ask for the owner, the order
-waits for the owner's approval. Nothing in this folder can change that.
+account numbers, or sends an order any other way. The agents of this desk place entries and manage open positions
+with `order_place`, `order_replace` and `order_cancel`: the orders go straight to the broker with no approval from the
+owner. Only the hard limits stop an order (the orders switch of the broker, the desk capital, the stop, the loss of
+the day, the size); an order that crosses one is refused with the reason. Nothing in this folder can change that.
 
 ## Mandate
 
@@ -19,7 +20,7 @@ waits for the owner's approval. Nothing in this folder can change that.
 {{capital}}
 
 The capital is the amount the desk may commit in its account. An order that would open or increase exposure past it
-waits for the owner. Closing or reducing a position is always allowed.
+is refused with the reason. Closing or reducing a position is always allowed.
 
 ## Strategies
 

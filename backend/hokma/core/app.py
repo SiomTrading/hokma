@@ -71,6 +71,9 @@ def create_app(port: int | None = None, *, lifecycle: Lifecycle | None = None,
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        from hokma.core import loopnoise
+
+        loopnoise.install()                        # task 3779: a socket reset while a transport closes is not an error worth a traceback (always, not only in the real engine)
         if auto_update_check:
             # Task 3288: optional native code (sqlite-vec, the certificate store) is tried in a short child process first;
             # a child that dies leaves that part off and the start goes on. Later starts read the remembered answer.
@@ -95,6 +98,9 @@ def create_app(port: int | None = None, *, lifecycle: Lifecycle | None = None,
                 folder_worker.start_worker(get_db=lambda: app.state.db)   # the Library's single reading thread
                 library_model.downloader().start()  # search model: background, resumable, nothing for the student to do
                 await nt8_bridge.startup()          # NinjaTrader 8 AddOns: opens their own port (47651) and finds out the state of the membership in the background
+                from hokma.desks import service as desks_service
+
+                await asyncio.to_thread(desks_service.refresh_claude_files, app.state.db)    # 1.8.17: the CLAUDE.md of the desks that still say "the order waits for the owner" (only where the old text is intact)
             try:
                 yield
             finally:

@@ -338,8 +338,7 @@ class ConnectionService:
                     if row.kind != IBKR_ID:
                         continue
                     u.broker.archive_broker_accounts(row.id)
-                    if row.config.get("orders_enabled"):
-                        u.broker.set_broker_config(row.id, {**row.config, "orders_enabled": False})
+                    u.broker.set_broker_config(row.id, {**row.config, "orders_enabled": False, "removed": True})     # bug 1321: ensure_broker reads the mark on reconnect
         except Exception as exc:                           # noqa: BLE001
             log.warning("ibkr broker accounts were not archived: %s", type(exc).__name__)
 

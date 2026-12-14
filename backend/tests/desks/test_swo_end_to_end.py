@@ -102,16 +102,16 @@ def test_criterion_2_the_owner_creates_the_desk_with_the_tool_and_an_agent_canno
     assert rows(swo, "SELECT approved_by FROM desk_mandates WHERE desk_id = :d", d=swo.swo_id)[0]["approved_by"] == "owner"
     for agent in (swo.agent, "desk-chief"):
         refused, err = create(call, {"name": "Another desk", "capital": 5000}, style="options_swing", tool="desk_create_swo", agent=agent)
-        assert err and refused["error_code"] == "blocked"
+        assert err and "cannot plan or create desks" in str(refused)                 # the refusal is the text of the tool, not an object with a code
     assert [d["name"] for d in rows(swo, "SELECT name FROM desks WHERE name = 'Another desk'")] == []
     again, err = create(call, {"name": "Options swing", "capital": 5000}, style="options_swing", tool="desk_create_swo")
     assert err and "already exists" in str(again)                                    # a repeated request does not leave two desks
 
 
-def test_criterion_2_N1_the_mesa_only_informs_and_no_order_row_is_written(swo):
+def test_criterion_2_N1_the_mesa_at_level_1_operates_alone_and_the_order_goes_to_the_broker(swo):       # task 3783 (1.8.17)
     out = cycle(swo)
-    assert out["exec_status"] == "analysis_only" and out["rating"] == "APPROVE" and out["proposal_id"] and out["stopped_at"] is None
-    assert rows(swo, "SELECT * FROM broker_orders WHERE action = 'place'") == [] and rows(swo, "SELECT * FROM sim_orders") == []
+    assert out["exec_status"] in ("filled", "sent") and out["rating"] == "APPROVE" and out["proposal_id"] and out["stopped_at"] is None
+    assert len(rows(swo, "SELECT * FROM sim_orders")) == 1
     status, err = call("desk_cycle_status", {"desk_id": swo.swo_id, "run_id": out["run_id"]})
     assert not err and status["cycle"]["trail"][-1] == "close" and status["cycle"]["proposal_ids"] == [out["proposal_id"]]
     latest, err = call("desk_cycle_status", {"desk_id": swo.swo_id})
@@ -138,7 +138,7 @@ def test_criterion_3_N2_the_owner_approves_and_the_fill_happens_in_the_simulated
     assert len(lessons) == 2 and json.loads(lessons[0]["outcome_json"])["entry_price"] == float(fills[0]["price"])   # measured from the real entry fill
 
 
-def test_criterion_4_N3_a_call_inside_the_rules_goes_alone_and_outside_them_asks_the_owner(swo):
+def test_criterion_4_N3_a_call_inside_the_rules_goes_with_the_rule_and_outside_them_goes_alone_too(swo):
     levels.set_level(swo.swo_id, 3, rules={"id": "r1", "max_qty": 50, "symbols": ["OPT:AAPL"]}, who=swo.owner, db=swo.db)
     swo.mark = graph.Mark(price=9.0, at="2099-01-01 00:00:00", horizon_days=5, multiplier=100.0)
     inside = cycle(swo)
@@ -148,8 +148,8 @@ def test_criterion_4_N3_a_call_inside_the_rules_goes_alone_and_outside_them_asks
     levels.set_level(swo.swo_id, 3, rules={"id": "r2", "max_qty": 50, "symbols": ["OPT:MSFT"]}, who=swo.owner, db=swo.db)
     swo.engines = Engines()
     outside = cycle(swo, AS_OF.replace(hour=16))
-    assert outside["exec_status"] == "awaiting_owner"                                         # outside the rules of the owner: it asks him
-    assert len(rows(swo, "SELECT * FROM sim_orders")) == 1                                    # only the order inside the rules ever left
+    assert outside["exec_status"] in ("filled", "sent")                                       # task 3783: outside the rules of level 3 it goes alone too (a hard limit would refuse it)
+    assert len(rows(swo, "SELECT * FROM sim_orders")) == 2
 
 
 def test_criterion_5_premium_selling_is_built_but_the_code_refuses_it_while_no_threshold_exists(swo):

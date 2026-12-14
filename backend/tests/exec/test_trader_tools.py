@@ -93,7 +93,7 @@ def _deliver(r):
 
 def test_OA_51_at_level_1_the_tool_answers_analysis_only_and_at_level_2_awaiting_owner(swo_desk):
     first = _deliver(swo_desk)
-    assert first.status == "analysis_only", first
+    assert first.status in ("filled", "sent"), first                      # task 3783: level 1 goes alone
     levels.set_level(swo_desk.desk_id, 2, who=swo_desk.owner, db=swo_desk.db)
     second = _deliver(swo_desk)
     assert second.status == "awaiting_owner", second
@@ -115,9 +115,9 @@ def test_OA_51_exec_propose_needs_the_thesis_and_checks_the_swo_fields_against_t
             handlers["exec_propose"](desk_id=swo_desk.desk_id, proposal=bad)
         assert exc.value.kind == "bad_input", bad
     ok = handlers["exec_propose"](desk_id=swo_desk.desk_id, proposal=body)
-    assert ok["status"] == "analysis_only"
+    assert ok["status"] in ("filled", "sent")
     status = handlers["exec_status"](proposal_id=ok["proposal_id"])
-    assert status["status"] == "analysis_only"
+    assert status["status"] in ("filled", "sent")
     sheet_out = handlers["contract_get"](symbol=C200)
     assert sheet_out["multiplier"] == "100" and sheet_out["contract_id"] == C200
 

@@ -12,10 +12,10 @@ const hooks = () => ({ phase: vi.fn(), optimized: vi.fn(), ran: vi.fn(), blown: 
 
 describe("Run of 1.8.6", () => {
   it("a run that failed says why and never evaluates an older run", async () => {
-    vi.spyOn(verdictApi, "run").mockResolvedValue({ run_id: 5, status: "failed", message: "La corrida 5 falló" });
+    vi.spyOn(verdictApi, "run").mockResolvedValue({ run_id: 5, status: "failed", message: "Run 5 failed" });
     const evaluate = vi.spyOn(verdictApi, "evaluate");
     const h = hooks();
-    await expect(execute(plan, h)).rejects.toMatchObject({ code: "run_failed", message: "La corrida 5 falló" });
+    await expect(execute(plan, h)).rejects.toMatchObject({ code: "run_failed", message: "Run 5 failed" });
     expect(evaluate).not.toHaveBeenCalled();
     expect(h.ran).not.toHaveBeenCalled();
   });

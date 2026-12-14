@@ -39,7 +39,7 @@ def test_0046_deletes_the_unsent_notices_of_the_data_of_the_broker_and_keeps_the
     con.execute("INSERT INTO telegram_outbox (text, sent_at) VALUES (?, '2026-12-01 10:00:00')", (LOST_ES,))      # one that already went out stays as history
     con.commit()
     con.close()
-    assert migrate().applied == [46]
+    assert migrate().applied[0] == 46                                                   # and the ones that came after it (47: orders default on), applied in order
     con = raw()
     pending = [r[0] for r in con.execute("SELECT text FROM telegram_outbox WHERE sent_at IS NULL ORDER BY id")]
     assert pending == ORDERS                                                            # 500 old notices of data out, the 2 of orders stay

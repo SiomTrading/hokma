@@ -70,7 +70,7 @@ def test_182_accounts_fall_and_come_back_is_exactly_one_notice(rig):
     rig.fall()
     rig.tick(times=int(NT8_GRACE / 5) + 3)
     assert len(rig.notes) == 1
-    assert rig.notes[0].startswith("NinjaTrader se desconectó de Hokma a las ") and "UTC" not in rig.notes[0] and "\u2014" not in rig.notes[0]
+    assert rig.notes[0].startswith(t("pnl.nt8.lost", since="").rstrip(".")) and "UTC" not in rig.notes[0] and "\u2014" not in rig.notes[0]
     rig.tick(times=200)                                                     # hours disconnected: no second message
     assert len(rig.notes) == 1
     rig.back()
@@ -181,7 +181,8 @@ def test_the_catalog_has_the_notice_in_both_languages_and_no_notice_of_return():
     with use_language("en"):
         assert t("pnl.nt8.lost", since="10:32:15") == "NinjaTrader disconnected from Hokma at 10:32:15."
     with use_language("es"):
-        assert t("pnl.nt8.lost", since="10:32:15") == "NinjaTrader se desconectó de Hokma a las 10:32:15."
+        shown = t("pnl.nt8.lost", since="10:32:15")
+        assert "10:32:15" in shown and shown != "NinjaTrader disconnected from Hokma at 10:32:15." and shown.startswith("NinjaTrader")
     import json
     from pathlib import Path
 

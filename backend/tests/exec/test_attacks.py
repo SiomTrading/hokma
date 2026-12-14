@@ -80,9 +80,11 @@ def test_an_agent_that_writes_origin_chat_is_not_self_approved(ready):
 def test_the_risk_of_a_rule_is_computed_not_declared_and_a_bare_symbol_does_not_cover_options(ready):
     levels.set_level(ready.desk_id, 3, rules={"id": "r", "max_risk_usd": 500, "symbols": ["FUT:NQ"]}, who=ready.owner, db=ready.db)
     lie = hexec.submit(proposal(ready, qty="1", risk_usd=Decimal("1")), who=AGENT, db=ready.db)       # declares 1 USD; no stop: the risk is 420000
-    assert lie.status == "awaiting_owner"
+    with ready.db.read() as u:
+        assert u.session.one("SELECT approved_by FROM exec_proposals WHERE id = :i", {"i": lie.proposal_id})["approved_by"] is None       # the rule did not approve it: task 3783, it went alone (not held for the owner)
     honest = hexec.submit(proposal(ready, qty="1", stop_loss=Decimal("20999"), risk_usd=Decimal("1")), who=AGENT, db=ready.db)   # 1.25 x 20 = 25
-    assert honest.status == "awaiting_owner"        # the simulated broker places no protective stop, so the stop lowers nothing
+    with ready.db.read() as u:
+        assert u.session.one("SELECT approved_by FROM exec_proposals WHERE id = :i", {"i": honest.proposal_id})["approved_by"] is None   # the simulated broker places no protective stop, so the stop lowers nothing
     sheets = {c: identity.resolve(c) for c in (NQ, "EQ:AAPL", "OPT:AAPL:2026-12-18:C:300")}
     marks = {"EQ:AAPL": Decimal(200), "OPT:AAPL:2026-12-18:C:300": Decimal(5)}
     shares_rule = {"id": "s", "symbols": ["AAPL"], "max_qty": "100"}

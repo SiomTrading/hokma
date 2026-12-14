@@ -25,7 +25,7 @@ from hokma.contracts.identity import ContractSheet
 from hokma.db import Database, get_database
 from hokma.db.repos.broker import PRINCIPAL
 from hokma.db.timeutil import utcnow
-from hokma.exec import levels, prefilter, ticket
+from hokma.exec import alone, levels, prefilter, ticket
 from hokma.exec.money import ZERO, dec_or_none, text as dtext
 from hokma.exec.proposal import Leg, OrderProposal, ProposalError
 
@@ -75,12 +75,17 @@ def account_lock(account_id: int) -> threading.RLock:
 
 
 def dispatch(broker: Any, account_id: int, action: str, order: Any = None, order_id: Any = None, *,
-             owner: tuple[int | None, str | None] | None = None) -> tuple[dict | None, int, str]:
+             owner: tuple[int | None, str | None] | None = None, context: dict | None = None) -> tuple[dict | None, int, str]:
     """The only call to the order methods of a broker, under the lock of the account. Returns (what the broker answered, HTTP status,
     outcome word). `owner` is the (desk, strategy) the order belongs to: a simulated broker books its fills with it."""
     from hokma.backoffice import desk_owner
 
-    with account_lock(account_id), desk_owner.placing(*(owner or (None, None))):
+    if context is None and owner is not None and owner[0] is not None:
+        # Task 3783: an order of the door of the proposals sent from the process of the chat (the agents of a desk, flatten, the closes) is handed to the server with the
+        # desk it belongs to, and the server repeats the gate (desk active, account of the desk, strategy bound to it, orders switch). No order in it: the limits already ran
+        # here, before the send; a server that gets no context refuses the order (it cannot check it).
+        context = {"desk_id": owner[0], "strategy_key": owner[1], "by_owner": False, "agent": None, "order": None, "order_id": order_id}
+    with account_lock(account_id), desk_owner.placing(*(owner or (None, None)), context=context):
         if action == "place":
             return broker.place_order(account_id, order), 201, "sent"
         if action == "replace":
@@ -318,9 +323,13 @@ def submit(p: OrderProposal, *, who: Any, db: Database | None = None, account_id
     final = result.proposal
     text = ticket.ticket(final, desk_name=desk_name, level=level, contracts=sheets, clamps=result.clamps)
 
-    if p.origin == "desk" and level == 1:
-        return finish("analysis_only", "level_1", ticket.why("level_1"), prefilter_json=detail, clamps=result.clamps, record=False,
-                      proposal=final, ticket_text=text)
+    # Task 3783 (Hokma 1.8.17): Hokma operates alone. The proposal of an agent of a desk goes straight to the broker whatever the level of the desk, and the hard
+    # limits refuse it with their reason; only a desk the owner put in level 2 ("ask for my approval") holds it. Level 1 no longer means "never sends".
+    operates_alone = p.origin == "desk" and level != 2
+    if operates_alone:
+        limit = alone.blocking(result)
+        if limit is not None:
+            return finish("refused", "limit_reached", limit, prefilter_json=detail, clamps=result.clamps, proposal=final, ticket_text=text)
 
     risk = _owner_risk(database, final, sheets, preview, account_id=account.id) if p.origin == "chat" and getattr(who, "owner", False) else None
     risk_why = None if risk is None else owner_risk_why(risk)
@@ -342,6 +351,8 @@ def submit(p: OrderProposal, *, who: Any, db: Database | None = None, account_id
                                                 protective=kind in levels.PROTECTIVE_STOP_KINDS)
         if allowed:
             auto, approver = True, f"rule:{rule_id}"
+    if not auto and operates_alone:                            # no rule of the owner covers it, or the desk is at level 1: it goes alone all the same
+        auto, approver = True, alone.APPROVER
 
     if auto:
         with database.write() as u:

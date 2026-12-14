@@ -149,6 +149,11 @@ def ensure_broker(repo: BrokerRepo, kind: str) -> BrokerRow:
     the new row takes the next free name."""
     for row in repo.list_brokers():
         if row.kind == kind:
+            if row.config.get("removed") is True:
+                # bug 1321: only the removal of the connection marks `removed` (and turns the switch off): connecting it again brings it back with the orders ON,
+                # like any broker that connects, and the mark is cleared. A switch the owner turned off by hand, or accounts archived for another reason, never carry it.
+                config = {k: v for k, v in row.config.items() if k != "removed"}
+                return repo.set_broker_config(row.id, {**config, "orders_enabled": True, ORDERS_DEFAULT_MARK: True})
             if "orders_enabled" not in row.config:
                 return repo.set_broker_config(row.id, {**row.config, "orders_enabled": True, ORDERS_DEFAULT_MARK: True})
             return row

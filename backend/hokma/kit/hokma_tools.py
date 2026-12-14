@@ -74,6 +74,7 @@ class Caller:
 
     def __init__(self, env: dict[str, str] | None = None) -> None:
         env = os.environ if env is None else env
+        self.main_chat = False                  # True only when the hook of this very call said it is the main agent of the owner (see `caller_for`): never from the absence of an agent
         self.agent = env.get("HOKMA_AGENT", "").strip() or None
         self.task_id = int(env["HOKMA_TASK_ID"]) if env.get("HOKMA_TASK_ID", "").isdigit() else None
         self.conversation_id = int(env["HOKMA_CONVERSATION_ID"]) if env.get("HOKMA_CONVERSATION_ID", "").isdigit() else None
@@ -103,21 +104,27 @@ def call_id_of(params: Any) -> str | None:
     return value if isinstance(value, str) and _CALL_ID.match(value) else None
 
 
-def claimed_agent(data: str | None, call_id: str | None) -> str | None:
-    """The agent that the hook left for this call (kit/identity_hook.py), or None. The file is read once and deleted."""
+def _claim(data: str | None, call_id: str | None) -> dict:
+    """The file that the hook left for this call (kit/identity_hook.py), or {}. It is read once and deleted."""
     if not data or not call_id or not _CALL_ID.match(call_id):
-        return None
+        return {}
     path = os.path.join(data, *IDENTITY_DIR, call_id + ".json")
     try:
         with open(path, encoding="utf-8") as f:
-            said = json.load(f).get("agent")
+            said = json.load(f)
     except (OSError, ValueError, AttributeError):
-        return None
+        return {}
     finally:
         try:
             os.unlink(path)
         except OSError:
             pass
+    return said if isinstance(said, dict) else {}
+
+
+def claimed_agent(data: str | None, call_id: str | None) -> str | None:
+    """The agent that the hook left for this call (kit/identity_hook.py), or None. The file is read once and deleted."""
+    said = _claim(data, call_id).get("agent")
     return said.strip() if isinstance(said, str) and said.strip() else None
 
 
@@ -129,7 +136,11 @@ def caller_for(call_id: str | None = None, data: str | None = None, env: dict[st
     fail closed, never the name that came in the arguments (task 3430)."""
     source = os.environ if env is None else env
     caller = Caller(source)
-    slug = claimed_agent(data, call_id)
+    claim = _claim(data, call_id)
+    said = claim.get("agent")
+    slug = said.strip() if isinstance(said, str) and said.strip() else None
+    if source.get(IDENTITY_TRUST_ENV) == "1" and claim.get("main") is True and not slug and caller.agent in (None, "hokma"):
+        caller.main_chat = True                 # task 3783: the hook said, for THIS call, that it comes from the main agent of the session
     if source.get(IDENTITY_TRUST_ENV) != "1" or not slug or slug == caller.agent:
         return caller
     from hokma.db import current_version, get_database
@@ -2076,6 +2087,7 @@ from hokma.kit import backtest_tools as _backtest_tools  # noqa: E402
 from hokma.kit import data_tools as _data_tools  # noqa: E402
 from hokma.kit import desk_tools as _desk_tools  # noqa: E402
 from hokma.kit import exec_tools as _exec_tools  # noqa: E402
+from hokma.kit import account_order_tools as _account_order_tools  # noqa: E402
 from hokma.kit import desk_chief_tools as _desk_chief_tools  # noqa: E402
 from hokma.kit import factory_tools as _factory_tools  # noqa: E402
 from hokma.kit import quant_tools as _quant_tools  # noqa: E402
@@ -2089,6 +2101,8 @@ TOOLS.update(_data_tools.TOOLS)
 NO_UNIT |= set(_quant_tools.TOOLS) | set(_data_tools.TOOLS)
 # Execution, contracts and calendar tools (SPEC-018, B10); the back office tools join in kit/backoffice_tools.py.
 TOOLS.update(_exec_tools.TOOLS)
+TOOLS.update(_account_order_tools.TOOLS)                       # the orders of the owner on an account, with no desk (task 3783)
+NO_UNIT |= set(_account_order_tools.TOOLS)
 TOOLS.update(_backoffice_tools.TOOLS)
 NO_UNIT |= set(_exec_tools.TOOLS) | set(_backoffice_tools.TOOLS)
 # The chief of a desk (SPEC-035, SPEC-036-A1): launch the agents of its desk, its routines, the executor, and the team of the desk.

@@ -17,7 +17,7 @@ from typing import Any
 from hokma.db import Actor, Database, IntegrityViolation, RuleViolation, get_database
 from hokma.db.repos.broker import PRINCIPAL
 from hokma.db.timeutil import from_db_time, utcnow
-from hokma.exec import prefilter, ticket
+from hokma.exec import alone, prefilter, ticket
 from hokma.exec.guards import cooldown as cooldown_guard
 from hokma.exec.proposal import OrderProposal, ProposalError
 from hokma.exec.submit import (SENT_STATUSES, ExecResult, Refusal, account_lock, _insert, _json, _notify, _owner_risk, _record_attempt, dispatch, exits_apart, owner_risk_why,
@@ -137,8 +137,13 @@ def _send_locked(database: Database, row: dict[str, Any], p: OrderProposal, appr
         return _finish(database, row, "refused", "changed_after_approval",
                        "the limits now cut this order, so it is not what was approved; it needs a new proposal", p, account, kind)
     if result.needs_owner and not approver == "owner":
-        return _finish(database, row, "refused", "needs_owner", next((r.why for r in result.results if r.code == "needs_owner"), ""), p, account,
-                       kind)
+        if approver == alone.APPROVER:                       # task 3783: an order that goes alone is stopped only by a hard limit, with its reason
+            limit = alone.blocking(result)
+            if limit is not None:
+                return _finish(database, row, "refused", "limit_reached", limit, p, account, kind)
+        else:
+            return _finish(database, row, "refused", "needs_owner", next((r.why for r in result.results if r.code == "needs_owner"), ""), p, account,
+                           kind)
     if result.closing and kind != "schwab":
         native["reduce_only"] = True                          # a close the guards derived goes out as reduce-only: the broker cuts it to the real position at the fill
     try:

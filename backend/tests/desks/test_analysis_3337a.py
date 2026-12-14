@@ -45,6 +45,24 @@ class Feed:
         return [e["node"] for e in self.events if e["event"] == "step" and e["phase"] == "enter"]
 
 
+@pytest.fixture(autouse=True)
+def fixed_cut(monkeypatch):
+    """The doors of the panel and of the chat start an analysis at the clock of the day; the data of these tests (the event of Sam, 2026-12-03) are written for the cut of AS_OF,
+    so a run that the test does not date itself is dated here. Without it the cut passes the event with the calendar and the report of Sam fails its own check."""
+    real = analysis.start
+
+    def dated(desk_id, symbol, strategy=None, *, as_of=None, **more):
+        return real(desk_id, symbol, strategy, as_of=as_of or AS_OF, **more)
+
+    monkeypatch.setattr(analysis, "start", dated)
+    real_request = analysis.request
+
+    def dated_request(desk_id, symbol, strategy=None, *, as_of=None, **more):
+        return real_request(desk_id, symbol, strategy, as_of=as_of or AS_OF, **more)
+
+    monkeypatch.setattr(analysis, "request", dated_request)
+
+
 @pytest.fixture
 def feed():
     f = Feed()
@@ -148,8 +166,8 @@ def test_the_report_has_the_grade_the_proposal_the_decision_and_one_entry_per_se
     assert [s["state"] for s in full["steps"]] == ["done"] * 8 and full["stopped_at"] is None
     assert full["proposal"]["underlying"] == "AAPL" and full["proposal"]["structure"] and full["proposal"]["net_premium"]
     decision = full["decision"]
-    assert decision["proposal_id"] == out["proposal_id"] and decision["status"] == "analysis_only" and decision["strategy_key"] == "principal"
-    assert decision["account_id"] and decision["pending"] is False and full["exec_status"] == "analysis_only"
+    assert decision["proposal_id"] == out["proposal_id"] and decision["status"] in ("filled", "sent") and decision["strategy_key"] == "principal"
+    assert decision["account_id"] and decision["pending"] is False and full["exec_status"] in ("filled", "sent")        # task 3783: a desk at level 1 operates alone
     by_step = {}
     for seat in full["agents"]:
         assert set(seat) >= {"seat", "name", "role", "step", "status", "summary", "report", "why", "tools"} and seat["status"] in report.STATUSES

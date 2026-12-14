@@ -90,9 +90,9 @@ def test_a_bull_call_spread_goes_through_the_door_as_a_proposal_of_the_desk_and_
     assert stored["origin"] == "desk" and stored["order_type"] == "limit" and stored["limit_price"] == "3.3"
 
 
-def test_at_level_1_the_desk_only_analyzes_and_nothing_waits_for_the_owner(swo):
+def test_at_level_1_the_desk_operates_alone_and_nothing_waits_for_the_owner(swo):       # task 3783 (1.8.17)
     out = propose(swo)
-    assert out["status"] == "analysis_only" and out["code"] == "level_1"
+    assert out["status"] in ("filled", "sent") and out["status"] != "awaiting_owner"
 
 
 def test_a_proposal_never_sends_by_itself_even_when_the_owner_pressed_the_button(swo):

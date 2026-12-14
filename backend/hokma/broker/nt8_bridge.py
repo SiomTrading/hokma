@@ -1474,7 +1474,7 @@ class Nt8Bridge:
 
 class SharedBridge:
     """A bridge of ONLY READS for a process that has no AddOn of its own (the MCP server of the chat): the state the server wrote (nt8_share), as the same Caches the
-    broker reads. A command needs the live socket of the server, so it is refused as ninjatrader_desconectado."""
+    broker reads. A command needs the live socket of the server: the connector of the chat process hands it over (nt8_share.forward); here it is refused as ninjatrader_desconectado."""
 
     def __init__(self, data: dict[str, Any]) -> None:
         teams = [t for t in data.get("teams", []) if isinstance(t, dict)]
@@ -1551,6 +1551,7 @@ async def startup() -> None:
         from hokma.core.config import hokma_data_dir
 
         get_bridge().share_dir = hokma_data_dir()                          # the chat tools run in another process: they read the state from here
+        nt8_share.start_commands(hokma_data_dir())                         # ... and hand their orders here (task 3783)
         await get_bridge().start()
     except Exception as error:                                             # noqa: BLE001
         log.warning("the NinjaTrader AddOn port could not start: %s", type(error).__name__)

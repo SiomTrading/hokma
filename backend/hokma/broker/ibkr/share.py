@@ -319,6 +319,7 @@ def install_reader(candidates) -> SharedSession:
 COMMAND_FOLDER = "ibkr_cmd"
 COMMAND_MAX_AGE = 30.0                 # a request older than this is never run
 COMMAND_WAIT = 30.0                    # how long the chat waits for the server (the connector itself waits up to 20 s for an order)
+DESK_RULE_CODE = "desk_rule_refused"      # the server repeated the rules of the desk and one of them refused (bug 1330)
 COMMAND_METHODS = ("preview_order", "place_order", "replace_order", "cancel_order")
 # Market reads of the chat tools (bug 1332): the bars and the ticks of IBKR are the server's, so `market_quote` and `market_candles` run there through the same
 # code the chart uses and the answer is plain data. They only READ: no account, no order, none of the revalidations of an order.
@@ -329,19 +330,77 @@ REPLAY_TTL = 60.0                      # an id the server already ran is remembe
 REPLAY_MAX = 512
 _executed: dict[str, float] = {}
 _executed_lock = threading.Lock()
+# Bug 1333: the market reads have their own memory of ids, so a burst of reads can never push an order id out of the table (an order that is not remembered could run twice).
+_executed_reads: dict[str, float] = {}
+_executed_reads_lock = threading.Lock()
+READ_TIMEOUT = 20.0                    # a market read that has not answered by then is answered as unavailable (the chat gives up at MARKET_WAIT)
+READ_SLOTS = threading.BoundedSemaphore(8)        # reads running at once; one more is answered "busy" at once, it never waits in front of an order
 
 
-def _first_time(ident: str, now: float) -> bool:
+def _first_time(ident: str, now: float, table: dict[str, float] | None = None, lock: threading.Lock | None = None) -> bool:
     """True the first time an id is seen in the last REPLAY_TTL seconds (and remembers it); False for a repeat (bug 1327)."""
-    with _executed_lock:
-        for old in [i for i, at in _executed.items() if now - at > REPLAY_TTL]:
-            del _executed[old]
-        if ident in _executed:
+    table = _executed if table is None else table
+    with (_executed_lock if lock is None else lock):
+        for old in [i for i, at in table.items() if now - at > REPLAY_TTL]:
+            del table[old]
+        if ident in table:
             return False
-        while len(_executed) >= REPLAY_MAX:
-            del _executed[min(_executed, key=_executed.get)]
-        _executed[ident] = now
+        while len(table) >= REPLAY_MAX:
+            del table[min(table, key=table.get)]
+        table[ident] = now
         return True
+
+
+def _serve_read(spool: Path, data: dict[str, Any], key: bytes, run: Callable[..., Any]) -> None:
+    """A market read (bug 1333) runs in a thread of its own, with a time limit, and answers when it is done: orders and cancellations are never held up by it."""
+    ident = data["id"]
+    state = {"answered": False}
+    gate = threading.Lock()
+
+    def finish(answer: dict[str, Any]) -> None:
+        with gate:
+            if state["answered"]:
+                return
+            state["answered"] = True
+        answer["id"] = ident
+        _put(spool / f"{ident}.res", _signed(json.dumps(answer, default=_to_json, separators=(",", ":")), key))
+
+    slots = READ_SLOTS
+    freed = {"done": False}
+
+    def free_slot() -> bool:
+        """Gives the slot back once, whoever comes first: the thread that ended or the timeout (a read that hangs for ever must not keep its slot for ever)."""
+        with gate:
+            if freed["done"]:
+                return False
+            freed["done"] = True
+        slots.release()
+        return True
+
+    if not slots.acquire(blocking=False):
+        finish({"ok": False, "kind": "connector", "code": external.UNAVAILABLE, "detail": "Hokma is busy with other market reads"})
+        return
+    def timed_out() -> None:
+        finish({"ok": False, "kind": "connector", "code": external.UNAVAILABLE, "detail": "the market read took too long"})
+        if free_slot():
+            log.warning("ibkr market read %s did not end in %.0f s: its slot was freed and its thread is left to end by itself", data.get("method"), READ_TIMEOUT)
+
+    timer = threading.Timer(READ_TIMEOUT, timed_out)
+    timer.daemon = True
+    timer.start()
+
+    def work() -> None:
+        try:
+            context = data.get("context") if isinstance(data.get("context"), dict) else None
+            finish(_answer_of(data["method"], _dec_deep(data["args"]), run, context))
+        except Exception as exc:                                  # noqa: BLE001
+            log.warning("ibkr market read failed in the server: %s", type(exc).__name__)
+            finish({"ok": False, "kind": "connector", "code": "ibkr_command_failed", "detail": "Interactive Brokers could not take the command"})
+        finally:
+            timer.cancel()
+            free_slot()
+
+    threading.Thread(target=work, name="ibkr-market-read", daemon=True).start()
 
 
 def _to_json(value: Any) -> Any:
@@ -388,7 +447,7 @@ def _put(path: Path, text: str) -> None:
     os.replace(temp, path)
 
 
-def forward(method: str, args: tuple, folder: Path | None = None, wait: float = COMMAND_WAIT) -> Any:
+def forward(method: str, args: tuple, folder: Path | None = None, wait: float = COMMAND_WAIT, context: dict | None = None) -> Any:
     """From the process of the chat: run `method` of the connector in the server and return what it returned, or raise what it raised."""
     from hokma.broker.contract import NotSupported
     from hokma.core.config import hokma_data_dir
@@ -402,7 +461,7 @@ def forward(method: str, args: tuple, folder: Path | None = None, wait: float = 
     spool = (folder or hokma_data_dir()) / COMMAND_FOLDER
     ident = uuid.uuid4().hex
     request, answer = spool / f"{ident}.req", spool / f"{ident}.res"
-    _put(request, _signed(json.dumps({"id": ident, "at": time.time(), "method": method, "args": list(args)}, default=_to_json, separators=(",", ":")), key))
+    _put(request, _signed(json.dumps({"id": ident, "at": time.time(), "method": method, "args": list(args), "context": context}, default=_to_json, separators=(",", ":")), key))
     deadline = time.monotonic() + wait
     while time.monotonic() < deadline:
         try:
@@ -434,7 +493,7 @@ def forward(method: str, args: tuple, folder: Path | None = None, wait: float = 
     raise external.ConnectorError(external.UNAVAILABLE, "Hokma did not answer: nothing was sent")
 
 
-def run_on_server(method: str, args: list) -> Any:
+def run_on_server(method: str, args: list, context: dict | None = None) -> Any:
     """In the server: the connector method of the broker that owns the account (`args[0]`), the same one the chat would have run in its own process."""
     if method in MARKET_METHODS:
         from hokma.kit import market_tools
@@ -450,14 +509,24 @@ def run_on_server(method: str, args: list) -> Any:
             raise external.ConnectorError(external.UNAVAILABLE, "the account is not an Interactive Brokers account")
         if method in ("place_order", "replace_order") and (not service.orders_enabled(broker.row) or account.status != "active"):
             raise external.ConnectorError("orders_off", "orders are off for this broker or the account is not active")       # checked again here: the switch may have moved since the chat queued it (bug 1328)
+        if method in ("place_order", "replace_order") and not context:
+            # fail closed: an order that reaches the server with no desk context cannot be checked against the rules of its desk, so it is not sent. A cancellation needs none.
+            log.warning("ibkr command %s refused: it came with no desk context", method)
+            raise external.ConnectorError(DESK_RULE_CODE, "the order came with no context of its desk, so its rules cannot be checked: it was not sent")
+        if method in ("place_order", "replace_order"):
+            # bug 1330: the rules of the desk that the chat ran are repeated here, with what is true now: a desk paused, an account taken out of the desk or bound to another
+            # strategy, a limit crossed by what was sent in between. The refusal goes back to the chat with its reason and nothing reaches IBKR.
+            refusal = service.revalidate_queued(u, broker, account, method.replace("_order", ""), context)
+            if refusal is not None:
+                raise external.ConnectorError(DESK_RULE_CODE, str(refusal.get("why") or refusal.get("code")))
         return getattr(broker, method)(*args)
 
 
-def _answer_of(method: str, args: list, run: Callable[[str, list], Any]) -> dict[str, Any]:
+def _answer_of(method: str, args: list, run: Callable[..., Any], context: dict | None = None) -> dict[str, Any]:
     from hokma.broker.contract import NotSupported
 
     try:
-        return {"ok": True, "result": run(method, args)}
+        return {"ok": True, "result": run(method, args, context) if context else run(method, args)}
     except NotSupported as exc:
         return {"ok": False, "kind": "not_supported", "detail": str(exc)}
     except (LookupError, ValueError) as exc:
@@ -504,10 +573,15 @@ def serve_commands(folder: Path, run: Callable[[str, list], Any] = run_on_server
             if abs(now - float(data.get("at") or 0)) > COMMAND_MAX_AGE:
                 log.warning("ibkr command %s ignored: too old", data["method"])
                 continue
-            if not _first_time(data["id"], now):
+            reading = data["method"] in MARKET_METHODS
+            if not (_first_time(data["id"], now, _executed_reads, _executed_reads_lock) if reading else _first_time(data["id"], now)):
                 log.warning("ibkr command %s ignored: the id was already run", data["method"])
                 continue
-            answer = _answer_of(data["method"], _dec_deep(data["args"]), run)
+            if reading:
+                _serve_read(spool, data, key, run)
+                answered += 1
+                continue
+            answer = _answer_of(data["method"], _dec_deep(data["args"]), run, data.get("context") if isinstance(data.get("context"), dict) else None)
             answer["id"] = data["id"]
             _put(spool / f"{data['id']}.res", _signed(json.dumps(answer, default=_to_json, separators=(",", ":")), key))
             answered += 1

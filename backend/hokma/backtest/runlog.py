@@ -13,6 +13,8 @@ import time
 from collections import deque
 from typing import Any
 
+from hokma.i18n import both as _t
+
 import logging
 import logging.handlers
 import re
@@ -113,27 +115,16 @@ def clear() -> None:
         _LINES.clear()
 
 
-# What each stable code of a failure means for the owner (the cause, in Spanish and English). The detail of the failure goes after it.
-CAUSES = {
-    "stale": ("los datos terminan antes de la fecha pedida", "the data end before the requested date"),
-    "no_data": ("la fuente no tiene barras en ese rango", "the source has no bars in that range"),
-    "insufficient_data": ("hay muy pocas barras para armar ese intervalo; amplía el rango o usa un intervalo menor", "there are too few bars to build that interval; widen the range or use a smaller interval"),
-    "unsupported_bar": ("esta fuente no puede armar ese intervalo de tiempo", "this source cannot build that interval"),
-    "invalid_ohlc": ("hay barras con precios incoherentes", "there are bars with inconsistent prices"),
-    "negative_volume": ("hay barras con volumen negativo", "there are bars with a negative volume"),
-    "wrong_contract": ("la estrategia opera un contrato distinto al de los datos", "the strategy trades a contract other than the one of the data"),
-    "no_valid_trial": ("ninguna combinación dio un resultado válido", "no combination gave a valid result"),
-    "bad_spec": ("la configuración de la corrida no es válida", "the setup of the run is not valid"),
-    "bad_input": ("un dato de la configuración no es válido", "a value of the setup is not valid"),
-    "cancelled": ("la optimización se detuvo a pedido tuyo", "the optimization was stopped at your request"),
-}
+# What each stable code of a failure means for the owner lives in the catalogs, under `backtest.cause.<code>` (the cause, in Spanish and English). The detail of the failure goes after it.
+CODES = ("stale", "no_data", "insufficient_data", "unsupported_bar", "invalid_ohlc", "negative_volume", "wrong_contract", "no_valid_trial", "bad_spec", "bad_input", "cancelled")
 
 
 def explain(code: str, detail: str = "") -> tuple[str, str]:
     """The cause of a failure as a sentence (Spanish, English), with the detail of the engine after it."""
-    es, en = CAUSES.get(code, ("fallo la corrida", "the run failed"))
-    tail = f" Detalle: {detail[:400]}" if detail else ""
-    tail_en = f" Detail: {detail[:400]}" if detail else ""
+    es, en = _t(f"backtest.cause.{code}" if code in CODES else "backtest.cause.default")
+    label_es, label_en = _t("backtest.cause.detail")
+    tail = f" {label_es}: {detail[:400]}" if detail else ""
+    tail_en = f" {label_en}: {detail[:400]}" if detail else ""
     return f"Error ({code}): {es}.{tail}", f"Error ({code}): {en}.{tail_en}"
 
 
