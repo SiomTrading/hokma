@@ -77,7 +77,7 @@ describe("One module with two tabs", () => {
     expect(BUILTIN_SCREENS.strategies).toMatchObject({ titleKey: "screen.strategies", navKey: "nav.strategies" });
     await begin();
     const tabs = screen.getAllByRole("tab");
-    expect(tabs.map((tab) => tab.textContent)).toEqual(["Estrategias", "Optimizador"]);
+    expect(tabs.map((tab) => tab.textContent)).toEqual(["Estrategias", "Optimizador", "En vivo"]);
     expect(tabs[0]).toHaveAttribute("aria-selected", "true");
   });
 

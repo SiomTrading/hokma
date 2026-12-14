@@ -10,6 +10,11 @@
 .strm-layout .dterm-chat { min-height: 0; }
 .strm-tree { grid-column: 1; grid-row: 1; min-height: 0; min-width: 0; overflow: auto; border: 1px solid var(--border); border-radius: var(--r-item, 12px); background: var(--glass-subtle); display: flex; flex-direction: column; }
 .strm-chat-tab { grid-column: 2; grid-row: 1; align-self: start; writing-mode: vertical-rl; padding: 10px 6px; border: 1px solid var(--border); border-radius: var(--r-item, 12px); background: var(--glass-subtle); color: var(--t2); cursor: pointer; font: 600 12px Montserrat, sans-serif; }
+.strm-live-panel { flex: 1; min-height: 0; overflow: auto; padding: 12px; }
+.strm-live { display: flex; flex-direction: column; gap: 10px; }
+.strm-live-row { display: flex; flex-direction: column; gap: 6px; padding: 10px; }
+.strm-live-head { display: flex; align-items: center; gap: 8px; }
+.strm-live-desk { display: flex; align-items: center; gap: 8px; }
 .strm-optimizer { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .strm-optimizer .bt-screen { flex: 1; padding: 0; }
 

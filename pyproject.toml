@@ -1,6 +1,6 @@
 [project]
 name = "hokma"
-version = "1.8.24"
+version = "1.8.25"
 description = "Hokma: installable harness by SiomTrading"
 readme = "README.md"
 requires-python = ">=3.12"

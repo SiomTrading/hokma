@@ -12,13 +12,17 @@ interface Props {
   runs: StrategyRun[];
   /** Called after every change, so the section reads the state again. */
   onChanged: () => void;
+  /** The global zone turns on through its own step (link + account + live); the desk leaves it empty and uses its own door. Turning off is always the same call. */
+  turnOn?: (account: RunAccount) => Promise<unknown>;
+  /** False when the desk does not use the version yet (the global zone offers it): the pill says so. */
+  linked?: boolean;
 }
 
 /**
  * The live switch of one linked version (SPEC-044): one switch per account of the desk. "Linked" (the desk uses the version) is not "Live" (it runs and takes its entries); the kind of
  * the account says whether it is the Sim or a real NinjaTrader account. Only the owner, here. Turning off leaves the position and the orders where they are unless the box is checked.
  */
-export function StrategyRuns({ deskId, registryId, name, accounts, runs, onChanged }: Props) {
+export function StrategyRuns({ deskId, registryId, name, accounts, runs, onChanged, turnOn, linked = true }: Props) {
   const { t } = useI18n();
   const [busy, setBusy] = useState<number | null>(null);
   const [flatten, setFlatten] = useState<Set<number>>(new Set());
@@ -32,7 +36,7 @@ export function StrategyRuns({ deskId, registryId, name, accounts, runs, onChang
     setBusy(account.id);
     setError(null);
     try {
-      if (next) await deskConfigApi.runOn(deskId, registryId, account.id);
+      if (next) await (turnOn ? turnOn(account) : deskConfigApi.runOn(deskId, registryId, account.id));
       else await deskConfigApi.runOff(deskId, registryId, account.id, flatten.has(account.id));
       setFlatten((now) => {
         const copy = new Set(now);
@@ -51,7 +55,7 @@ export function StrategyRuns({ deskId, registryId, name, accounts, runs, onChang
   return (
     <li className="pane desk-run" aria-label={name}>
       <div className="desk-run-head">
-        <Pill tone="acc">{t("desks.run.linked")}</Pill>
+        {linked ? <Pill tone="acc">{t("desks.run.linked")}</Pill> : null}
         {anyLive ? <Pill tone="ok">{t("desks.run.live")}</Pill> : null}
       </div>
       {accounts.length === 0 ? <p className="hint">{t("desks.run.noAccounts")}</p> : null}

@@ -89,6 +89,7 @@ export function StrategiesSection({ deskId }: Props) {
   return (
     <div className="desk-cfg-form">
       <div className="lbl">{t("desks.cfg.strategies.title")}</div>
+      <p className="hint">{t("desks.cfg.strategies.sub")}</p>
       {groups.length === 0 ? <p className="hint">{t("desks.cfg.strategies.empty")}</p> : null}
       {groups.map(({ place, strategies }) => (
         <section key={place} className="desk-strat-group" aria-label={place}>

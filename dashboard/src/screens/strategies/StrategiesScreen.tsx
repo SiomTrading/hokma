@@ -11,6 +11,7 @@ import { readConversation } from "../desks/deskChatApi";
 import { loadChatHidden, loadChatWidth, saveChatHidden, saveChatWidth } from "../desks/terminalPrefs";
 import "../desks/desks.css";
 import "./strategies.css";
+import { LiveStrategies } from "./LiveStrategies";
 import { StrategyTree } from "./StrategyTree";
 import { findStrategy, namesOf, optimizerOf, selOfRegistry, versionOf } from "./treeModel";
 import type { NodeSel } from "./treeModel";
@@ -18,8 +19,8 @@ import type { NodeSel } from "./treeModel";
 /** How often the tree asks the server whether the creator saved something (ms). A new version shows up within this time. */
 export const TREE_POLL_MS = 5000;
 
-type TabId = "strategies" | "optimizer";
-const TABS: TabId[] = ["strategies", "optimizer"];
+type TabId = "strategies" | "optimizer" | "live";
+const TABS: TabId[] = ["strategies", "optimizer", "live"];
 
 interface Loose {
   strategy: string;
@@ -159,6 +160,10 @@ export function StrategiesScreen({ params, active = true, initialTab }: Partial<
               <DeskChat key={bankId ?? "new"} open={openChat} label={label} about={about} onHide={() => showChat(false)} words={words} />
             </>
           )}
+        </div>
+      ) : tab === "live" ? (
+        <div className="strm-live-panel" role="tabpanel" id="strm-panel-live" aria-labelledby="strm-tab-live">
+          <LiveStrategies active={active} />
         </div>
       ) : (
         <div className="strm-optimizer" role="tabpanel" id="strm-panel-optimizer" aria-labelledby="strm-tab-optimizer">

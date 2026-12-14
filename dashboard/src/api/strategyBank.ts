@@ -1,4 +1,5 @@
 import { api } from "./client";
+import type { RunAccount, StrategyRun } from "@/screens/desks/configTypes";
 
 /** One version of a strategy in the tree: what the owner sees is display_name ("Cruce VWAP v2"), never the registry id. */
 export interface TreeVersion {
@@ -58,4 +59,31 @@ export const strategyBankApi = {
   moveStrategy: (bankId: number, folderId: number | null) => api.patch<{ bank_id: number }>(`/api/strategy-bank/${bankId}`, { folder_id: folderId }),
   deleteStrategy: (bankId: number) => api.delete<{ deleted: boolean }>(`/api/strategy-bank/${bankId}`),
   deleteVersion: (bankId: number, version: number) => api.delete<{ strategy_deleted: boolean }>(`/api/strategy-bank/${bankId}/versions/${version}`),
+};
+
+/** A desk where an approved version can run (SPEC-046): its eligible accounts, and whether the desk already uses the version (Vinculada). */
+export interface LiveDesk {
+  desk_id: number;
+  desk_name: string;
+  linked: boolean;
+  accounts: RunAccount[];
+}
+
+/** An approved version with its live state (`GET /api/strategy-bank/live`). `runs` are its switches in every desk. */
+export interface LiveVersion {
+  registry_id: string;
+  bank_id: number;
+  version: number;
+  display_name: string;
+  state: "running" | "off";
+  live: Array<StrategyRun & { desk_name: string }>;
+  runs: Array<StrategyRun & { desk_name: string }>;
+  desks: LiveDesk[];
+}
+
+/** The global zone of the on/off (SPEC-046, option A). Turning on links, binds the account and runs in one step; turning off is the call of the desk (DELETE .../run), the same one. */
+export const strategyLiveApi = {
+  list: async (): Promise<LiveVersion[]> => (await api.get<{ strategies: LiveVersion[] }>("/api/strategy-bank/live")).strategies ?? [],
+  on: (registryId: string, deskId: number, accountId: number) =>
+    api.post<StrategyRun>(`/api/strategy-bank/live/${encodeURIComponent(registryId)}/on`, { desk_id: deskId, account_id: accountId }),
 };

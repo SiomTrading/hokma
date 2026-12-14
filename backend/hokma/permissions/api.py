@@ -30,6 +30,8 @@ restore, empty or delete for good. Errors are `{"detail": {"code", "message"}}`.
     PATCH /api/strategy-bank/{id}                {title?, folder_id?} -> the strategy      (token + owner; folder_id null is "Sin clasificar")
     DELETE /api/strategy-bank/{id}               -> {deleted}                              (token + owner; 409 with the desks while it is on)
     DELETE /api/strategy-bank/{id}/versions/{v}  -> {strategy_deleted}                     (token + owner; 409 with the desks while it is on)
+    GET  /api/strategy-bank/live                 -> {strategies[]}  (the approved versions with their live state and where they can run; read only)
+    POST /api/strategy-bank/live/{registry_id}/on {desk_id, account_id, symbol?, bar?} -> the run  (token + owner; link + account + live, all or nothing)
     POST /api/strategy-bank/conversation        {bank_id?} -> the conversation of "new strategy" or of one strategy (token + owner)
 
 The calls that change something the owner decides (the PUT of the mode, restore, purge and empty of the Trash, the two
@@ -111,6 +113,13 @@ class FolderBody(BaseModel):
 class StrategyPatch(BaseModel):
     title: str | None = Field(default=None, max_length=400)
     folder_id: int | None = Field(default=None, ge=1)
+
+
+class LiveOn(BaseModel):
+    desk_id: Any = None
+    account_id: Any = None
+    symbol: Any = None
+    bar: Any = None
 
 
 class TreeConversation(BaseModel):
@@ -460,6 +469,14 @@ def create_router(engine_getter=None) -> APIRouter:
 
         return _code_call(user_rules.list_code, stage=stage, bank_id=bank_id, limit=200)
 
+    def _desk_call(fn, **kwargs):
+        from hokma.desks.errors import DeskError
+
+        try:
+            return fn(**kwargs)
+        except DeskError as exc:
+            raise HTTPException(status_code=exc.status, detail={"code": exc.code, "message": exc.message, **exc.extra}) from exc
+
     def _bank_call(fn, **kwargs):
         from hokma.factory.bank import BankError
 
@@ -482,6 +499,22 @@ def create_router(engine_getter=None) -> APIRouter:
         from hokma.factory import bank_tree
 
         return _bank_call(bank_tree.tree)
+
+    @router.get("/api/strategy-bank/live")
+    def strategy_bank_live(x_hokma_token: str = Header(default=""), token: str = Query(default="")) -> dict:
+        _auth(x_hokma_token, token)
+        from hokma.desks import strategy_live
+
+        return _desk_call(strategy_live.overview)
+
+    @router.post("/api/strategy-bank/live/{registry_id}/on")
+    def strategy_bank_live_on(registry_id: str, body: LiveOn, x_hokma_token: str = Header(default=""), x_hokma_owner: str = Header(default=""), token: str = Query(default="")) -> dict:
+        """Option A (SPEC-046): link to the desk, bind the account and run, in one step. Only the owner, through the screen. Turning off is DELETE /api/desks/{id}/strategy-versions/{rid}/run."""
+        _auth(x_hokma_token, token)
+        _owner(x_hokma_owner)
+        from hokma.desks import strategy_live
+
+        return _desk_call(strategy_live.turn_on, desk_id=body.desk_id, registry_id=registry_id, account_id=body.account_id, symbol=body.symbol, bar=body.bar)
 
     @router.post("/api/strategy-folders")
     def strategy_folder_create(body: FolderBody, x_hokma_token: str = Header(default=""), x_hokma_owner: str = Header(default=""), token: str = Query(default="")) -> dict:
