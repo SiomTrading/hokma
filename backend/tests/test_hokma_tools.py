@@ -74,7 +74,9 @@ def test_the_server_lists_every_promised_tool_and_nothing_to_approve(db):
                     # SPEC-035 and SPEC-036-A1 (1.5.3): the chief of a desk launches its agents, runs its routines, starts the executor and builds its team
                     "desk_runs_list", "desk_run_update", "desk_run_pause", "desk_run_resume", "desk_run_now", "desk_run_delete", "desk_agent_run", "desk_agent_result", "desk_executor_status", "desk_executor_start", "desk_add_agents", "desk_add_team", "desk_remove_agent",
                     # 1.8.17 (task 3783): the orders of the owner on an account, with no desk
-                    "account_order_place", "account_order_replace", "account_order_cancel", "account_position_close", "account_position_list"}
+                    "account_order_place", "account_order_replace", "account_order_cancel", "account_position_close", "account_position_list",
+                    # 1.8.19 (task 3784): a strategy of a desk that takes its entries by itself
+                    "live_strategy_start", "live_strategy_stop", "live_strategy_list"}
     assert names == promised
     assert not [n for n in names if "approve_decision" in n or "permission" in n or "restore" in n]
     assert all(t["inputSchema"]["additionalProperties"] is False for t in listed)

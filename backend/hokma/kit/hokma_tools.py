@@ -2092,6 +2092,7 @@ from hokma.kit import data_tools as _data_tools  # noqa: E402
 from hokma.kit import desk_tools as _desk_tools  # noqa: E402
 from hokma.kit import exec_tools as _exec_tools  # noqa: E402
 from hokma.kit import account_order_tools as _account_order_tools  # noqa: E402
+from hokma.kit import live_strategy_tools as _live_strategy_tools  # noqa: E402
 from hokma.kit import desk_chief_tools as _desk_chief_tools  # noqa: E402
 from hokma.kit import factory_tools as _factory_tools  # noqa: E402
 from hokma.kit import quant_tools as _quant_tools  # noqa: E402
@@ -2107,6 +2108,8 @@ NO_UNIT |= set(_quant_tools.TOOLS) | set(_data_tools.TOOLS)
 TOOLS.update(_exec_tools.TOOLS)
 TOOLS.update(_account_order_tools.TOOLS)                       # the orders of the owner on an account, with no desk (task 3783)
 NO_UNIT |= set(_account_order_tools.TOOLS)
+TOOLS.update(_live_strategy_tools.TOOLS)                       # a strategy of a desk that takes its entries by itself (task 3784)
+NO_UNIT |= set(_live_strategy_tools.TOOLS)
 TOOLS.update(_backoffice_tools.TOOLS)
 NO_UNIT |= set(_exec_tools.TOOLS) | set(_backoffice_tools.TOOLS)
 # The chief of a desk (SPEC-035, SPEC-036-A1): launch the agents of its desk, its routines, the executor, and the team of the desk.

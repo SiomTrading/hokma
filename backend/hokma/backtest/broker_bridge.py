@@ -31,8 +31,8 @@ _ENGINE_TO_PROPOSAL: dict[str, str | None] = {"market": "market", "limit": "limi
 _INTENT_TO_ENGINE = {"trailing": "trailing_stop"}
 # A bracket (an exit stop and target) and a list of exits are carried by `stop_loss` and `take_profit` of the proposal.
 _LISTS = ("bracket", "oco")
-# The order types each broker kind takes in live: the translation tables of its connector (exec.submit, alpaca, ibkr and crypto take these four).
-_BROKER_TYPES: dict[str, tuple[str, ...]] = {kind: PROPOSAL_TYPES for kind in ("sim", "schwab", "alpaca", "ibkr", "crypto")}
+# The order types each broker kind takes in live: the translation tables of its connector (exec.submit, alpaca, ibkr, crypto and ninjatrader take these four).
+_BROKER_TYPES: dict[str, tuple[str, ...]] = {kind: PROPOSAL_TYPES for kind in ("sim", "schwab", "alpaca", "ibkr", "crypto", "ninjatrader")}
 NO_BRACKET = ("crypto",)                        # a spot account takes no bracket ("a spot account takes no bracket"); IBKR sends the bracket in live
 
 

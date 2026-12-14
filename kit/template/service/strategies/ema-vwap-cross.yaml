@@ -1,0 +1,13 @@
+# EMA crosses the VWAP of the regular session: the strategy that a desk can run live on NinjaTrader (task 3784, Hokma 1.8.19).
+# Long when the EMA of the close crosses above the VWAP, short when it crosses below. Stop 2 ATR, target 2R, 1 contract by default. Entries only in the regular session (09:30 to 16:00 New York).
+- id: ema_vwap_cross
+  kind: strategy
+  class: hokma.factory.strategies.ema_vwap_cross.EmaVwapCross
+  line: DT
+  description: Intraday trend entry. The EMA of the close crosses the VWAP of the regular session; stop at 2 ATR, target at 2R, 1 contract, no adding.
+  params:
+    ema_length: 9
+    atr_length: 14
+    atr_stop: 2.0
+    r_multiple: 2.0
+    qty: 1

@@ -60,6 +60,9 @@ async def on_startup(app: FastAPI) -> None:
     app.state.killswitch = killswitch.KillSwitchTask(app.state.db)          # second line: it closes the day by itself and leaves the monitor's actions alone (idempotent)
     app.state.killswitch.start()
     app.state.live_freeze_task = asyncio.create_task(live.keep_measuring(app))          # SPEC-026: the monitor of the loss of the day, on the data of the broker
+    from hokma.exec import live_strategy
+
+    app.state.live_strategy_task = asyncio.create_task(live_strategy.keep_running(app))          # task 3784: the strategies a desk runs live take their entries at each closed bar
     from hokma.broker import pnl
 
     app.state.broker_pnl_task = asyncio.create_task(pnl.keep_reading(app))          # SPEC-026 v2, 3390e1: the P&L the brokers report, every 5 s
@@ -81,7 +84,7 @@ async def on_shutdown(app: FastAPI) -> None:
     task_ks = getattr(app.state, "killswitch", None)
     if task_ks is not None:
         await task_ks.stop()
-    for name in ("power_task", "backup_task", "telegram_outbox_task", "live_freeze_task", "broker_pnl_task"):
+    for name in ("power_task", "backup_task", "telegram_outbox_task", "live_freeze_task", "broker_pnl_task", "live_strategy_task"):
         task = getattr(app.state, name, None)
         if task is not None:
             task.cancel()
