@@ -1329,6 +1329,8 @@
   "desks.err.draft_used": "Ese borrador ya se usó para crear una mesa. Llama otra vez a desk_dry_run.",
   "desks.err.draft_outdated": "Hay un borrador más nuevo en esta conversación. Crea la mesa con el último que vio el dueño.",
   "desks.err.desk_agent_blocked": "Un agente de una mesa no crea mesas: la crea el dueño.",
+  "desks.err.bad_strategy_run": "No se pudo leer esa orden de la estrategia: faltan datos.",
+  "desks.err.strategy_run_refused": "Esa estrategia no puede correr en esa cuenta ahora.",
   "backtest.log.too_few_bars": "Con el rango {start} a {end} solo hay {bars} barras de {interval}: se necesitan al menos {minimum}. Amplía el rango.",
   "backtest.log.grid_progress": "Combinación {done} de {total} ({minutes} min).",
   "backtest.log.grid_no_processes": "Este sistema no puede iniciar procesos para la grilla: la grilla corre en un solo proceso.",

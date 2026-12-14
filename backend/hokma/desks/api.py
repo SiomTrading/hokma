@@ -12,7 +12,7 @@ from pydantic import BaseModel
 
 from hokma.core.origin import token_matches
 from hokma.db import DbError
-from hokma.desks import budget, company, earnings, option_actions, option_detail, service, strategies, strategy_links
+from hokma.desks import budget, company, earnings, option_actions, option_detail, service, strategies, strategy_links, strategy_runs
 from hokma.desks.swo import analysis
 from hokma.desks.errors import DeskError
 from hokma.i18n import t
@@ -130,6 +130,12 @@ class ConnectionChoice(BaseModel):
     enabled: Any
 
 
+class RunOn(BaseModel):
+    account_id: Any = None
+    symbol: Any = None                  # default NQ
+    bar: Any = None                     # default 5m
+
+
 class NewAnalysis(BaseModel):
     symbol: Any
     strategy: Any = None
@@ -214,6 +220,25 @@ def list_strategy_versions(desk_id: int) -> dict:
 @router.put("/api/desks/{desk_id}/strategy-versions/{registry_id}")
 def set_strategy_version(desk_id: int, registry_id: str, body: ConnectionChoice) -> dict:
     return strategy_links.set_enabled(desk_id, registry_id, body.enabled)
+
+
+# ---- the switch in live of a strategy version, per account (task 3799, SPEC-044): only the owner, through the screen --------------------------------
+
+@router.get("/api/desks/{desk_id}/runs")
+def list_runs(desk_id: int) -> dict:
+    return strategy_runs.runs_of_desk(desk_id)
+
+
+@router.post("/api/desks/{desk_id}/strategy-versions/{registry_id}/run")
+def run_on(desk_id: int, registry_id: str, body: RunOn) -> dict:
+    """Turn the version on in live on an account of the desk. Idempotent. It sends nothing by itself: the engine decides at each closed bar and every order goes through exec.submit."""
+    return strategy_runs.turn_on(desk_id, registry_id, body.account_id, symbol=body.symbol, bar=body.bar)
+
+
+@router.delete("/api/desks/{desk_id}/strategy-versions/{registry_id}/run")
+def run_off(desk_id: int, registry_id: str, account_id: int = Query(...), flatten: bool = Query(False)) -> dict:
+    """Turn it off. By default the position and the working orders stay where they are; `flatten=true` (the owner's box) closes the account after the loop has stopped."""
+    return strategy_runs.turn_off(desk_id, registry_id, account_id, flatten=flatten)
 
 
 # ---- team -----------------------------------------------------------------------------------

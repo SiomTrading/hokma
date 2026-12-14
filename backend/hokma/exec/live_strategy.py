@@ -28,6 +28,7 @@ import pandas as pd
 log = logging.getLogger("hokma.exec.live_strategy")
 
 BROKER_KIND = "ninjatrader"
+LIVE_KINDS = ("ninjatrader", "sim")             # task 3799 (SPEC-044, Hokma 1.8.23): a run goes to the account of NinjaTrader 8 or to the Sim of Hokma; the Sim first, the real one behind the orders switch of its broker
 WARM_DAYS = 7                                   # the window of bars the strategy is replayed over (calendar days): a strategy that keeps a state (a VWAP of the session) needs the bars of the days before
 MAX_BAR_SECONDS = 3600
 LATE_MIN_SECONDS = 120                          # a bar older than this (or half of its length, the longer) when the data reaches Hokma is not traded
@@ -127,8 +128,8 @@ def start(desk_id: Any, strategy_id: Any, account_id: Any, symbol: Any = "NQ", b
             broker, account = service.broker_of(u, desk_id, account_id)
         except BrokerError as exc:
             raise LiveStrategyError(exc.code, "the account is not one of this desk: add it first with desk_add_account") from None
-        if broker.kind != BROKER_KIND:
-            raise LiveStrategyError("not_ninjatrader", "a live strategy trades through an account of SiomTrading Futures (NinjaTrader 8)")
+        if broker.kind not in LIVE_KINDS:
+            raise LiveStrategyError("not_ninjatrader", "a live strategy trades through an account of SiomTrading Futures (NinjaTrader 8) or of the Sim of Hokma")
         if account.status != "active" or not service.orders_enabled(broker.row):
             raise LiveStrategyError("orders_off", "the orders switch of the broker is off or the account is not active: the owner turns it on in Connections, Agents can trade in this account")
     with database.read() as u:
@@ -187,6 +188,9 @@ def stop(run_id: Any = None, desk_id: Any = None, strategy_id: Any = None, *, db
         if row["status"] != "running":
             raise LiveStrategyError("not_running", "that run was already stopped")
         u.session.execute("UPDATE live_strategy_runs SET status = 'stopped', stopped_at = :t, last_event = 'stopped', last_event_at = :t WHERE id = :i", {"i": row["id"], "t": _stamp(_now())})
+        full = u.session.one("SELECT desk_id, strategy_id, account_id FROM live_strategy_runs WHERE id = :i", {"i": row["id"]})
+        u.session.execute("UPDATE desk_strategy_runs SET state = 'stopped', stopped_at = :t, stopped_reason = 'stopped' WHERE desk_id = :d AND registry_id = :s AND account_id = :a AND state = 'running'",
+                          {"t": _stamp(_now()), "d": full["desk_id"], "s": full["strategy_id"], "a": full["account_id"]})          # the owner's switch follows the engine: a restart never revives a run that was stopped (from the chat or the screen)
     _state.pop(int(row["id"]), None)
     return get(int(row["id"]), db=database)
 
@@ -307,7 +311,7 @@ def last_intents(strategy: Any, frame: pd.DataFrame, *, contract_id: str, params
 
 
 def proposals_of(intents: Sequence[Any], *, row: dict[str, Any], line: str, sheet: Any, price: Decimal, equity: Decimal, atr: Decimal | None, held: Decimal,
-                 working: bool, bar_at: datetime) -> tuple[list[Any], list[str]]:
+                 working: bool, bar_at: datetime, broker_kind: str = BROKER_KIND) -> tuple[list[Any], list[str]]:
     """The proposals that go out for the intents of the last bar, and what was left out and why. An entry on the side the account already holds, or while an order of the contract is
     still working, is left out (it never adds and never doubles an entry); a close that goes with an opposite entry leaves first."""
     from hokma.backtest.broker_bridge import to_proposal
@@ -342,7 +346,7 @@ def proposals_of(intents: Sequence[Any], *, row: dict[str, Any], line: str, shee
             if opens and working:
                 notes.append("entry_waits: an order of the contract is still working")
                 continue
-            proposal = to_proposal(part, desk_id=row["desk_id"], line=line, broker_kind=BROKER_KIND, sheet=sheet, price=price, equity=equity, atr=atr, held_qty=held,
+            proposal = to_proposal(part, desk_id=row["desk_id"], line=line, broker_kind=broker_kind, sheet=sheet, price=price, equity=equity, atr=atr, held_qty=held,
                                    created_by=f"strategy:{row['strategy_id']}"[:80])
             out.append(dataclasses.replace(proposal, strategy_key=row["strategy_id"], thesis=f"{row['strategy_id']} live on {row['bar']} bars: signal on the bar of {_stamp(bar_at)} UTC"))
     return out, notes
@@ -367,6 +371,14 @@ def _account_state(database: Any, row: dict[str, Any], contract: str) -> tuple[D
         working = any(o.contract_id == contract and str(o.status or "").upper() not in _DONE for o in (broker.orders(account.id) or ()))
         equity = broker.balance(account.id).equity
     return held, avg, working, None if equity is None else Decimal(repr(float(equity)))
+
+
+def _kind_of(database: Any, row: dict[str, Any]) -> str:
+    """The kind of broker of the account of the run (ninjatrader or sim): the proposal is shaped for the connector that will take it."""
+    from hokma.exec import submit
+
+    with submit.open_broker(database, row["desk_id"], row["account_id"]) as live:
+        return live[0].kind if live[0].kind in LIVE_KINDS else BROKER_KIND
 
 
 def evaluate(row: dict[str, Any], *, db: Any, now: datetime | None = None, loader: Callable[..., Any] | None = None) -> str | None:
@@ -451,7 +463,8 @@ def _decide(row: dict[str, Any], frame: pd.DataFrame, bar_at: datetime, *, span:
     line = submit_module.profile_line(database, row["desk_id"]) or "DT"
     price = Decimal(repr(float(frame["close"].iloc[-1])))
     atr = values.get("atr")
-    proposals, notes = proposals_of(intents, row=row, line=line, sheet=sheet, price=price, equity=equity, atr=None if atr is None else Decimal(repr(atr)), held=held, working=working, bar_at=bar_at)
+    proposals, notes = proposals_of(intents, row=row, line=line, sheet=sheet, price=price, equity=equity, atr=None if atr is None else Decimal(repr(atr)), held=held, working=working, bar_at=bar_at,
+                                    broker_kind=_kind_of(database, row))
     sent, said = 0, list(notes)
     for proposal in proposals:
         with database.read() as u:                                                           # a stop that arrived while the bar was being worked on is respected before each order

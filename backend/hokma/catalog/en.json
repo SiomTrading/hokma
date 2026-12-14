@@ -1329,6 +1329,8 @@
   "desks.err.draft_used": "That draft was already used to create a desk. Call desk_dry_run again.",
   "desks.err.draft_outdated": "A newer draft exists in this conversation. Create the desk with the last draft the owner saw.",
   "desks.err.desk_agent_blocked": "An agent of a desk does not create desks: the owner does.",
+  "desks.err.bad_strategy_run": "The strategy run request is incomplete.",
+  "desks.err.strategy_run_refused": "That strategy cannot run on that account right now.",
   "backtest.log.too_few_bars": "The range {start} to {end} gives only {bars} bars of {interval}: at least {minimum} are needed. Widen the range.",
   "backtest.log.grid_progress": "Combination {done} of {total} ({minutes} min).",
   "backtest.log.grid_no_processes": "This system cannot start processes for the grid: the grid runs in a single process.",

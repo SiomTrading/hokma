@@ -101,6 +101,13 @@
 .desk-cfg-note { max-width: 60ch; }
 .desk-conn-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .desk-conn { display: flex; align-items: center; gap: 12px; padding: 12px; border-radius: 12px; }
+.desk-run { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; margin: -4px 0 0 18px; border-radius: 12px; }
+.desk-run-head { display: flex; gap: 6px; }
+.desk-run-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.desk-run-account { flex: 1 1 140px; min-width: 0; font-weight: 600; }
+.desk-run-state { display: inline-flex; align-items: center; gap: 6px; color: var(--t2); }
+.desk-run-row[data-state="error"] .desk-run-state { color: var(--bad); }
+.desk-run-flatten { display: inline-flex; align-items: center; gap: 6px; color: var(--t3); font-size: 12px; }
 .desk-conn-text { flex: 1; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 @media (max-width: 760px) {
   .desk-cfg { grid-template-columns: 1fr; }

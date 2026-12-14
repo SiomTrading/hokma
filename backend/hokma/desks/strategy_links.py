@@ -54,4 +54,8 @@ def set_enabled(desk_id: int, registry_id: Any, enabled: Any, db: Database | Non
                 s.insert_row("desk_strategy_versions", {"desk_id": desk_id, "registry_id": registry_id, "added_by": "owner"})
         else:
             s.execute("DELETE FROM desk_strategy_versions WHERE desk_id = :d AND registry_id = :r", {"d": desk_id, "r": registry_id})
+    if not enabled:
+        from hokma.desks import strategy_runs
+
+        strategy_runs.turn_off_all(desk_id, registry_id, db=_db(db))          # a version that is not linked any more does not run live: its loops stop (the position stays where it is)
     return {"registry_id": registry_id, "enabled": enabled}

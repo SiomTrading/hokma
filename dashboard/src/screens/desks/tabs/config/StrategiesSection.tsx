@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { ErrorState, Loading, Toggle } from "@/design";
 import { strategyBankApi } from "@/api/strategyBank";
 import type { StrategyTree, TreeStrategy } from "@/api/strategyBank";
+import type { RunAccount, StrategyRun } from "../../configTypes";
+import { StrategyRuns } from "./StrategyRuns";
 import { useI18n } from "@/i18n";
 import { folderName, folderPath } from "../../../strategies/treeModel";
 import { deskConfigApi, failText } from "../../configApi";
@@ -21,6 +23,23 @@ export function StrategiesSection({ deskId }: Props) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [runs, setRuns] = useState<StrategyRun[]>([]);
+  const [accounts, setAccounts] = useState<RunAccount[]>([]);
+
+  const loadRuns = useCallback(() => {
+    deskConfigApi
+      .runs(deskId)
+      .then((body) => {
+        setRuns(body.runs ?? []);
+        setAccounts(body.accounts ?? []);
+      })
+      .catch(() => undefined);
+  }, [deskId]);
+  useEffect(() => {
+    loadRuns();
+    const timer = window.setInterval(loadRuns, 5000);
+    return () => window.clearInterval(timer);
+  }, [loadRuns]);
 
   const load = useCallback(() => {
     setLoadError(null);
@@ -56,6 +75,7 @@ export function StrategiesSection({ deskId }: Props) {
         return next;
       });
       strategyBankApi.tree().then(setTree).catch(() => undefined);
+      loadRuns();
     } catch (cause) {
       setError(failText(cause, t("desks.cfg.error.strategy")));
     } finally {
@@ -81,18 +101,21 @@ export function StrategiesSection({ deskId }: Props) {
                   const id = v.strategy_id as string;
                   const others = v.on_desks.filter((d) => d.desk_id !== deskId);
                   return (
-                    <li key={id} className="pane desk-conn">
-                      <div className="desk-conn-text">
-                        <b>{v.display_name}</b>
-                        {others.length > 0 ? <span className="hint">{t("desks.cfg.strategies.also", { desks: others.map((d) => d.desk_name).join(", ") })}</span> : null}
-                      </div>
-                      <Toggle
-                        checked={on.has(id)}
-                        disabled={busy === id}
-                        label={t("desks.cfg.strategies.use", { name: v.display_name })}
-                        onChange={(next) => void toggle(id, next)}
-                      />
-                    </li>
+                    <Fragment key={id}>
+                      <li className="pane desk-conn">
+                        <div className="desk-conn-text">
+                          <b>{v.display_name}</b>
+                          {others.length > 0 ? <span className="hint">{t("desks.cfg.strategies.also", { desks: others.map((d) => d.desk_name).join(", ") })}</span> : null}
+                        </div>
+                        <Toggle
+                          checked={on.has(id)}
+                          disabled={busy === id}
+                          label={t("desks.cfg.strategies.use", { name: v.display_name })}
+                          onChange={(next) => void toggle(id, next)}
+                        />
+                      </li>
+                      {on.has(id) ? <StrategyRuns deskId={deskId} registryId={id} name={v.display_name} accounts={accounts} runs={runs} onChanged={loadRuns} /> : null}
+                    </Fragment>
                   );
                 }),
             )}
@@ -105,6 +128,7 @@ export function StrategiesSection({ deskId }: Props) {
         </p>
       ) : null}
       <p className="hint desk-cfg-note">{t("desks.cfg.strategies.note")}</p>
+      <p className="hint desk-cfg-note">{t("desks.run.note")}</p>
     </div>
   );
 }

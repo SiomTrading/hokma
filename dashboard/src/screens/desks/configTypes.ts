@@ -30,7 +30,39 @@ export interface DeskStrategyVersion {
   usable: boolean;
 }
 
-/** One provider of `GET /api/desks/{id}/connections`: the global connection plus whether this desk uses it. */
+/** An account of the desk that a strategy can run on (`GET /api/desks/{id}/runs`): `kind` is "sim" or "ninjatrader", `real` is true when it is not the Sim. */
+export interface RunAccount {
+  id: number;
+  name: string;
+  status: string;
+  kind: string;
+  real: boolean;
+  orders_enabled: boolean;
+}
+
+/** The live switch of one version on one account (SPEC-044). `state` is what runs now; the detail is kept here and shown only as a tooltip. */
+export interface StrategyRun {
+  desk_id: number;
+  registry_id: string;
+  account_id: number;
+  account_name?: string | null;
+  broker_kind?: string | null;
+  state: "running" | "stopped" | "error";
+  started_at?: string | null;
+  stopped_at?: string | null;
+  stopped_reason?: string | null;
+  error_detail?: string | null;
+  source?: string;
+  run_id?: number;
+  bar?: string;
+  contract_id?: string;
+  last_bar_at?: string | null;
+  last_event?: string | null;
+  orders_sent?: number;
+  flatten?: { ok: boolean; closed?: unknown[]; error?: string };
+}
+
+/** One provider of `GET /api/desks/{id}/connections`': the global connection plus whether this desk uses it. */
 export interface DeskConnection {
   provider_id: string;
   name: string;

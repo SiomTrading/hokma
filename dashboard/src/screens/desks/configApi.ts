@@ -1,5 +1,5 @@
 import { api, ApiError } from "@/api";
-import type { ActivateResult, DeskConnection, DeskDetail, DeskPatch, DeskStrategyVersion } from "./configTypes";
+import type { ActivateResult, DeskConnection, DeskDetail, DeskPatch, DeskStrategyVersion, RunAccount, StrategyRun } from "./configTypes";
 
 const base = (id: number) => `/api/desks/${id}`;
 
@@ -55,6 +55,14 @@ export const deskConfigApi = {
   /** Turns one exact version on or off in this desk: only the owner, from the screen. */
   setStrategyVersion: (id: number, registryId: string, enabled: boolean) =>
     api.put<unknown>(`${base(id)}/strategy-versions/${encodeURIComponent(registryId)}`, { enabled }),
+  /** The accounts of the desk (with their kind) and the live switches with their state. */
+  runs: (id: number) => api.get<{ runs: StrategyRun[]; accounts: RunAccount[] }>(`${base(id)}/runs`),
+  /** Turns a linked version on in live on one account. Only the owner, from the screen. Sends nothing by itself. */
+  runOn: (id: number, registryId: string, accountId: number) =>
+    api.post<StrategyRun>(`${base(id)}/strategy-versions/${encodeURIComponent(registryId)}/run`, { account_id: accountId }),
+  /** Turns it off. The position and the working orders stay as they are unless `flatten` is true (the owner's box). */
+  runOff: (id: number, registryId: string, accountId: number, flatten: boolean) =>
+    api.delete<StrategyRun>(`${base(id)}/strategy-versions/${encodeURIComponent(registryId)}/run?account_id=${accountId}&flatten=${flatten ? "true" : "false"}`),
   setConnection: (id: number, providerId: string, enabled: boolean) =>
     api.put<unknown>(`${base(id)}/connections/${encodeURIComponent(providerId)}`, { enabled }),
 };

@@ -60,8 +60,13 @@ async def on_startup(app: FastAPI) -> None:
     app.state.killswitch = killswitch.KillSwitchTask(app.state.db)          # second line: it closes the day by itself and leaves the monitor's actions alone (idempotent)
     app.state.killswitch.start()
     app.state.live_freeze_task = asyncio.create_task(live.keep_measuring(app))          # SPEC-026: the monitor of the loss of the day, on the data of the broker
+    from hokma.desks import strategy_runs
     from hokma.exec import live_strategy
 
+    try:                                                           # task 3799: the switches that were running are hooked up again; what cannot be goes to error and the owner is told
+        await asyncio.to_thread(strategy_runs.resume, app.state.db)
+    except Exception:
+        log.exception("could not hook up the live strategies again")
     app.state.live_strategy_task = asyncio.create_task(live_strategy.keep_running(app))          # task 3784: the strategies a desk runs live take their entries at each closed bar
     from hokma.broker import pnl
 

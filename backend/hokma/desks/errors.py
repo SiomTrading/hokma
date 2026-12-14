@@ -62,6 +62,8 @@ _MESSAGES: dict[str, Callable[[], str]] = {
     "draft_used": lambda: t("desks.err.draft_used"),
     "draft_outdated": lambda: t("desks.err.draft_outdated"),
     "desk_agent_blocked": lambda: t("desks.err.desk_agent_blocked"),
+    "bad_strategy_run": lambda: t("desks.err.bad_strategy_run"),
+    "strategy_run_refused": lambda: t("desks.err.strategy_run_refused"),
 }
 
 # Why a desk has no analysis (SPEC-028, delivery 4): the reason shown to the owner instead of the generic message.
@@ -87,5 +89,7 @@ class DeskError(Exception):
             return t("desks.err.analysis_busy_desk" if self.extra.get("scope") == "desk" else "desks.err.analysis_busy_total", limit=self.extra.get("limit"))
         if self.code == "analysis_unavailable" and self.extra.get("reason") in _ANALYSIS_REASONS:
             return _ANALYSIS_REASONS[self.extra["reason"]]()
+        if self.code == "strategy_run_refused" and self.extra.get("text"):
+            return str(self.extra["text"])                       # the reason of the engine, in its words: why that strategy cannot run on that account
         text = _MESSAGES.get(self.code)
         return text() if text else self.code
