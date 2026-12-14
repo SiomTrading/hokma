@@ -8,7 +8,7 @@ import { Markdown } from "./Markdown";
 import type { SearchHit, Topic, TopicSummary } from "./types";
 import "./learn.css";
 
-const FIRST_STEPS = "first-steps";
+const FIRST_TOPIC = "que-es-hokma";
 const MIN_QUERY = 2;
 
 function useDebounced(value: string, ms: number): string {
@@ -40,7 +40,7 @@ function groupBySection(topics: TopicSummary[]): Group[] {
 export function LearnScreen(_props: ScreenProps) {
   const { t, locale } = useI18n();
   const [query, setQuery] = useState("");
-  const [slug, setSlug] = useState<string>(FIRST_STEPS);
+  const [slug, setSlug] = useState<string>(FIRST_TOPIC);
   const [view, setView] = useState<"menu" | "reader">("menu");
   const term = useDebounced(query.trim(), 200);
   const searching = term.length >= MIN_QUERY;
@@ -149,7 +149,7 @@ function Reader({ slug, locale, onBack }: { slug: string; locale: string; onBack
       <Pane style={{ padding: "20px 24px" }} as="section">
         {topic.loading && !topic.data ? <Loading /> : null}
         {topic.error ? <ErrorState message={topic.error.message} onRetry={topic.reload} /> : null}
-        {topic.data ? <Markdown source={topic.data.body} /> : null}
+        {topic.data ? <Markdown source={topic.data.body} locale={locale} /> : null}
       </Pane>
     </section>
   );

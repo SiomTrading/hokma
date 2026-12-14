@@ -245,8 +245,10 @@ def write_topic(root, language, name, text):
 def test_guide_ships_both_languages_with_the_same_topics():
     en = [t.slug for t in content.topics("en")]
     es = [t.slug for t in content.topics("es")]
-    assert en and en == es and en[0] == "first-steps"
+    assert en and en == es and en[:2] == ["que-es-hokma", "first-steps"]
     assert content.get("es", "first-steps").title == "Primeros pasos"
+    assert content.get("es", "que-es-hokma").title == "Qu\u00e9 es Hokma"
+    assert content.get("en", "que-es-hokma").title == "What Hokma is"
 
 
 def test_guide_topics_come_in_the_order_of_the_catalog_with_their_section(client):
@@ -259,7 +261,62 @@ def test_guide_topics_come_in_the_order_of_the_catalog_with_their_section(client
         by_slug = {item["slug"]: item["section"] for item in listed}
         assert by_slug["conectar-ninjatrader"] == by_slug["conectar-interactive-brokers"] == by_slug["conexiones-de-datos"] == "conectar"
         assert by_slug["ips"] == "seguridad" and by_slug["solucion-de-problemas"] == "ayuda"
-        assert len(listed) == 28
+        assert len(listed) == 29
+        assert listed[0] == {"slug": "que-es-hokma", "title": "Qu\u00e9 es Hokma" if lang == "es" else "What Hokma is", "section": "empezar"}
+
+
+def test_guide_first_topic_is_served_and_found_by_search(client):
+    body = client.get("/api/learn/topics/que-es-hokma", params={"lang": "es"}).json()
+    assert body["title"] == "Qu\u00e9 es Hokma" and "fondo de inversi\u00f3n gestionado por IA" in body["body"] and "| --- |" in body["body"]
+    assert "\u2014" not in body["body"] and "No hace" not in body["body"]
+    assert "AI-managed investment fund" in client.get("/api/learn/topics/que-es-hokma", params={"lang": "en"}).json()["body"]
+    assert "que-es-hokma" in [h["slug"] for h in client.get("/api/learn/search", params={"q": "optimizador", "lang": "es"}).json()]
+    assert "que-es-hokma" in [h["slug"] for h in client.get("/api/learn/search", params={"q": "heat map", "lang": "en"}).json()]
+
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 20
+
+
+def write_asset(root, language, name, data=PNG):
+    folder = root / "docs" / "learn" / language / "assets"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / name).write_bytes(data)
+
+
+def test_guide_assets_need_the_token(db):  # noqa: F811
+    assert TestClient(create_app()).get("/api/learn/assets/es/fondo.png").status_code == 401
+
+
+def test_guide_asset_is_served_by_language_with_fallback_and_override(client, env):  # noqa: F811
+    assert client.get("/api/learn/assets/es/fondo.png").status_code == 404
+    write_asset(env / "work", "en", "fondo.png", PNG)
+    served = client.get("/api/learn/assets/es/fondo.png")                       # missing in es: falls back to en
+    assert served.status_code == 200 and served.content == PNG and served.headers["content-type"] == "image/png"
+    write_asset(env / "work", "es", "fondo.png", PNG + b"es")
+    assert client.get("/api/learn/assets/es/fondo.png").content == PNG + b"es"
+    assert client.get("/api/learn/assets/en/fondo.png").content == PNG
+    write_asset(env / "work", "en", "foto.jpg")
+    assert client.get("/api/learn/assets/en/foto.jpg").headers["content-type"] == "image/jpeg"
+    assert client.get("/api/learn/assets/fr/foto.jpg").status_code == 200       # unknown language: english
+
+
+@pytest.mark.parametrize("name", ["logo.svg", "x.html", "x.png.exe", "..%2Fsecret.png", "%2e%2e%2fsecret.png", "Fondo.PNG", "a b.png", ".hidden.png", "dir%2Fx.png", "x"])
+def test_guide_asset_refuses_a_name_that_is_not_a_plain_raster_file(client, env, name):  # noqa: F811
+    write_asset(env / "work", "en", "logo.svg", b"<svg onload=alert(1)>")
+    (env / "work" / "secret.png").write_bytes(PNG)
+    assert client.get(f"/api/learn/assets/en/{name}").status_code == 404
+
+
+def test_guide_asset_never_follows_a_link_and_has_a_size_cap(client, env):  # noqa: F811
+    write_asset(env / "work", "en", "real.png")
+    outside = env / "outside.png"
+    outside.write_bytes(PNG)
+    link = env / "work" / "docs" / "learn" / "en" / "assets" / "link.png"
+    link.symlink_to(outside)
+    assert client.get("/api/learn/assets/en/real.png").status_code == 200
+    assert client.get("/api/learn/assets/en/link.png").status_code == 404
+    write_asset(env / "work", "en", "big.png", b"0" * (content.MAX_ASSET_BYTES + 1))
+    assert client.get("/api/learn/assets/en/big.png").status_code == 404
 
 
 def test_guide_new_connect_topics_have_a_title_and_are_found_by_search(client):
@@ -277,14 +334,17 @@ def test_guide_a_topic_missing_from_the_catalog_goes_last_in_the_fallback_sectio
     listed = client.get("/api/learn/topics", params={"lang": "en"}).json()
     assert [item["slug"] for item in listed[-2:]] == ["otro-doc", "doc-nuevo"]
     assert all(item["section"] == "otros" for item in listed[-2:])
-    assert listed[0]["slug"] == "first-steps"
+    assert listed[0]["slug"] == "que-es-hokma" and listed[1]["slug"] == "first-steps"
     assert content.get("en", "doc-nuevo").section == "otros"
     assert any(h["slug"] == "doc-nuevo" for h in client.get("/api/learn/search", params={"q": "new doc", "lang": "en"}).json())
 
 
 def test_guide_working_folder_overrides_the_app_copy(client, env):  # noqa: F811
     write_topic(env / "work", "es", "01-first-steps.md", "# Mi guia propia\n\ntexto")
-    assert client.get("/api/learn/topics", params={"lang": "es"}).json()[0] == {"slug": "first-steps", "title": "Mi guia propia", "section": "empezar"}
+    assert client.get("/api/learn/topics", params={"lang": "es"}).json()[:2] == [
+        {"slug": "que-es-hokma", "title": "Qu\u00e9 es Hokma", "section": "empezar"},
+        {"slug": "first-steps", "title": "Mi guia propia", "section": "empezar"},
+    ]
     assert client.get("/api/learn/topics/first-steps", params={"lang": "en"}).json()["title"] == "First steps"
     assert client.get("/api/learn/topics/nothing").status_code == 404
     assert client.get("/api/learn/topics/..%2Fx").status_code in (404, 422)

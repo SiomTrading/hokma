@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { getToken } from "@/api";
 import { setLocale } from "@/i18n";
 import { failure, mockApi } from "@/screens/system/testkit";
 import { t } from "@/i18n";
@@ -34,7 +35,7 @@ function homeWords(l: Loc) {
 
 const PROPS = { tabKey: "learn", params: {}, active: true };
 const TOPICS = [
-  { slug: "first-steps", title: "First steps", section: "empezar" },
+  { slug: "que-es-hokma", title: "First steps", section: "empezar" },
   { slug: "chat", title: "Chat", section: "empezar" },
   { slug: "extensions", title: "Extensions", section: "herramientas" },
   { slug: "doc-nuevo", title: "A new doc", section: "otros" },
@@ -45,15 +46,15 @@ const PROGRESS = (done: number) => ({
   total: 3,
   steps: { first_conversation: done >= 1, first_project: done >= 2, first_image: done >= 3 },
 });
-const FIRST = { slug: "first-steps", title: "First steps", body: "# First steps\n\n1. Talk" };
+const FIRST = { slug: "que-es-hokma", title: "First steps", body: "# First steps\n\n1. Talk" };
 
 describe.each([
   ["es", learnWords("es")],
   ["en", learnWords("en")],
 ] as const)("Learn (%s)", (locale, words) => {
-  it("shows the menu grouped by section, opens first-steps in the reader and has no cards", async () => {
+  it("shows the menu grouped by section, opens que-es-hokma in the reader and has no cards", async () => {
     setLocale(locale);
-    mockApi({ "GET /api/learn/topics": TOPICS, "GET /api/learn/topics/first-steps": FIRST });
+    mockApi({ "GET /api/learn/topics": TOPICS, "GET /api/learn/topics/que-es-hokma": FIRST });
     renderWithApp(<LearnScreen {...PROPS} />);
 
     const menu = await screen.findByRole("region", { name: words.topics });
@@ -72,7 +73,7 @@ describe.each([
     setLocale(locale);
     mockApi({
       "GET /api/learn/topics": TOPICS,
-      "GET /api/learn/topics/first-steps": FIRST,
+      "GET /api/learn/topics/que-es-hokma": FIRST,
       "GET /api/learn/topics/extensions": { slug: "extensions", title: "Extensions", body: "# Extensions\n\nTurn a plugin **on** with its switch." },
     });
     const { container } = renderWithApp(<LearnScreen {...PROPS} />);
@@ -91,7 +92,7 @@ describe.each([
 
   it("collapses and expands a section", async () => {
     setLocale(locale);
-    mockApi({ "GET /api/learn/topics": TOPICS, "GET /api/learn/topics/first-steps": FIRST });
+    mockApi({ "GET /api/learn/topics": TOPICS, "GET /api/learn/topics/que-es-hokma": FIRST });
     renderWithApp(<LearnScreen {...PROPS} />);
     const menu = await screen.findByRole("region", { name: words.topics });
     const head = await within(menu).findByRole("button", { name: words.sections[4] });
@@ -106,7 +107,7 @@ describe.each([
     setLocale(locale);
     const calls = mockApi({
       "GET /api/learn/topics": TOPICS,
-      "GET /api/learn/topics/first-steps": FIRST,
+      "GET /api/learn/topics/que-es-hokma": FIRST,
       "GET /api/learn/search": [{ slug: "extensions", title: "Extensions", snippet: "Add a marketplace by link", score: 4 }],
       "GET /api/learn/topics/extensions": { slug: "extensions", title: "Extensions", body: "# Extensions\n\nTurn a plugin **on** with its switch.\n\n<script>alert(1)</script>" },
     });
@@ -127,7 +128,7 @@ describe.each([
 
   it("says so when the search finds nothing", async () => {
     setLocale(locale);
-    mockApi({ "GET /api/learn/topics": TOPICS, "GET /api/learn/topics/first-steps": FIRST, "GET /api/learn/search": [] });
+    mockApi({ "GET /api/learn/topics": TOPICS, "GET /api/learn/topics/que-es-hokma": FIRST, "GET /api/learn/search": [] });
     renderWithApp(<LearnScreen {...PROPS} />);
     await userEvent.type(await screen.findByRole("searchbox", { name: words.search }), "zzzz");
     expect(await screen.findByText(words.none)).toBeInTheDocument();
@@ -136,19 +137,40 @@ describe.each([
 
 describe("Learn errors", () => {
   it("shows the error with retry when a topic cannot be read", async () => {
-    mockApi({ "GET /api/learn/topics": TOPICS, "GET /api/learn/topics/first-steps": failure(404, "That guide topic does not exist.") });
+    mockApi({ "GET /api/learn/topics": TOPICS, "GET /api/learn/topics/que-es-hokma": failure(404, "That guide topic does not exist.") });
     renderWithApp(<LearnScreen {...PROPS} />);
     expect(await screen.findByText("That guide topic does not exist.")).toBeInTheDocument();
   });
 });
 
 describe("Markdown", () => {
-  it("renders text, drops raw HTML and images, and keeps only safe links", () => {
-    renderWithApp(<Markdown source={'Hi <b onclick="x()">bold</b> ![pic](https://example.com/a.png) [ok](https://example.com) [bad](javascript:alert(1))'} />);
+  it("renders text, drops raw HTML and external images, and keeps only safe links", () => {
+    renderWithApp(<Markdown locale="es" source={'Hi <b onclick="x()">bold</b> ![pic](https://example.com/a.png) [ok](https://example.com) [bad](javascript:alert(1))'} />);
     expect(document.querySelector("b")).toBeNull();
     expect(document.querySelector("img")).toBeNull();
     expect(screen.getByRole("link", { name: "ok" })).toHaveAttribute("rel", "noopener noreferrer");
     expect(screen.queryByRole("link", { name: "bad" })).not.toBeInTheDocument();
+  });
+
+  it("renders GitHub tables, task lists and strikethrough", () => {
+    renderWithApp(<Markdown source={"| A | B |\n| --- | --- |\n| one | two |\n\n- [x] done\n\n~~old~~"} />);
+    expect(screen.getByRole("table")).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: "A" })).toBeInTheDocument();
+    expect(screen.getByRole("checkbox")).toBeChecked();
+    expect(document.querySelector("del")?.textContent).toBe("old");
+  });
+
+  it("loads a relative guide image from the api with the token, in the language of the screen", () => {
+    renderWithApp(<Markdown locale="es" source={"![Fondo](assets/fondo.png) ![up](../../x.png) ![abs](/etc/a.png) ![ext](https://example.com/a.png) ![js](javascript:alert(1))"} />);
+    const imgs = document.querySelectorAll("img");
+    expect(imgs).toHaveLength(1);
+    expect(imgs[0]).toHaveAttribute("src", `/api/learn/assets/es/fondo.png?token=${encodeURIComponent(getToken() ?? "")}`);
+    expect(imgs[0]).toHaveAttribute("alt", "Fondo");
+  });
+
+  it("renders no image without a language, and shows no raw HTML image", () => {
+    renderWithApp(<Markdown source={'![Fondo](assets/fondo.png) <img src="assets/x.png">'} />);
+    expect(document.querySelector("img")).toBeNull();
   });
 });
 

@@ -20,11 +20,14 @@ SNIPPET_RADIUS = 70
 MAX_QUERY = 100
 FALLBACK_LANGUAGE = "en"
 LEARN_DIR = "docs/learn"
+ASSET_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,80}\.(png|jpe?g|gif|webp)$")   # no folders, no SVG (it can carry script)
+ASSET_TYPES = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp"}
+MAX_ASSET_BYTES = 2 * 1024 * 1024
 
 # The menu of the guide: sections in display order, each with its topic slugs in order. A slug is the file name without
 # the `NN-` prefix, so it does not change when a file is renumbered. A topic missing here goes to FALLBACK_SECTION.
 SECTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("empezar", ("first-steps", "chat", "voz", "commands-and-shortcuts")),
+    ("empezar", ("que-es-hokma", "first-steps", "chat", "voz", "commands-and-shortcuts")),
     ("trabajo", ("projects", "agents", "tasks", "tareas-programadas", "biblioteca-y-documentos")),
     ("trading", ("desks", "motores", "chart", "fondo-y-mesas", "broker-y-capital")),
     ("conectar", ("conectar-ninjatrader", "conectar-interactive-brokers", "conexiones-de-datos")),
@@ -132,3 +135,23 @@ def search(language: str, query: str) -> list[dict]:
         snippet = " ".join(plain[start:first + SNIPPET_RADIUS * 2].split())
         results.append({"slug": topic.slug, "title": topic.title, "snippet": snippet, "score": score})
     return sorted(results, key=lambda r: (-r["score"], r["title"]))
+
+
+def asset(language: str, name: str) -> tuple[bytes, str] | None:
+    """An image of the guide as (bytes, media type), read from `docs/learn/<language>/assets/<name>` with `safefs`.
+
+    The working folder wins over the app copy; a missing image in the chosen language falls back to English. Only a plain
+    name with a raster extension is accepted: anything else, a missing file, a link or a file over the cap is None."""
+    match = ASSET_NAME.match(name)
+    if not match:
+        return None
+    chosen = language if language in LANGUAGES else FALLBACK_LANGUAGE
+    for lang in dict.fromkeys([chosen, FALLBACK_LANGUAGE]):
+        for root in _roots():
+            try:
+                raw = safefs.read_regular(root, f"{LEARN_DIR}/{lang}/assets/{name}", max_bytes=MAX_ASSET_BYTES)
+            except (safefs.UnsafePath, OSError):
+                continue
+            if raw is not None:
+                return raw, ASSET_TYPES[match.group(1)]
+    return None
