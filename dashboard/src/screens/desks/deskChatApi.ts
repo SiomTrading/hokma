@@ -38,4 +38,11 @@ export const deskChatApi = {
     if (!conversation.id) throw new ApiError(502, "desks.chat.no_conversation", "");
     return conversation;
   },
+  /** A new session of the desk chat: the open one is archived (it stays in the chat list) and a clean one opens with the same chief, model and connection. */
+  newConversation: async (deskId: number): Promise<DeskConversation> => {
+    const body = await api.post<RawConversation>(`/api/desks/${deskId}/conversation/new`, {});
+    const conversation = readConversation(body);
+    if (!conversation.id) throw new ApiError(502, "desks.chat.no_conversation", "");
+    return conversation;
+  },
 };

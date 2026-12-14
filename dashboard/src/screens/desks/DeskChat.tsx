@@ -21,6 +21,7 @@ import { deskAgentsApi, errorCode } from "./agentsApi";
 import { failText } from "./configApi";
 import { BUDGET_EXHAUSTED, deskChatApi } from "./deskChatApi";
 import type { DeskConversation } from "./deskChatApi";
+import { NewSessionConfirm } from "./NewSessionConfirm";
 import { refreshDesks } from "./store";
 import type { DeskSummary } from "./types";
 
@@ -90,7 +91,7 @@ export function DeskChat({ desk, about, open, label, onHide, words }: { desk?: D
   return (
     <Pane className="dterm-chat" aria-label={words?.title ?? t("desks.terminal.chat")}>
       {load.state === "ready" ? (
-        <DeskChatBody key={load.conversation.id} desk={desk} label={label} conversation={load.conversation} about={about} onHide={onHide} words={words} />
+        <DeskChatBody key={load.conversation.id} desk={desk} label={label} conversation={load.conversation} about={about} onHide={onHide} words={words} onNewSession={(conversation) => setLoad({ state: "ready", conversation })} />
       ) : (
         <>
           <div className="dterm-ph">
@@ -118,7 +119,7 @@ function HideButton({ onHide }: { onHide: () => void }) {
   );
 }
 
-function DeskChatBody({ desk, label, conversation, about, onHide, words }: { desk?: DeskSummary; label?: string; conversation: DeskConversation; about?: string; onHide?: () => void; words?: ChatWords }) {
+function DeskChatBody({ desk, label, conversation, about, onHide, words, onNewSession }: { desk?: DeskSummary; label?: string; conversation: DeskConversation; about?: string; onHide?: () => void; words?: ChatWords; onNewSession?: (conversation: DeskConversation) => void }) {
   const { t } = useI18n();
   const shell = useShell();
   const hub = getHub();
@@ -128,6 +129,8 @@ function DeskChatBody({ desk, label, conversation, about, onHide, words }: { des
   const agentsBusy = liveCounts(useActivity(state.id)).agents > 0;
   const [confirmOpus, setConfirmOpus] = useState(false);
   const [refused, setRefused] = useState(false);
+  const [confirmNew, setConfirmNew] = useState(false);
+  const [starting, setStarting] = useState(false);
   const composer = useRef<ComposerHandle>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const stateRef = useRef(state);
@@ -221,6 +224,20 @@ function DeskChatBody({ desk, label, conversation, about, onHide, words }: { des
     else pickModel(model);
   };
 
+  // SPEC-045: only the chat of a desk has it. The old conversation is archived by the server; the new one mounts clean through key={conversation.id}.
+  const startNewSession = () => {
+    if (!desk || !onNewSession) return;
+    setConfirmNew(false);
+    setStarting(true);
+    deskChatApi.newConversation(desk.id).then(
+      (next) => onNewSession(next),
+      (cause) => {
+        setStarting(false);
+        shell.toast({ tone: "bad", text: failText(cause, t("desks.chat.newSession.failed")) });
+      },
+    );
+  };
+
   const exhausted = desk?.budget_state === "exhausted" || refused;
   const pct = desk ? budgetPct(desk) : null;
 
@@ -236,6 +253,11 @@ function DeskChatBody({ desk, label, conversation, about, onHide, words }: { des
           ) : (
             <Pill>{t(`chat.model.${state.model}`)}</Pill>
           )}
+          {hasDesk ? (
+            <button type="button" className="dterm-newsession" disabled={starting} title={t("desks.chat.newSession.hint")} aria-label={t("desks.chat.newSession")} onClick={() => setConfirmNew(true)}>
+              {t("desks.chat.newSession")}
+            </button>
+          ) : null}
           {onHide ? <HideButton onHide={onHide} /> : null}
         </span>
       </div>
@@ -286,6 +308,8 @@ function DeskChatBody({ desk, label, conversation, about, onHide, words }: { des
           host={{ placeholder: words?.placeholder ?? t("desks.chat.placeholder"), label: words?.input ?? t("desks.chat.input"), tierMenuOnly: true }}
         />
       )}
+
+      {confirmNew ? <NewSessionConfirm onCancel={() => setConfirmNew(false)} onConfirm={startNewSession} /> : null}
 
       {confirmOpus ? (
         <OpusConfirm

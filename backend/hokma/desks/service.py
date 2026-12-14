@@ -954,11 +954,33 @@ def remove_agent(desk_id: int, agent_slug: str, db: Database | None = None) -> N
 
 # ---- chat of the desk and connections ------------------------------------------------------
 
+def _create_chief_conversation(u, desk, chief) -> Any:
+    """The one place the conversation of a desk is born: default engine, the chief and its model, fixed project, default connection attached."""
+    from hokma.engine.dbstore import ENGINE_NAME
+
+    default = u.engine_connections.default()
+    conv = u.conversations.create(engine=default.engine if default else ENGINE_NAME, title=desk.name,
+                                  project_id=desk.project_id, model=chief.model,
+                                  agent_slug=chief.agent_slug, project_mode="fixed")
+    if default:
+        u.engine_connections.attach(conv.id, default.id)
+    return conv
+
+
+def _conversation_out(desk, conv, created: bool) -> dict[str, Any]:
+    return {"conversation_id": conv.id, "desk_id": desk.id, "project_id": desk.project_id,
+            "agent_slug": conv.agent_slug, "model": conv.model, "engine": conv.engine, "title": conv.title,
+            "created": created}
+
+
+def _open_chat_of_chief(u, desk, chief) -> list[Any]:
+    return [c for c in u.conversations.list(project_id=desk.project_id, archived=False)
+            if c.agent_slug == chief.agent_slug]
+
+
 def open_conversation(desk_id: int, db: Database | None = None) -> dict[str, Any]:
     """The conversation of the desk: the newest open one with the chief, or a new one. Its model is the chief's model
     on this desk. Messages then go through the normal chat flow."""
-    from hokma.engine.dbstore import ENGINE_NAME
-
     with _db(db).write() as u:
         desk = _desk(u, desk_id)
         if desk.status == "archived":
@@ -966,25 +988,39 @@ def open_conversation(desk_id: int, db: Database | None = None) -> dict[str, Any
         chief = u.desks.chief(desk_id)
         if chief is None:
             raise DeskError("chief_required", 409)
-        found = [c for c in u.conversations.list(project_id=desk.project_id, archived=False)
-                 if c.agent_slug == chief.agent_slug]
+        found = _open_chat_of_chief(u, desk, chief)
         created = not found
         if found:
             conv = found[0]
             if conv.model != chief.model:
                 conv = u.conversations.set_model(conv.id, chief.model)
         else:
-            default = u.engine_connections.default()
-            conv = u.conversations.create(engine=default.engine if default else ENGINE_NAME, title=desk.name,
-                                          project_id=desk.project_id, model=chief.model,
-                                          agent_slug=chief.agent_slug, project_mode="fixed")
-            if default:
-                u.engine_connections.attach(conv.id, default.id)
-        out = {"conversation_id": conv.id, "desk_id": desk.id, "project_id": desk.project_id,
-               "agent_slug": conv.agent_slug, "model": conv.model, "engine": conv.engine, "title": conv.title,
-               "created": created}
+            conv = _create_chief_conversation(u, desk, chief)
+        out = _conversation_out(desk, conv, created)
     ensure_agents_on(out["project_id"], db)
     return out
+
+
+def new_conversation(desk_id: int, db: Database | None = None) -> tuple[dict[str, Any], int | None]:
+    """A new session of the chat of the desk (SPEC-045). The open conversation of the chief is ARCHIVED, never deleted, and a clean one is
+    born through the same creation as the first (same chief, model and connection). Returns the new one and the id of the one archived,
+    or None when there was none. The budget of the desk (`tokens_week`) and the live strategy are not touched here: the API only
+    stops the chat engine of the old conversation."""
+    with _db(db).write() as u:
+        desk = _desk(u, desk_id)
+        if desk.status == "archived":
+            raise DeskError("desk_archived", 409)
+        chief = u.desks.chief(desk_id)
+        if chief is None:
+            raise DeskError("chief_required", 409)
+        found = _open_chat_of_chief(u, desk, chief)
+        old_id = found[0].id if found else None
+        if old_id is not None:
+            u.conversations.archive(old_id, True)
+        conv = _create_chief_conversation(u, desk, chief)
+        out = _conversation_out(desk, conv, True)
+    ensure_agents_on(out["project_id"], db)
+    return out, old_id
 
 
 def _market_service():

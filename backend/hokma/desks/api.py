@@ -3,6 +3,7 @@
 
 Errors carry a stable `code` and a localized `message`, in the same shape as the projects routes.
 """
+import asyncio
 from typing import Any, Callable
 
 from fastapi import APIRouter, Query, Request, Response
@@ -275,6 +276,18 @@ def desk_usage(desk_id: int) -> dict:
 @router.post("/api/desks/{desk_id}/conversation")
 def desk_conversation(desk_id: int) -> dict:
     return service.open_conversation(desk_id)
+
+
+@router.post("/api/desks/{desk_id}/conversation/new")
+async def desk_conversation_new(desk_id: int) -> dict:
+    """Start a new session of the chat of the desk (SPEC-045). The old conversation is archived (it stays in the global chat list) and only
+    its chat engine is stopped, by its conversation id. The live strategy, its runs and the budget of the desk are not touched."""
+    from hokma.engine.api import get_engine
+
+    out, old_id = await asyncio.to_thread(service.new_conversation, desk_id)
+    if old_id is not None:
+        await get_engine().forget(str(old_id))
+    return out
 
 
 # ---- analysis of an asset (SPEC-028, delivery 4). The progress is not here: it goes by the chat socket (`watch_desk`, `engine/engine.py`) ----------
