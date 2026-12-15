@@ -90,18 +90,21 @@ def to_proposal(intent: OrderIntent, *, desk_id: int, line: str, broker_kind: st
         raise BridgeError(f"the {broker_kind} broker takes no stop loss or take profit")
     qty = _quantity(intent, sheet, price, equity, atr)
     entry = intent.limit if intent.limit is not None else price
-    stop_loss = take_profit = risk = None
+    stop_loss = take_profit = risk = stop_loss_dist = take_profit_dist = None
     if intent.has_bracket:
         if sheet is None or entry is None:
             raise BridgeError("a stop loss or take profit needs the contract sheet and the entry price")
         if intent.sl is not None:
             stop_loss = protective_price(intent.sl, side=intent.side, kind="sl", entry=entry, sheet=sheet, atr=atr)
+            stop_loss_dist = abs(stop_loss - entry)        # bug 1345: the distance NinjaTrader uses to place the stop from the real fill
             risk = stop_units(intent.sl, entry=entry, sheet=sheet, atr=atr) * qty * sheet.multiplier
         if intent.tp is not None:
             take_profit = protective_price(intent.tp, side=intent.side, kind="tp", entry=entry, sheet=sheet, atr=atr)
+            take_profit_dist = abs(take_profit - entry)
     leg = Leg(intent.contract_id, intent.side, _effect(intent, qty, held_qty), qty)
     return OrderProposal(desk_id, line, "desk", (leg,), kind, limit_price=intent.limit, stop_price=intent.stop, stop_loss=stop_loss,   # type: ignore[arg-type]
-                         take_profit=take_profit, reduce_only=intent.reduce_only, risk_usd=risk, thesis=intent.tag or "", created_by=created_by)
+                         take_profit=take_profit, stop_loss_dist=stop_loss_dist, take_profit_dist=take_profit_dist,
+                         reduce_only=intent.reduce_only, risk_usd=risk, thesis=intent.tag or "", created_by=created_by)
 
 
 def to_engine_order(proposal: OrderProposal) -> fills.Order:

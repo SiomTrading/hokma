@@ -23,6 +23,7 @@ ORIGINS = ("desk", "chat", "rule")
 TIFS = ("day", "gtc")
 MAX_LEGS = 4
 NOT_HASHED = ("thesis", "decision_id", "created_by")
+INTERNAL_FIELDS = frozenset({"stop_loss_dist", "take_profit_dist"})     # bug 1345: Hokma derives these in to_proposal; a caller never sets them and they are not shown to an agent
 
 
 class ProposalError(ValueError):
@@ -62,6 +63,8 @@ class OrderProposal:
     tif: Literal["day", "gtc"] = "day"
     stop_loss: Decimal | None = None
     take_profit: Decimal | None = None
+    stop_loss_dist: Decimal | None = None       # bug 1345: the protective distance (price points) from the entry when the stop is a strategy bracket
+    take_profit_dist: Decimal | None = None      # NinjaTrader places the exits relative to the real fill from these distances; Hokma reads no live quote to check the side
     reduce_only: bool = False
     risk_usd: Decimal | None = None
     thesis: str = ""
@@ -83,7 +86,7 @@ class OrderProposal:
             raise ProposalError("a contract can appear in only one leg of a proposal")
         if self.order_type not in ORDER_TYPES or self.tif not in TIFS:
             raise ProposalError("order_type or tif is not valid")
-        for name in ("limit_price", "stop_price", "stop_loss", "take_profit", "risk_usd"):
+        for name in ("limit_price", "stop_price", "stop_loss", "take_profit", "risk_usd", "stop_loss_dist", "take_profit_dist"):
             value = getattr(self, name)
             if value is not None and (not isinstance(value, Decimal) or not value.is_finite() or value < 0):
                 raise ProposalError(f"{name} must be a Decimal of zero or more")
@@ -117,15 +120,20 @@ class OrderProposal:
 
     def to_json(self) -> dict[str, Any]:
         """Everything, to be saved: the canonical form plus the thesis, the decision and the author."""
-        return {**self.canonical(), "thesis": self.thesis, "decision_id": self.decision_id, "created_by": self.created_by}
+        return {**self.canonical(), "thesis": self.thesis, "decision_id": self.decision_id, "created_by": self.created_by,
+                "stop_loss_dist": text(self.stop_loss_dist), "take_profit_dist": text(self.take_profit_dist)}
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any], *, desk_id: int | None = None, origin: str | None = None,
-                  created_by: str | None = None) -> "OrderProposal":
+                  created_by: str | None = None, trusted: bool = False) -> "OrderProposal":
         """The schema of a proposal from JSON. An unknown key is refused. `desk_id`, `origin` and `created_by` can be given
-        by the caller (the tool knows them), and then they must not be in the data."""
+        by the caller (the tool knows them), and then they must not be in the data. `trusted` is set ONLY when the data is
+        Hokma's own persisted proposal (reload): an untrusted caller (an agent or the chat) never supplies the protective
+        distance that lets the stop guard skip the quote (bug 1345); it is derived in `to_proposal` and reloaded from here."""
         if not isinstance(data, Mapping):
             raise ProposalError("a proposal is an object")
+        if not trusted and (set(data) & INTERNAL_FIELDS):
+            raise ProposalError("stop_loss_dist and take_profit_dist are set by Hokma, not by the caller")
         allowed = {f.name for f in fields(cls)}
         extra = sorted(set(data) - allowed)
         if extra:
@@ -142,7 +150,7 @@ class OrderProposal:
         try:
             parsed = tuple(_leg(x) for x in legs)
             kwargs: dict[str, Any] = {k: body[k] for k in ("desk_id", "line", "origin", "order_type") if k in body}
-            for name in ("limit_price", "stop_price", "stop_loss", "take_profit", "risk_usd"):
+            for name in ("limit_price", "stop_price", "stop_loss", "take_profit", "risk_usd", "stop_loss_dist", "take_profit_dist"):
                 if body.get(name) is not None:
                     kwargs[name] = dec(body[name], name)
             for name in ("tif", "reduce_only", "thesis", "decision_id", "created_by", "strategy_key"):

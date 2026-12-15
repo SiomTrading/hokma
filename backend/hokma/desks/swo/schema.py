@@ -19,7 +19,7 @@ from typing import Any, Literal, get_args
 
 from hokma.contracts.identity import NoContract, Parsed, parse_canonical
 from hokma.exec.money import MoneyError, dec, dec_or_none, text
-from hokma.exec.proposal import Leg, OrderProposal, ProposalError
+from hokma.exec.proposal import INTERNAL_FIELDS, Leg, OrderProposal, ProposalError
 
 Structure = Literal["long_call", "long_put", "debit_call_spread", "debit_put_spread", "short_put", "short_call", "credit_call_spread",
                     "credit_put_spread", "iron_condor", "short_straddle", "short_strangle", "covered_call", "cash_secured_put", "iron_butterfly", "protective_put"]
@@ -29,7 +29,7 @@ CREDIT_STRUCTURES = frozenset(STRUCTURES) - DEBIT_STRUCTURES
 UNBOUNDED_LOSS = frozenset({"short_call", "short_straddle", "short_strangle"})
 SHARES_PER_OPTION = 100                  # the shares a standard listed option covers (a covered call holds this many per call)
 SWO_KEYS = ("structure", "expiration", "net_premium", "max_loss_usd", "underlying")
-BASE_KEYS = frozenset(f.name for f in fields(OrderProposal))
+BASE_KEYS = frozenset(f.name for f in fields(OrderProposal)) - INTERNAL_FIELDS     # the internal fields are Hokma's, not part of the order an agent writes
 
 BASE_DESCRIPTIONS: Mapping[str, str] = {
     "desk_id": "The desk this proposal is for. Never write it: the tool sets it from your own desk.",
@@ -94,6 +94,8 @@ class SWOProposal(OrderProposal):                 # SPEC-018 4.2
         """The description of every field, the ones that instruct the model. A field without one is a defect (the test checks)."""
         out: dict[str, str] = {}
         for f in fields(cls):
+            if f.name in INTERNAL_FIELDS:                 # bug 1345: never shown to the model; Hokma sets it, not the agent
+                continue
             out[f.name] = f.metadata.get("description") or BASE_DESCRIPTIONS.get(f.name, "")
         return out
 

@@ -25,7 +25,7 @@ from hokma.db.timeutil import utcnow
 from hokma.exec.money import ZERO, MoneyError, dec, dec_or_none, text
 
 KIND = "sim"
-ORDER_KEYS = {"fingerprint", "type", "tif", "limit_price", "stop_price", "stop_loss", "take_profit", "reduce_only", "legs"}
+ORDER_KEYS = {"fingerprint", "type", "tif", "limit_price", "stop_price", "stop_loss", "take_profit", "stop_loss_dist", "take_profit_dist", "reduce_only", "legs"}
 LEG_KEYS = {"contract_id", "symbol", "side", "effect", "qty", "multiplier", "tick_size", "asset_type"}
 
 

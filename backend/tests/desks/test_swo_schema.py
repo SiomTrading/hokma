@@ -136,7 +136,7 @@ def test_TA_36_unknown_keys_are_refused_and_the_dict_round_trips():
 
 def test_TA_36_every_field_has_a_description_that_instructs_the_model():
     descriptions = SWOProposal.field_descriptions()
-    assert set(descriptions) == {f.name for f in dataclasses.fields(SWOProposal)}
+    assert set(descriptions) == {f.name for f in dataclasses.fields(SWOProposal)} - schema.INTERNAL_FIELDS   # the internal bracket distances are Hokma's, never shown to the model (bug 1345)
     for name, text in descriptions.items():
         assert len(text) >= 40, name
     for name in ("stop_loss", "take_profit", "risk_usd", "desk_id", "line", "origin", "created_by"):

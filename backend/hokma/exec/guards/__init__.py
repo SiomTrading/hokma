@@ -50,6 +50,7 @@ class GuardContext:
     preview: Any = None
     open_orders: tuple[Any, ...] = ()
     orders_today: int = 0
+    broker_kind: str | None = None             # the kind of the broker the order goes to (bug 1345: the stop guard trusts a NinjaTrader bracket distance)
 
     def __post_init__(self) -> None:
         for name in ("contracts", "limits", "marks", "state"):

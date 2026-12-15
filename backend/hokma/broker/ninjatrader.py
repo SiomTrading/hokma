@@ -212,7 +212,8 @@ class NinjaTraderBroker(ExternalBroker):
         self._needs_snapshot(name, parsed)
         body: dict[str, Any] = {"account": name, "instrument": leg.symbol, "side": leg.side, "type": parsed.type, "qty": _qty(qty), "tif": parsed.tif,
                                 "client_tag": ("hk-" + (parsed.fingerprint or uuid.uuid4().hex))[:48]}
-        for key, value in (("limit", parsed.limit_price), ("stop", parsed.stop_price), ("stop_loss", parsed.stop_loss), ("take_profit", parsed.take_profit)):
+        for key, value in (("limit", parsed.limit_price), ("stop", parsed.stop_price), ("stop_loss", parsed.stop_loss), ("take_profit", parsed.take_profit),
+                           ("stop_loss_dist", parsed.stop_loss_dist), ("take_profit_dist", parsed.take_profit_dist)):   # bug 1345: the AddOn places the exits at fill +/- the distance
             if value is not None:
                 body[key] = float(value)
         return self._result(name, self.bridge().command("place", body))

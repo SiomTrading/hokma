@@ -177,7 +177,7 @@ def load_context(desk_id: int, p: OrderProposal, *, db: Database | None = None, 
         proposal=p, contracts=contract_sheets, positions=positions, book=book, limits=limits, level=level,
         windows=event_windows.windows(desk_id, at=now, limits=limits, db=database), now=now, desk_id=desk_id, assets=assets, capital=capital,
         desk_status=status, marks=marks, state={**_state(desk_id, database), **({"marks:source": tuple(price_notes)} if price_notes else {}), **({"account:day_closed": day_closed} if day_closed else {}), **live_state},
-        orders_enabled=enabled, account_ok=account_ok, preview=preview, open_orders=open_orders, orders_today=today)
+        orders_enabled=enabled, account_ok=account_ok, preview=preview, open_orders=open_orders, orders_today=today, broker_kind=broker_kind)
 
 
 def clip_reduce_only(p: OrderProposal, positions: tuple[Any, ...], open_orders: tuple[Any, ...] = ()) -> tuple[OrderProposal | None, list[dict[str, Any]]]:

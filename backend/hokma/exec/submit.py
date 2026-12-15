@@ -184,7 +184,8 @@ def to_native(p: OrderProposal, sheets: dict[str, ContractSheet], kind: str) -> 
                     "childOrderStrategies": [exits[0] if len(exits) == 1 else {"orderStrategyType": "OCO", "childOrderStrategies": exits}]}
         return main
     return {"fingerprint": p.fingerprint(), "type": p.order_type, "tif": p.tif, "limit_price": dtext(p.limit_price),
-            "stop_price": dtext(p.stop_price), "stop_loss": dtext(p.stop_loss), "take_profit": dtext(p.take_profit), "reduce_only": p.reduce_only,
+            "stop_price": dtext(p.stop_price), "stop_loss": dtext(p.stop_loss), "take_profit": dtext(p.take_profit),
+            "stop_loss_dist": dtext(p.stop_loss_dist), "take_profit_dist": dtext(p.take_profit_dist), "reduce_only": p.reduce_only,
             "legs": [{"contract_id": g.contract_id, "symbol": _provider_symbol(g.contract_id, kind), "side": g.side, "effect": g.effect,
                       "qty": dtext(g.qty), "multiplier": dtext(sheets[g.contract_id].multiplier), "tick_size": dtext(sheets[g.contract_id].tick_size),
                       "asset_type": sheets[g.contract_id].asset_type}
@@ -421,7 +422,7 @@ def _pending_owner_orders(database: Database, desk_id: int, exclude_id: int | No
     out = []
     for row in rows:
         try:
-            out.append(OrderProposal.from_dict(json.loads(row["proposal_json"])))
+            out.append(OrderProposal.from_dict(json.loads(row["proposal_json"]), trusted=True))
         except (ValueError, ProposalError):
             continue
     return out
@@ -473,7 +474,7 @@ def _sent_unfilled_orders(database: Database, desk_id: int, open_orders: Sequenc
         if order is None:
             continue
         try:
-            left = _unfilled(OrderProposal.from_dict(json.loads(row["proposal_json"])), order)
+            left = _unfilled(OrderProposal.from_dict(json.loads(row["proposal_json"]), trusted=True), order)
         except (ValueError, ProposalError):
             continue
         if left is not None:

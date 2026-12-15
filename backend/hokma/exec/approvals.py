@@ -65,7 +65,7 @@ def send_approved(proposal_id: int, *, db: Database | None = None, auto_by: str 
     if claimed != 1:
         return _result(row, "refused", "already_sent", ticket.why("already_sent"))
     try:
-        p = OrderProposal.from_dict(json.loads(row["proposal_json"]))
+        p = OrderProposal.from_dict(json.loads(row["proposal_json"]), trusted=True)
     except (ValueError, ProposalError):
         return _refuse_tampered(database, row)
     approved = row["approved_fingerprint"]
@@ -264,7 +264,7 @@ def approve(proposal_id: int, *, who: Any, db: Database | None = None, scope: st
             u.session.execute("UPDATE exec_proposals SET approved_fingerprint = fingerprint, approved_by = 'owner', updated_at = :t "
                               "WHERE id = :i AND status = 'awaiting_owner'", {"i": proposal_id, "t": utcnow()})
             if notice is not None and scope == "day":
-                p = OrderProposal.from_dict(json.loads(row["proposal_json"]))
+                p = OrderProposal.from_dict(json.loads(row["proposal_json"]), trusted=True)
                 until = notices.session_end([leg.contract_id for leg in p.legs])
                 notices.grant_day(u, desk_id=row["desk_id"], account_id=row["account_id"], rules=notice.get("rules", []), proposal_id=proposal_id, until=until)
                 _notify(u, t("exec.notice.followed_day", rules=", ".join(notice.get("rules", [])), until=until.strftime("%Y-%m-%d %H:%M UTC")))
@@ -278,7 +278,7 @@ def _answer_needs_account(database: Database, row: dict[str, Any], decision: Any
     through the door again by that account; if not it stays `needs_account`, never approved and never sent."""
     from hokma.broker.service import BrokerError, resolve_account
 
-    p = OrderProposal.from_dict(json.loads(row["proposal_json"]))
+    p = OrderProposal.from_dict(json.loads(row["proposal_json"]), trusted=True)
     with database.read() as u:
         found = resolve_account(u, row["desk_id"], p.strategy_key)
     if found.account is None:
@@ -320,7 +320,7 @@ def choose_account(proposal_id: int, account_id: int, *, who: Any, bind: bool = 
         if _expired(decision, row):
             _expire(database, row, decision)
             raise BrokerError("decision_expired", 409)
-        p = OrderProposal.from_dict(json.loads(row["proposal_json"]))
+        p = OrderProposal.from_dict(json.loads(row["proposal_json"]), trusted=True)
         with database.write() as u:
             if account_id not in {a.id for a in u.broker.accounts_of_desk(row["desk_id"])}:
                 raise BrokerError("account_not_in_desk", 409)
@@ -337,7 +337,7 @@ def _warn_again(database: Database, row: dict[str, Any]) -> ExecResult | None:
         return None
     p = None
     try:
-        p = OrderProposal.from_dict(json.loads(row["proposal_json"]))
+        p = OrderProposal.from_dict(json.loads(row["proposal_json"]), trusted=True)
         sheets = resolve_contracts(p)
         preview = None
         with database.read() as u:

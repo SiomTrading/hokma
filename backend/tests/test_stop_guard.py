@@ -60,6 +60,29 @@ def test_a_stop_on_the_wrong_side_and_an_entry_with_no_price_are_refused():
     check_stop(prop(leg(NQ), stop_loss=D("20990"), order_type="limit", limit_price=D("21000")), sheets(NQ), {})        # the limit of the order is the price
 
 
+def test_bug_1345_a_ninjatrader_strategy_bracket_needs_no_quote_but_the_gate_stays_real():
+    # a one leg NinjaTrader market entry with its stop as a distance (stop_loss_dist) passes with an empty quote board: NinjaTrader
+    # places the OCO from the real fill (bug 1345). The gate stays a gate: the skip is only for NinjaTrader and only for the trusted
+    # distance; the side is still read (against the entry the distance implies).
+    check_stop(prop(leg(NQ), stop_loss=D("20990"), stop_loss_dist=D("10"), take_profit=D("21020"), take_profit_dist=D("20")), sheets(NQ), {}, broker_kind="ninjatrader")
+    check_stop(prop(leg(NQ, "sell"), stop_loss=D("21010"), stop_loss_dist=D("10")), sheets(NQ), {}, broker_kind="ninjatrader")
+    assert refused(prop(leg(NQ), stop_loss=D("20990"), stop_loss_dist=D("10")), {}).code == "stop_unpriced"            # no broker_kind: not NinjaTrader, the quote is still needed
+    with pytest.raises(StopRefused) as e:
+        check_stop(prop(leg(NQ), stop_loss=D("20990"), stop_loss_dist=D("10")), sheets(NQ), {}, broker_kind="schwab")
+    assert e.value.code == "stop_unpriced"                                                                             # another broker: the quote is still needed
+    assert refused(prop(leg(NQ), stop_loss=D("20990")), {}).code == "stop_unpriced"                                    # no distance and no quote: unchanged
+
+
+def test_bug_1345_a_caller_cannot_set_the_bracket_distance():
+    # the distance that skips the quote is Hokma's, derived in to_proposal; an agent or the chat (from_dict, untrusted) cannot set it
+    from hokma.exec.proposal import ProposalError
+    body = {"line": "DT", "order_type": "market", "stop_loss": "20990", "stop_loss_dist": "10",
+            "legs": [{"contract_id": NQ, "side": "buy", "effect": "open", "qty": "1"}]}
+    with pytest.raises(ProposalError):
+        OrderProposal.from_dict(body, desk_id=1, origin="desk", created_by="agent")
+    OrderProposal.from_dict(body, desk_id=1, origin="desk", created_by="agent", trusted=True)                          # Hokma's own reload accepts it
+
+
 def test_shares_bought_need_no_stop_and_a_stop_they_carry_has_to_be_below_the_entry():
     check_stop(prop(leg(SPY, qty="100")), sheets(SPY), {SPY: D(600)})
     check_stop(prop(leg(SPY, qty="100"), stop_loss=D(590)), sheets(SPY), {SPY: D(600)})

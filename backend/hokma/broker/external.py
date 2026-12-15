@@ -272,7 +272,7 @@ class ExternalBroker(BaseBroker):
 
 # ---------------------------------------------------------------------------------------------------------- the neutral order
 
-ORDER_KEYS = {"fingerprint", "type", "tif", "limit_price", "stop_price", "stop_loss", "take_profit", "reduce_only", "legs"}
+ORDER_KEYS = {"fingerprint", "type", "tif", "limit_price", "stop_price", "stop_loss", "take_profit", "stop_loss_dist", "take_profit_dist", "reduce_only", "legs"}
 LEG_KEYS = {"contract_id", "symbol", "side", "effect", "qty", "multiplier", "tick_size", "asset_type"}
 TYPES = ("market", "limit", "stop", "stop_limit")
 TIFS = ("day", "gtc")
@@ -302,6 +302,8 @@ class Neutral:
     take_profit: Decimal | None
     reduce_only: bool
     legs: tuple[Leg, ...]
+    stop_loss_dist: Decimal | None = None       # bug 1345: the distance NinjaTrader uses to place the stop/target from the real fill
+    take_profit_dist: Decimal | None = None
 
 
 def _price(value: Any, what: str) -> Decimal | None:
@@ -378,7 +380,8 @@ def parse_order(order: Any, provider: str) -> Neutral:
     if kind in ("stop", "stop_limit") and stop is None:
         raise ConnectorError(BAD_ORDER, f"a {kind} order needs stop_price")
     return Neutral(str(order.get("fingerprint") or "")[:128], kind, order["tif"], limit, stop, _price(order.get("stop_loss"), "stop_loss"),
-                   _price(order.get("take_profit"), "take_profit"), bool(order.get("reduce_only", False)), tuple(legs))
+                   _price(order.get("take_profit"), "take_profit"), bool(order.get("reduce_only", False)), tuple(legs),
+                   stop_loss_dist=_price(order.get("stop_loss_dist"), "stop_loss_dist"), take_profit_dist=_price(order.get("take_profit_dist"), "take_profit_dist"))
 
 
 def reduce_legs(legs: tuple[Leg, ...], held: Callable[[str], Decimal]) -> tuple[Leg, ...]:
