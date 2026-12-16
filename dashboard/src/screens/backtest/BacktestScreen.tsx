@@ -13,18 +13,18 @@ import { ConfigPanel, keyOf } from "./ConfigPanel";
 import type { Choice } from "./ConfigPanel";
 import { LogTab } from "./LogTab";
 import { OptimizationTab } from "./OptimizationTab";
-import { QuestionsSheet } from "./QuestionsSheet";
 import { ReviewsTab } from "./ReviewsTab";
 import { SummaryTab } from "./SummaryTab";
 import { TradesTab } from "./TradesTab";
 import { lineHasNoThresholds } from "./ThresholdsPanel";
 import { errorText, hasCode, jobErrorText, paths, useOwnerBlocked, verdictApi } from "./api";
+import { parseChatAnswers } from "./chatQuestions";
 import { describeParams } from "./format";
 import { execute } from "./runFlow";
 import type { Phase, Plan } from "./runFlow";
 import { CONFIG_WIDTH_DEFAULT, CONFIG_WIDTH_MIN, loadConfigWidth, saveConfigWidth } from "./configPrefs";
 import { futuresSourceOf, isFuture, useConfigForm } from "./useConfigForm";
-import type { DataRange, DataSource, FeeTable, LineId, LogLine, MonteCarloData, ParamAxis, RunSummary, RunTrades, StrategyRow, ThresholdSet, Verdict, WalkForwardData } from "./types";
+import type { DataRange, DataSource, FeeTable, LineId, LogLine, MonteCarloData, ParamAxis, QuestionState, RunSummary, RunTrades, StrategyRow, ThresholdSet, Verdict, WalkForwardData } from "./types";
 import type { CodeRow } from "@/api/strategyCode";
 import "./backtest.css";
 
@@ -113,7 +113,9 @@ export function BacktestScreen({ params, embed }: Partial<ScreenProps> & { embed
   const shown = (s: Selection) => names[s.strategy] ?? `${s.strategy} v${s.version}`;
   const [local, setLocal] = useState<Verdict | null>(null);
   const [thresholdsOpen, setThresholdsOpen] = useState(false);
-  const [questionsOpen, setQuestionsOpen] = useState(false);
+  // SPEC-049: the answers the owner wrote in the chat are being saved and the suggestion recomputed / were just saved.
+  const [recomputing, setRecomputing] = useState(false);
+  const [answersSaved, setAnswersSaved] = useState(false);
   const [evaluating, setEvaluating] = useState<{ baseId: number | null; jobId: number | null } | null>(null);
   const [phase, setPhase] = useState<Phase | null>(null);
   const [grid, setGrid] = useState<{ done: number; total: number; seconds: number } | null>(null);
@@ -157,7 +159,8 @@ export function BacktestScreen({ params, embed }: Partial<ScreenProps> & { embed
     setLogLines([]);
     setProgress(null);
     setEvalError(null);
-    setQuestionsOpen(false);
+    setRecomputing(false);
+    setAnswersSaved(false);
     setThresholdsOpen(false);
     setPick(null);
     setAttached(null);
@@ -378,6 +381,44 @@ export function BacktestScreen({ params, embed }: Partial<ScreenProps> & { embed
   const open = verdict?.open_questions.length ?? 0;
   const shownProgress = progress ?? serverProgress;
 
+  // SPEC-049: the questions the creator cannot answer alone are asked in the chat, as a message of the creator, and the owner answers by writing there.
+  const questionStates = useApiQuery<QuestionState[]>(sel && open > 0 ? paths.questions(sel.strategy, sel.version) : null);
+  // useApiQuery keeps the last data when the path becomes null: with nothing open there is nothing to ask, whatever the old answer said.
+  const asking = useMemo(() => (open > 0 ? (questionStates.data ?? []).filter((q) => q.status === "ask") : []), [open, questionStates.data]);
+  const isData = (q: QuestionState) => (q.scope ? q.scope === "data" : sel !== null && q.subject !== `${sel.strategy}@${sel.version}`);
+  const askingText =
+    asking.length === 0 || ownerBlocked
+      ? undefined
+      : [
+          asking.length === 1 ? t("verdict.questions.chat.intro.one") : t("verdict.questions.chat.intro.many", { n: asking.length }),
+          asking.map((q, index) => `${index + 1}. ${t(`verdict.question.${q.key}`)}${isData(q) ? ` (${q.subject})` : ""}`).join("\n"),
+          t("verdict.questions.chat.how"),
+        ].join("\n\n");
+  /** The owner wrote the answers in the chat: same endpoints the old sheet used (answers, then recompute with cause answers). Text that is not an answer goes to the creator as always. */
+  const answerFromChat = (text: string): boolean => {
+    if (!sel || !verdict || ownerBlocked || recomputing) return false;
+    const inputs = parseChatAnswers(text, asking);
+    if (inputs === null) return false;
+    const target = sel;
+    const base = verdict;
+    setRecomputing(true);
+    setAnswersSaved(false);
+    setEvalError(null);
+    void (async () => {
+      try {
+        await verdictApi.answers(target.strategy, target.version, inputs);
+        setLocal(await verdictApi.recompute(base.verdict_id, "answers"));
+        setAnswersSaved(true);
+        questionStates.reload();
+      } catch (cause) {
+        setEvalError(errorText(cause, t("verdict.error.generic")));
+      } finally {
+        setRecomputing(false);
+      }
+    })();
+    return true;
+  };
+
   // The chat of the version: the line that tells Hokma which run is open goes before every question.
   const openChat = useCallback(
     () => verdictApi.conversation(sel?.strategy ?? "", sel?.version ?? 0).then((found) => readConversation({ ...found, id: found.conversation_id })),
@@ -471,15 +512,15 @@ export function BacktestScreen({ params, embed }: Partial<ScreenProps> & { embed
             </p>
           ) : null}
 
-          {questionsOpen && sel && verdict ? (
-            <QuestionsSheet
-              strategy={sel.strategy}
-              version={sel.version}
-              verdict={verdict}
-              ownerBlocked={ownerBlocked}
-              onVerdict={setLocal}
-              onClose={() => setQuestionsOpen(false)}
-            />
+          {recomputing ? (
+            <p className="p bt-ok" role="status">
+              {t("verdict.recomputing")}
+            </p>
+          ) : null}
+          {answersSaved && !recomputing ? (
+            <p className="p bt-ok" role="status">
+              {t("verdict.questions.saved")}
+            </p>
           ) : null}
 
           {!sel && strategies.loading && !strategies.data ? <Loading /> : null}
@@ -491,11 +532,6 @@ export function BacktestScreen({ params, embed }: Partial<ScreenProps> & { embed
               <p className="bt-suggestion" role="status" data-variant={verdict?.verdict ?? "none"} data-line="suggestion">
                 <span className="bt-verdict-dot" aria-hidden="true" />
                 <span>{suggestion ?? (hasRun ? t("verdict.line.noEval") : t("verdict.line.none"))}</span>
-                {open > 0 ? (
-                  <Button size="sm" onClick={() => setQuestionsOpen(true)} disabled={ownerBlocked}>
-                    {t("verdict.questions.answer")}
-                  </Button>
-                ) : null}
               </p>
 
               <div className="bt-tabs" role="tablist" aria-label={t("verdict.tab.label")}>
@@ -533,7 +569,6 @@ export function BacktestScreen({ params, embed }: Partial<ScreenProps> & { embed
                     thresholdsOpen={thresholdsOpen}
                     onThresholdsOpen={setThresholdsOpen}
                     onVerdict={setLocal}
-                    onAnswer={() => setQuestionsOpen(true)}
                   />
                 ) : null}
               </div>
@@ -549,7 +584,7 @@ export function BacktestScreen({ params, embed }: Partial<ScreenProps> & { embed
           <>
             <ChatSplitter width={chatWidth} onChange={resize} />
             {sel ? (
-              <DeskChat key={keyOf(sel)} open={openChat} label={t("verdict.chat.label", { name: shown(sel) })} about={about} onHide={() => showChat(false)} />
+              <DeskChat key={keyOf(sel)} open={openChat} label={t("verdict.chat.label", { name: shown(sel) })} about={about} onHide={() => showChat(false)} pinned={askingText} intercept={answerFromChat} />
             ) : (
               <Pane className="dterm-chat" aria-label={t("desks.terminal.chat")}>
                 <EmptyState icon="chat" title={t("verdict.chat.pick")} />

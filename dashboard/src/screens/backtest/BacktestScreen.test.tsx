@@ -192,26 +192,16 @@ describe("Nothing recalculates by itself and the reviews are closed (SPEC-064 2.
     expect(document.querySelector('[data-check="pbo"]')).toHaveAttribute("data-status", "excluded");
   });
 
-  it("answering from the sheet updates the suggestion in the same view", async () => {
-    const after = makeVerdict({ verdict: "review", open_questions: [], sentences: ["Suggestion: review.", "Most solid.", "Next step."] });
-    let questions = QUESTIONS;
-    const calls = mockApi(
-      routes({
-        "GET /api/verdict/ema_cross_nq/3/questions": () => questions,
-        "POST /api/verdict/ema_cross_nq/3/answers": () => {
-          questions = questions.map((q) => ({ ...q, status: "answered" as const, answer: "yes" as const }));
-          return { saved: 1 };
-        },
-        "POST /api/verdict/41/recompute": after,
-      }),
-    );
+  it("there is no Answer button and no questions sheet: the open questions are only counted, and they are asked in the chat (SPEC-049)", async () => {
+    mockApi(routes({ "GET /api/verdict/ema_cross_nq/3/questions": QUESTIONS }));
     renderWithApp(<BacktestScreen {...PROPS} params={{ strategy: "ema_cross_nq", version: "3" }} />);
     await screen.findByText(suggestion());
-    await userEvent.click(screen.getByRole("button", { name: t("verdict.questions.answer") }));
-    await screen.findByRole("region", { name: t("verdict.q.title", { n: 3 }) });
-    await userEvent.click(await screen.findByRole("button", { name: t("verdict.q.confirm") }));
-    await screen.findByText(t("verdict.variant.review"));
-    expect(posts(calls)).toEqual(["/api/verdict/ema_cross_nq/3/answers", "/api/verdict/41/recompute"]);
+    await goReviews();
+    await openFold("verdict");
+    expect(screen.getByText(t("verdict.questions.open.one"))).toBeInTheDocument();
+    await openFold("checks");
+    expect(screen.queryByRole("button", { name: /^Responder/ })).toBeNull();
+    expect(document.querySelector(".bt-questions")).toBeNull();
   });
 });
 
@@ -295,7 +285,7 @@ describe("States of the screen (7.3)", () => {
     await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.path.endsWith("/copy-from/SWC"))).toBe(true));
   });
 
-  it("without the owner confirmation everything is visible but Remove, Save, Answer and Run are off, with the notice", async () => {
+  it("without the owner confirmation everything is visible but Remove, Save and Run are off, with the notice", async () => {
     mockApi(routes({ "POST /api/verdict/41/exclude": () => json({ code: "owner_confirmation_required", detail: "owner confirmation required" }, 403) }));
     renderWithApp(<BacktestScreen {...PROPS} params={{ strategy: "ema_cross_nq", version: "3" }} />);
     await screen.findByText(suggestion());
@@ -306,7 +296,6 @@ describe("States of the screen (7.3)", () => {
     await userEvent.click(screen.getByRole("button", { name: t("verdict.row.confirmExclude") }));
     expect(await screen.findByText(t("verdict.owner.missing"))).toBeInTheDocument();
     for (const button of screen.getAllByRole("button", { name: new RegExp("^" + t("verdict.row.exclude") + ": ") })) expect(button).toBeDisabled();
-    for (const button of screen.getAllByRole("button", { name: t("verdict.questions.answer") })) expect(button).toBeDisabled();
     expect(screen.getByRole("button", { name: t("verdict.cfg.execute") })).toBeDisabled();
     await openFold("thresholds");
     expect(await screen.findByRole("button", { name: t("verdict.th.save") })).toBeDisabled();

@@ -58,6 +58,13 @@ def to_provider(provider_id: str, symbol: str, asset_class: str | None, today: d
                 return "/" + symbol
             return "/" + FUTURE.match(symbol).group(1) if FUTURE.match(symbol) else None
         return symbol if asset_class == "equity" and EQUITY.match(symbol) else None
+    if provider_id == "ninjatrader_local":
+        # The contract in force that the local store holds, in NinjaTrader's own name ("NQ 12-26"); None when the store has none (the hub goes to the next source)
+        if asset_class != "future" or not FUTURE.match(symbol):
+            return None
+        from hokma.market import nt8_local
+
+        return nt8_local.instrument_of(symbol, today)
     if provider_id == "finnhub":
         return _finnhub(symbol, asset_class)
     if provider_id == "siomtrading_futures":

@@ -70,6 +70,23 @@ export interface DeskConnection {
   asset_classes: string[];
 }
 
+/** Why a desk that uses NinjaTrader (local data) has nothing to read for a symbol (`GET /api/desks/{id}/nt8-local`, SPEC-048 US-3). */
+export type Nt8LocalCode = "no_store" | "no_contract" | "no_bars" | "not_a_future";
+
+/** Answer of `GET /api/desks/{id}/nt8-local?symbol=`: `used` says whether the desk chose the source, `ok` whether the store has the contract, `live` whether an AddOn is connected. */
+export interface Nt8LocalStatus {
+  provider_id: string;
+  symbol: string;
+  available: boolean;
+  used: boolean;
+  ok: boolean;
+  code: Nt8LocalCode | null;
+  contract: string | null;
+  live: boolean;
+  /** The server's own text (es/en by the request language); the screen prefers its catalog and falls back to this one. */
+  reason: string | null;
+}
+
 /** Answer of `POST /api/desks/{id}/connections/activate`. */
 export interface ActivateResult {
   activated: string[];

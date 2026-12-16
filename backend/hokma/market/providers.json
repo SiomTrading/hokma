@@ -200,6 +200,20 @@
           "macos": {"team_id": null}
         }
       }
+    },
+    "ninjatrader_local": {
+      "name": "NinjaTrader (datos locales)",
+      "asset_classes": [
+        "future"
+      ],
+      "needs_key": false,
+      "key_fields": [],
+      "enabled_by_default": false,
+      "data_state": "live",
+      "delay_seconds": 0,
+      "max_symbols": 20,
+      "test_symbol": "NQ=F",
+      "auth": "local"
     }
   },
   "polling": {

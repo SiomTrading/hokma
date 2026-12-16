@@ -62,6 +62,7 @@ export function ChatScreen({ tabKey, params, active }: ScreenProps) {
   const [dragging, setDragging] = useState(false);
   const composer = useRef<ComposerHandle>(null);
   const scroller = useRef<HTMLDivElement>(null);
+  const openedFor = useRef<string | number | null>(null);
   const stateRef = useRef(state);
   stateRef.current = state;
   const lastCommand = useRef<{ name: string; arg: string | null } | null>(null);
@@ -193,7 +194,10 @@ export function ChatScreen({ tabKey, params, active }: ScreenProps) {
     if (!el) return;
     const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 160;
     const last = state.items[state.items.length - 1];
-    if (nearBottom || last?.kind === "user") el.scrollTop = el.scrollHeight;
+    // Opening a conversation lands on the last message: the first render with the loaded messages forces the bottom.
+    const opening = !state.loading && state.items.length > 0 && openedFor.current !== state.id;
+    if (opening) openedFor.current = state.id;
+    if (opening || nearBottom || last?.kind === "user") el.scrollTop = el.scrollHeight;
   }, [state.items, state.loading]);
 
   const send = (text: string, attachments: AttachmentChip[]): boolean => {

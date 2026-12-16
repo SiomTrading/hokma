@@ -9,6 +9,7 @@ import { chartTitle } from "../chart/intervals";
 import { loadInterval } from "../chart/favorites";
 import type { Timeframe } from "../chart/types";
 import { useLiveChart } from "../chart/useLiveChart";
+import { Nt8LocalNotice } from "./Nt8LocalNotice";
 import { loadAssetInterval, saveAssetInterval } from "./terminalPrefs";
 
 /** The chart of the asset in focus: the same live chart of the Chart screen, with its own interval box. */
@@ -83,6 +84,7 @@ export function DeskChart({ symbol, deskId }: { symbol: string; deskId?: number 
         </span>
       </div>
       <BrokerAlertBand alert={live.brokerAlert} assetClass={live.assetClass} />
+      {deskId !== undefined ? <Nt8LocalNotice deskId={deskId} symbol={symbol} /> : null}
       <div className="dterm-chart-body">{body}</div>
       {live.source ? <div className="dterm-foot hint">{sourceLine(live, t)}</div> : null}
     </Pane>

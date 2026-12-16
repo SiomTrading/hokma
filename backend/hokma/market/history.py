@@ -47,6 +47,7 @@ HISTORY_CLASSES = {
     "coinbase": ("crypto",),
     "finnhub": ("forex",),                 # Finnhub no longer serves stocks, ETFs or crypto (SPEC-016 3.6 rule 3 and 4)
     "schwab": ("equity", "future"),        # futures: `/NQ` through `symbols.to_provider`; the REF only documents pricehistory for stocks, so it is tried and Yahoo follows
+    "ninjatrader_local": ("future",),      # the contract in force of the local NinjaTrader store (hokma.market.nt8_local); nothing leaves this PC
     "ibkr": ("equity", "future"),          # futures: the front contract of the root, asked of the one IBKR session; the bars of one contract only reach back as far as it has traded
 }
 # Classes where the broker is the ONLY source of the candles (SPEC-016 3.7: nothing else answers, not even Yahoo). A class that is not here is
@@ -352,7 +353,14 @@ def _ibkr(fetch: HttpGet, secret: str, symbol: str, asset: str, base: str, now: 
     return out
 
 
-FETCHERS = {"alpaca": _alpaca, "coinbase": _coinbase, "finnhub": _finnhub, "schwab": _schwab, "ibkr": _ibkr}
+def _ninjatrader_local(fetch: HttpGet, secret: str, symbol: str, asset: str, base: str, now: float) -> list[Candle]:
+    """The saved bars of NinjaTrader 8 for the contract in force behind a root. No network, no key; `MarketError` when the store has nothing for it."""
+    from hokma.market import nt8_local
+
+    return nt8_local.candles(symbol, base, int(now))
+
+
+FETCHERS = {"alpaca": _alpaca, "coinbase": _coinbase, "finnhub": _finnhub, "schwab": _schwab, "ibkr": _ibkr, "ninjatrader_local": _ninjatrader_local}
 
 
 # ---------- the series around the bars ----------
@@ -376,6 +384,13 @@ def _session_period(kind: str, now: int) -> SessionPeriod | None:
     return SessionPeriod(start, start + 23 * 3600)
 
 
+def _local_there(provider_id: str) -> bool:
+    """A provider of data that is already on this PC exists only while the data is there, whatever the switch of the config says."""
+    from hokma.market import nt8_local
+
+    return provider_id == nt8_local.PROVIDER_ID and nt8_local.available()
+
+
 class ConnectedSource:
     """The chain. `fallback` is the Yahoo source; `config` is the `ConnectionService` (enabled, key, order, secret)."""
 
@@ -389,7 +404,7 @@ class ConnectedSource:
         self._fetch = fetch
         self._fetchers = fetchers if fetchers is not None else FETCHERS
         self._limiters = {pid: RateLimiter(limit=limit, window=60.0) for pid, limit in
-                          {"alpaca": 150, "coinbase": 240, "finnhub": 50, "schwab": 100, "ibkr": 20}.items()}
+                          {"alpaca": 150, "coinbase": 240, "finnhub": 50, "schwab": 100, "ibkr": 20, "ninjatrader_local": 600}.items()}
         self._memory: dict[tuple, float] = {}              # (provider, symbol, base) -> epoch until which it is skipped
         self._denied: dict[str, float] = {}                # provider -> epoch until which its refusal is remembered
         self._no_subscription: dict[tuple, float] = {}     # (provider, symbol) -> epoch until which the lack of a subscription is remembered
@@ -422,8 +437,8 @@ class ConnectedSource:
         if asset is None:
             return []
         broker = self.broker_for(asset)
-        if broker is not None:
-            return [broker] if allowed is None or allowed(broker) else []
+        if broker is not None and not (asset == "future" and allowed is not None and not allowed(broker)):
+            return [broker] if allowed is None or allowed(broker) else []     # a desk that left its broker out of the futures reads the sources it did choose (NinjaTrader local)
         order = [p for p in self._config.order(BARS_USE.get(asset, asset)) if p in self._fetchers]
         order += [p for p in EXTRA_ORDER.get(asset, ()) if p in self._fetchers and p not in order]
         order += [p for p in self._fetchers if asset in HISTORY_CLASSES.get(p, ()) and p not in order]
@@ -433,6 +448,8 @@ class ConnectedSource:
             if spec is None or asset not in HISTORY_CLASSES.get(pid, ()):
                 continue
             if allowed is not None and not allowed(pid):
+                continue
+            if spec.auth == "local" and not _local_there(pid):
                 continue
             if not self._config.is_enabled(pid) or (spec.needs_key and not self._config.has_key(pid)):
                 continue
@@ -448,6 +465,8 @@ class ConnectedSource:
         for pid in self._fetchers:
             spec = self._catalog.get(pid)
             if spec is None or pid not in HISTORY_CLASSES or not self._config.is_enabled(pid) or (spec.needs_key and not self._config.has_key(pid)):
+                continue
+            if spec.auth == "local" and not _local_there(pid):
                 continue
             if spec.auth == "oauth" and not getattr(self._config, "signed_in", lambda _id: True)(pid):
                 continue

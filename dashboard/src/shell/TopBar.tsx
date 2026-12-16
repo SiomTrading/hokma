@@ -62,6 +62,11 @@ export function TopBar() {
         >
           <Icon name="plus" size={15} strokeWidth={2} />
         </button>
+        {shell.tabs.length > 0 ? (
+          <button type="button" className="ib" aria-label={t("top.closeAll")} title={t("top.closeAll")} data-testid="close-all-tabs" onClick={shell.closeAll}>
+            <Icon name="close" size={15} strokeWidth={2} />
+          </button>
+        ) : null}
       </div>
       <Menu open={addOpen} onClose={() => setAddOpen(false)} label={t("top.addTab")} placement="below" triggerRef={addRef}>
         <div style={{ padding: "8px 10px 4px" }}>

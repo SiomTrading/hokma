@@ -290,6 +290,7 @@ export function backtestRoutes(extra: Record<string, unknown> = {}): Record<stri
     "GET /api/verdict/strategies": STRATEGIES,
     "GET /api/verdict/strategies/ema_cross_nq/params": AXES,
     "GET /api/verdict/ema_cross_nq/3": makeVerdict(),
+    "GET /api/verdict/ema_cross_nq/3/questions": [],      // the questions the creator asks in the chat (SPEC-049); a test that wants them passes QUESTIONS
     "GET /api/verdict/thresholds/DT": THRESHOLDS_V4,
     "GET /api/verdict/fee-tables": FEE_TABLES,
     "GET /api/verdict/data-sources": DATA_SOURCES,

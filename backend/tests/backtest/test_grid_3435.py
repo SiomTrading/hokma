@@ -75,6 +75,43 @@ def test_a_method_that_this_system_does_not_have_is_not_forced(monkeypatch):
     assert gridpool.start_method() is None and optimize.grid_workers() == 1
 
 
+def _spy_methods(monkeypatch):
+    seen = []
+    real = gridpool.answers
+
+    def spy(points, **kw):
+        seen.append(kw["method"])
+        return real(points, **kw)
+    monkeypatch.setattr(gridpool, "answers", spy)
+    return seen
+
+
+def test_the_grid_starts_its_processes_with_spawn_when_the_override_says_so_and_matches_fork(monkeypatch):
+    monkeypatch.delenv("HOKMA_GRID_START", raising=False)
+    monkeypatch.setattr(gridpool, "start_method", lambda: "fork")
+    forked = run("fork", 3, gridpool.Recipe(FACTORY, (2.0, 3.0)), hi=3)
+    monkeypatch.undo()
+    monkeypatch.setenv("HOKMA_GRID_START", "spawn")
+    seen = _spy_methods(monkeypatch)
+    spawned = run("spawn", 3, gridpool.Recipe(FACTORY, (2.0, 3.0)), hi=3)
+    assert seen == ["spawn"] and key(spawned) == key(forked) and not multiprocessing.active_children()
+
+
+def test_without_override_the_grid_uses_the_method_of_the_platform(monkeypatch):
+    monkeypatch.delenv("HOKMA_GRID_START", raising=False)
+    seen = _spy_methods(monkeypatch)
+    monkeypatch.setattr(gridpool, "start_method", lambda: "spawn")          # a platform that only has spawn (Windows)
+    result = run("spawn", 2, gridpool.Recipe(FACTORY, (2.0, 3.0)), hi=3)
+    assert seen == ["spawn"] and result.best.params == {"a": 2, "b": 3}
+
+
+def test_a_platform_without_processes_never_asks_for_a_fork(monkeypatch):
+    seen = _spy_methods(monkeypatch)
+    monkeypatch.setattr(gridpool, "start_method", lambda: None)
+    result = run("grid", 3, gridpool.Recipe(FACTORY, (2.0, 3.0)))
+    assert seen == [] and len(result.trials) == 9
+
+
 # ---- Cancel stops the grid for real ---------------------------------------------------------------------------------------------------------------
 def _stop_later(strategy, seconds, run_id=None):
     def stop():

@@ -1,19 +1,15 @@
-import { Button } from "@/design";
 import { useI18n } from "@/i18n";
 import { Block } from "./Block";
 import type { Verdict } from "./types";
 
 interface Props {
   verdict: Verdict;
-  ownerBlocked: boolean;
-  /** Opens the questions sheet. */
-  onAnswer: () => void;
   /** True while the run has no walk-forward: the first sentence says so. */
   noWalkForward: boolean;
 }
 
-/** A: the suggestion in one color, three sentences and the way to answer what is open. The word "Suggestion" is always there. */
-export function VerdictBlock({ verdict, ownerBlocked, onAnswer, noWalkForward }: Props) {
+/** A: the suggestion in one color, three sentences and how many questions are open (they are asked in the chat). The word "Suggestion" is always there. */
+export function VerdictBlock({ verdict, noWalkForward }: Props) {
   const { t } = useI18n();
   const open = verdict.open_questions.length;
   return (
@@ -38,9 +34,6 @@ export function VerdictBlock({ verdict, ownerBlocked, onAnswer, noWalkForward }:
         {open > 0 ? (
           <p className="bt-open-questions">
             <span className="p">{open === 1 ? t("verdict.questions.open.one") : t("verdict.questions.open.many", { n: open })}</span>
-            <Button size="sm" onClick={onAnswer} disabled={ownerBlocked}>
-              {t("verdict.questions.answer")}
-            </Button>
           </p>
         ) : null}
       </div>

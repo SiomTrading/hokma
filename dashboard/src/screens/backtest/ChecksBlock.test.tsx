@@ -19,7 +19,7 @@ const noop = () => undefined;
 
 describe("Block B: the 24 checks (OPT-23)", () => {
   it("groups the 24 rows in the six phases of audit.PHASES, in order", () => {
-    renderWithApp(<ChecksBlock verdict={makeVerdict()} ownerBlocked={false} onVerdict={noop} onAnswer={noop} />);
+    renderWithApp(<ChecksBlock verdict={makeVerdict()} ownerBlocked={false} onVerdict={noop} />);
     const groups = screen.getAllByRole("region").filter((el) => PHASES.some((p) => el.getAttribute("aria-label") === t(`verdict.phase.${p}`)));
     expect(groups.map((g) => g.getAttribute("aria-label"))).toEqual(PHASES.map((p) => t(`verdict.phase.${p}`)));
     expect(screen.getAllByRole("listitem").filter((li) => li.classList.contains("bt-check"))).toHaveLength(24);
@@ -27,7 +27,7 @@ describe("Block B: the 24 checks (OPT-23)", () => {
   });
 
   it("writes the main text from a template by key and state, with the code of the note choosing the variant", () => {
-    renderWithApp(<ChecksBlock verdict={makeVerdict()} ownerBlocked={false} onVerdict={noop} onAnswer={noop} />);
+    renderWithApp(<ChecksBlock verdict={makeVerdict()} ownerBlocked={false} onVerdict={noop} />);
     expect(screen.getByText(t("verdict.checkstate.costs_charged.fail.cost_share"))).toBeInTheDocument();
     expect(screen.getByText(t("verdict.checkstate.parameter_neighbors.warn.edge"))).toBeInTheDocument();
     expect(screen.getByText(t("verdict.checkstate.regimes.na"))).toBeInTheDocument();
@@ -37,7 +37,7 @@ describe("Block B: the 24 checks (OPT-23)", () => {
 
   it("falls back to the generic text of the state when a key has no template for it", () => {
     const verdict = makeVerdict({ checks: makeChecks({ house_fill: { status: "warn", note: "" } }) });
-    renderWithApp(<ChecksBlock verdict={verdict} ownerBlocked={false} onVerdict={noop} onAnswer={noop} />);
+    renderWithApp(<ChecksBlock verdict={verdict} ownerBlocked={false} onVerdict={noop} />);
     expect(screen.getByText(t("verdict.checkstate.generic.warn"))).toBeInTheDocument();
   });
 
@@ -52,7 +52,7 @@ describe("Block B: the 24 checks (OPT-23)", () => {
     });
     const calls = mockApi({ "POST /api/verdict/41/exclude": after });
     const onVerdict = vi.fn();
-    const { rerender } = renderWithApp(<ChecksBlock verdict={makeVerdict()} ownerBlocked={false} onVerdict={onVerdict} onAnswer={noop} />);
+    const { rerender } = renderWithApp(<ChecksBlock verdict={makeVerdict()} ownerBlocked={false} onVerdict={onVerdict} />);
     await userEvent.click(screen.getByRole("button", { name: new RegExp(`^${t("verdict.row.exclude")}: ${t("verdict.check.costs_charged")}`) }));
     await userEvent.type(screen.getByLabelText(t("verdict.row.reasonLabel")), "costs are fine for this book");
     await userEvent.click(screen.getByRole("button", { name: t("verdict.row.confirmExclude") }));
@@ -61,7 +61,7 @@ describe("Block B: the 24 checks (OPT-23)", () => {
 
     rerender(
       <div className="hk">
-        <ChecksBlock verdict={after} ownerBlocked={false} onVerdict={onVerdict} onAnswer={noop} />
+        <ChecksBlock verdict={after} ownerBlocked={false} onVerdict={onVerdict} />
       </div>,
     );
     const row = document.querySelector('[data-check="costs_charged"]') as HTMLElement;
@@ -74,7 +74,7 @@ describe("Block B: the 24 checks (OPT-23)", () => {
 
   it("Remove without a reason sends only the keys", async () => {
     const calls = mockApi({ "POST /api/verdict/41/exclude": makeVerdict({ verdict: "review" }) });
-    renderWithApp(<ChecksBlock verdict={makeVerdict()} ownerBlocked={false} onVerdict={noop} onAnswer={noop} />);
+    renderWithApp(<ChecksBlock verdict={makeVerdict()} ownerBlocked={false} onVerdict={noop} />);
     await userEvent.click(screen.getByRole("button", { name: new RegExp(`^${t("verdict.row.exclude")}: ${t("verdict.check.pbo")}`) }));
     await userEvent.click(screen.getByRole("button", { name: t("verdict.row.confirmExclude") }));
     await waitFor(() => expect(calls.length).toBe(1));
@@ -89,7 +89,7 @@ describe("Block B: the 24 checks (OPT-23)", () => {
     const restored = makeVerdict();
     const calls = mockApi({ "POST /api/verdict/41/include": restored });
     const onVerdict = vi.fn();
-    renderWithApp(<ChecksBlock verdict={excludedVerdict} ownerBlocked={false} onVerdict={onVerdict} onAnswer={noop} />);
+    renderWithApp(<ChecksBlock verdict={excludedVerdict} ownerBlocked={false} onVerdict={onVerdict} />);
     await userEvent.click(screen.getByRole("button", { name: new RegExp(`^${t("verdict.row.include")}: `) }));
     await waitFor(() => expect(onVerdict).toHaveBeenCalledWith(restored));
     expect(calls[0]?.body).toEqual({ keys: ["holdout_untouched"] });
@@ -100,8 +100,8 @@ describe("Block B: the 24 checks (OPT-23)", () => {
       checks: makeChecks({ holdout_untouched: { status: "unknown", excluded: true }, survivorship_free: { status: "unknown" } }),
       excluded: [{ key: "holdout_untouched", reason: null, by: "owner", at: "2026-11-25T10:00:00Z" }],
     });
-    renderWithApp(<ChecksBlock verdict={verdict} ownerBlocked onVerdict={noop} onAnswer={noop} />);
-    for (const button of screen.getAllByRole("button", { name: new RegExp(`^(${t("verdict.row.exclude")}|${t("verdict.row.include")}|${t("verdict.row.answer")}): `) })) {
+    renderWithApp(<ChecksBlock verdict={verdict} ownerBlocked onVerdict={noop} />);
+    for (const button of screen.getAllByRole("button", { name: new RegExp(`^(${t("verdict.row.exclude")}|${t("verdict.row.include")}): `) })) {
       expect(button).toBeDisabled();
     }
     expect(screen.getAllByRole("button", { name: new RegExp(`^${t("verdict.row.exclude")}: `) }).length).toBeGreaterThan(0);
@@ -109,7 +109,7 @@ describe("Block B: the 24 checks (OPT-23)", () => {
 
   it("a 403 without the confirmation turns the screen into read mode", async () => {
     mockApi({ "POST /api/verdict/41/exclude": () => new Response(JSON.stringify({ code: "owner_confirmation_required", detail: "no" }), { status: 403, headers: { "Content-Type": "application/json" } }) });
-    renderWithApp(<ChecksBlock verdict={makeVerdict()} ownerBlocked={false} onVerdict={noop} onAnswer={noop} />);
+    renderWithApp(<ChecksBlock verdict={makeVerdict()} ownerBlocked={false} onVerdict={noop} />);
     await userEvent.click(screen.getByRole("button", { name: new RegExp(`^${t("verdict.row.exclude")}: ${t("verdict.check.pbo")}`) }));
     await userEvent.click(screen.getByRole("button", { name: t("verdict.row.confirmExclude") }));
     await waitFor(() => expect(screen.getByRole("alert")).toBeInTheDocument());
@@ -117,14 +117,10 @@ describe("Block B: the 24 checks (OPT-23)", () => {
     expect(useOwnerBlockedForTest()).toBe(true);
   });
 
-  it("Answer shows only on a check that waits for a question and opens the sheet", async () => {
-    const onAnswer = vi.fn();
+  it("a check that waits for a question has no Answer button: the question is asked in the chat (SPEC-049)", () => {
     const verdict = makeVerdict({ checks: makeChecks({ survivorship_free: { status: "unknown" } }) });
-    renderWithApp(<ChecksBlock verdict={verdict} ownerBlocked={false} onVerdict={noop} onAnswer={onAnswer} />);
-    const buttons = screen.getAllByRole("button", { name: new RegExp(`^${t("verdict.row.answer")}: `) });
-    expect(buttons).toHaveLength(1);
-    await userEvent.click(buttons[0] as HTMLElement);
-    expect(onAnswer).toHaveBeenCalledTimes(1);
+    renderWithApp(<ChecksBlock verdict={verdict} ownerBlocked={false} onVerdict={noop} />);
+    expect(screen.queryByRole("button", { name: /^Responder/ })).toBeNull();
   });
 
   it("a check the owner marked not applicable has no Put back button", () => {
@@ -132,7 +128,7 @@ describe("Block B: the 24 checks (OPT-23)", () => {
       checks: makeChecks({ survivorship_free: { status: "unknown", excluded: true } }),
       excluded: [{ key: "survivorship_free", reason: "owner_said_na", by: "system", at: "2026-11-25T10:00:00Z" }],
     });
-    renderWithApp(<ChecksBlock verdict={verdict} ownerBlocked={false} onVerdict={noop} onAnswer={noop} />);
+    renderWithApp(<ChecksBlock verdict={verdict} ownerBlocked={false} onVerdict={noop} />);
     const row = document.querySelector('[data-check="survivorship_free"]') as HTMLElement;
     expect(within(row).getByText(t("verdict.row.excludedNa"))).toBeInTheDocument();
     expect(within(row).queryByRole("button", { name: new RegExp(t("verdict.row.include")) })).toBeNull();
@@ -154,7 +150,7 @@ describe("A check the system took out because it does not apply", () => {
       checks: makeChecks({ survivorship_free: { status: "unknown", excluded: true } }),
       excluded: [{ key: "survivorship_free", reason: "not_applicable:single_instrument", by: "system", at: "2026-11-25T10:00:00Z" }],
     });
-    renderWithApp(<ChecksBlock verdict={verdict} ownerBlocked={false} onVerdict={noop} onAnswer={noop} />);
+    renderWithApp(<ChecksBlock verdict={verdict} ownerBlocked={false} onVerdict={noop} />);
     const row = document.querySelector('[data-check="survivorship_free"]') as HTMLElement;
     expect(within(row).getByText(t("verdict.row.excludedAuto"))).toBeInTheDocument();
     expect(row.textContent).not.toContain("single_instrument");

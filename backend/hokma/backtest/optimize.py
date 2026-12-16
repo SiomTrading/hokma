@@ -295,6 +295,36 @@ def trial_warning(n_configurations: int) -> tuple[str, ...]:
     return (f"many_trials:{n}",) if n > MANY_TRIALS else ()
 
 
+BYTES_PER_BAR_LOADING = 170                    # measured (bug 1347): the peak of one process while it reads and folds the minutes of the data store, per bar
+BYTES_PER_BAR_KEPT = 64                        # six columns of numbers of the bars that stay in memory, with their time
+MEMORY_FLOOR_MB = 2048                         # the warning level when the free memory of the machine cannot be read
+
+
+def memory_estimate_mb(n_bars: int, processes: int) -> int:
+    """The peak memory of a search in MB: the parent and each process of the pool hold their own copy of the bars (a spawned process builds its own), and they all load at the start."""
+    n = max(0, int(n_bars))
+    holders = processes + 1 if processes > 1 else 1
+    return int(holders * n * BYTES_PER_BAR_LOADING / 1_000_000)
+
+
+def _memory_limit_mb() -> int:
+    try:
+        with open("/proc/meminfo", encoding="ascii") as meminfo:
+            for line in meminfo:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) // 2048          # half of what is free, kB to MB
+    except (OSError, ValueError, IndexError):
+        pass
+    return MEMORY_FLOOR_MB
+
+
+def memory_warning(n_bars: int, processes: int) -> tuple[str, ...]:
+    """`memory_estimate:<MB>` when the search could take more than half of the free memory of the machine (or 2 GB if that is unknown). It does not stop anything: it tells the user
+    before a wide range to use fewer processes (HOKMA_GRID_WORKERS) or a shorter range."""
+    mb = memory_estimate_mb(n_bars, processes)
+    return (f"memory_estimate:{mb}",) if mb > _memory_limit_mb() else ()
+
+
 def edge_of_space(space: ParamSpace, params: Mapping[str, Any]) -> tuple[str, ...]:
     """The parameters whose value sits on the border of their range: an optimum there says the range was too short, not that it was found.
     Only ranges of three values or more are judged (two values are always borders)."""
@@ -408,6 +438,7 @@ class _Book:
     def run_many(self, points: Sequence[Mapping[str, Any]], score: Score, workers: int, recipe: gridpool.Recipe | None = None) -> None:
         """Every point of a grid, `workers` at a time in processes of their own (a point is one engine run: ten years of minutes take minutes, a grid takes hours one by one).
         The answers are recorded in the order of the points, so the ledger and the result are the same as running them one by one; a stop asked by the owner ends the pool.
+        The way to start them is the one of the platform, `gridpool.start_method()` (fork where it exists, spawn on Windows, `HOKMA_GRID_START` forces one): never a fork that is assumed.
         Where there is fork the children inherit `score`; where there is not (Windows) they build it from `recipe` (gridpool.py). Without a way to start processes, or when the pool
         fails, the points that are left run here, one by one, and the log says so."""
         from hokma.backtest import runlog
@@ -421,9 +452,10 @@ class _Book:
             for p in todo:
                 self.run(p, score)
             return
+        assert method is not None                       # `usable` was true above (or workers is 1 and we returned): the way of this platform, never a forced fork
         names = self.space.names
         done = 0
-        stream = gridpool.answers([{n: p[n] for n in names} for p in todo], score=score, recipe=recipe, workers=workers, method=method or "fork",
+        stream = gridpool.answers([{n: p[n] for n in names} for p in todo], score=score, recipe=recipe, workers=workers, method=method,
                                   check=lambda: _checkpoint(self.strategy_id))
         try:
             for p, answer in zip(todo, stream):
@@ -893,9 +925,17 @@ def optimize(spec: BacktestSpec, space: ParamSpace, *, method: Literal["grid", "
     data = services.load(spec)
     evaluate = engine_evaluator(spec, lambda params: services.driver(spec, data, params), data.bars, objective)
     fast = fast_scorer(spec, services, data, objective) if presweep else None
+    workers = grid_workers()
+    recipe = None if services_kind is None else gridpool.Recipe("engine_score", (json.dumps(spec.canonical(), default=str), objective, services_kind))
+    procs = max(1, workers) if gridpool.usable(gridpool.start_method(), recipe) else 1
+    low_memory = memory_warning(len(data.bars), procs)
+    if low_memory:
+        from hokma.backtest import runlog
+
+        runlog.add(*_t("backtest.log.memory_estimate", mb=memory_estimate_mb(len(data.bars), procs), bars=len(data.bars), procs=procs), level="warn")
     result = search(spec, space, method=method, n_trials=n_trials, objective=objective, evaluate=evaluate, presweep=presweep, fast=fast,
-                    ledger=DbLedger(db), workers=grid_workers(),
-                    recipe=None if services_kind is None else gridpool.Recipe("engine_score", (json.dumps(spec.canonical(), default=str), objective, services_kind)))
+                    ledger=DbLedger(db), workers=workers, recipe=recipe)
+    result = dataclasses.replace(result, warnings=(*result.warnings, *low_memory))
     version = engine.status().get("engine_version") or "unknown"
     return dataclasses.replace(result, run_id=save(db, spec, result, engine_version=version))
 

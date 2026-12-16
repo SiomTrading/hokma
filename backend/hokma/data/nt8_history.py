@@ -32,10 +32,74 @@ def store_dir() -> Path:
     return hokma_data_dir() / "market"
 
 
-def folder_of_contract(symbol: str) -> str | None:
-    """`FUT:NQ:2026-12` is the contract `NQ 12-26`, whose folder is `NQ_12-26`. Anything else (a root, a share) is not a contract of this store."""
+def folder_of_contract(symbol: str, base: Path | None = None) -> str | None:
+    """`FUT:NQ:2026-12` is the contract `NQ 12-26`, whose canonical folder is `NQ_12-26`. Anything else (a root, a share) is not a contract of this store.
+    Without `base` it is that canonical name. With `base` it is the real folder of the store when there is one in another form (`NQ Dec26`, `NQZ26`...), else the canonical name."""
     found = _FUTURE.match(symbol)
-    return None if found is None else f"{found.group(1)}_{found.group(3)}-{found.group(2)[2:]}"
+    if found is None:
+        return None
+    if base is not None:
+        real = resolve_folder(symbol, base)
+        if real is not None:
+            return real
+    return f"{found.group(1)}_{found.group(3)}-{found.group(2)[2:]}"
+
+
+_MONTHS = {"jan": 1, "january": 1, "ene": 1, "enero": 1, "feb": 2, "february": 2, "febrero": 2, "mar": 3, "march": 3, "marzo": 3, "apr": 4, "april": 4, "abr": 4, "abril": 4,
+           "may": 5, "mayo": 5, "jun": 6, "june": 6, "junio": 6, "jul": 7, "july": 7, "julio": 7, "aug": 8, "august": 8, "ago": 8, "agosto": 8,
+           "sep": 9, "sept": 9, "september": 9, "septiembre": 9, "set": 9, "oct": 10, "october": 10, "octubre": 10, "nov": 11, "november": 11, "noviembre": 11,
+           "dec": 12, "december": 12, "dic": 12, "diciembre": 12}
+_MONTH_CODES = {"F": 1, "G": 2, "H": 3, "J": 4, "K": 5, "M": 6, "N": 7, "Q": 8, "U": 9, "V": 10, "X": 11, "Z": 12}
+_NUMBERS = re.compile(r"^[_ ]?(\d{1,2})-(\d{2})$")
+_WORDS = re.compile(r"^[_ -]?([A-Z]{3,10})[_ -]?(\d{2}|\d{4})$")
+_CODES = re.compile(r"^[_ -]?([FGHJKMNQUVXZ])[_ -]?(\d{1,2})$")
+
+
+def _month_year(name: str, root: str) -> tuple[int, int] | None:
+    """The (month, year) of a folder of the contract of `root` in any of the forms that NinjaTrader and the people write: `NQ_12-26`, `NQ 12-26`, `NQ Dec26`, `NQ Sept 2026`,
+    `NQZ26`, `NQ Z26`, `NQZ6`. The case does not matter. A year of one digit is read in the 2020s. None when the name is not a contract of that root."""
+    upper = name.strip().upper()
+    if not upper.startswith(root.upper()):
+        return None
+    rest = upper[len(root):]
+    found = _NUMBERS.match(rest)
+    if found is not None:
+        month, year = int(found.group(1)), 2000 + int(found.group(2))
+        return (month, year) if 1 <= month <= 12 else None
+    found = _WORDS.match(rest)
+    if found is not None and found.group(1).lower() in _MONTHS:
+        digits = found.group(2)
+        return _MONTHS[found.group(1).lower()], int(digits) if len(digits) == 4 else 2000 + int(digits)
+    found = _CODES.match(rest)
+    if found is not None:
+        digits = found.group(2)
+        return _MONTH_CODES[found.group(1)], 2000 + int(digits) if len(digits) == 2 else 2020 + int(digits)
+    return None
+
+
+def resolve_folder(symbol: str, base: Path | None = None) -> str | None:
+    """The real folder name that the store holds for `FUT:ROOT:YYYY-MM`, whatever its form (see `_month_year`). The canonical `ROOT_MM-YY` wins, then the folder that has
+    minute bars, then the first by name. None when the symbol is not a contract or the store has no such folder. Reads the disk only."""
+    found = _FUTURE.match(symbol)
+    if found is None:
+        return None
+    root, year, month = found.group(1), int(found.group(2)), int(found.group(3))
+    top = base or store_dir()
+    try:
+        names = sorted(d.name for d in top.iterdir() if d.is_dir())
+    except OSError:
+        return None
+    canonical = f"{root}_{month:02d}-{year % 100:02d}"
+    matches = []
+    for name in names:
+        read = _month_year(name, root)
+        if read is not None and read[0] == month and read[1] % 100 == year % 100:
+            matches.append(name)
+    if not matches:
+        return None
+    if canonical in matches:
+        return canonical
+    return next((n for n in matches if _sessions(top / n)), matches[0])
 
 
 def _sessions(folder: Path) -> list[Path]:
@@ -49,6 +113,9 @@ def has_data(base: Path | None = None) -> bool:
         return root.is_dir() and any(_sessions(d) for d in root.iterdir() if d.is_dir())
     except OSError:
         return False
+
+
+_BAR_COLUMNS = ("ts", "open", "high", "low", "close", "volume")
 
 
 def minute_bars(folder: Path, start: datetime | None = None, end: datetime | None = None, *, first_session: str | None = None, last_session: str | None = None) -> pd.DataFrame:
@@ -65,17 +132,26 @@ def minute_bars(folder: Path, start: datetime | None = None, end: datetime | Non
             continue
         if (first_session is not None and day < first_session) or (last_session is not None and day > last_session):
             continue
-        frame = _lib.read_frame(path, _lib.VELAS)
+        frame = _lib.read_frame(path, _lib.VELAS, _BAR_COLUMNS)           # only the six columns a backtest uses: the file also keeps settle prices and the origin text of every bar
         if frame.empty:
             continue
         frame["session"] = day
         frames.append(frame)
     if not frames:
         return pd.DataFrame(columns=["open", "high", "low", "close", "volume", "session"])
-    frame = pd.concat(frames)
-    frame.index = pd.DatetimeIndex(frame["ts"], tz="UTC") if frame["ts"].dt.tz is None else pd.DatetimeIndex(frame["ts"])
+    frame = pd.concat(frames, copy=False)
+    del frames                                                   # the per-file frames are not kept next to their union
+    stamp = frame.pop("ts")
+    frame.index = pd.DatetimeIndex(stamp, tz="UTC") if stamp.dt.tz is None else pd.DatetimeIndex(stamp)
+    del stamp
     frame.index.name = "time"
-    frame = frame[~frame.index.duplicated(keep="last")].sort_index()
+    if frame.index.has_duplicates:
+        frame = frame[~frame.index.duplicated(keep="last")]
+    if not frame.index.is_monotonic_increasing:
+        frame = frame.sort_index()
+    volume = frame["volume"]
+    if volume.dtype == "int64" and len(volume) and 0 <= int(volume.min()) and int(volume.max()) < 2**31:
+        frame["volume"] = volume.astype("int32")                 # a minute of volume fits 32 bits; the bars read it back as the same float64 numbers
     return frame[["open", "high", "low", "close", "volume", "session"]]
 
 
@@ -103,13 +179,14 @@ def fold(frame: pd.DataFrame, interval: str) -> pd.DataFrame:
 
 def fetcher(symbol: str, interval: str, *, base: Path | None = None, start: datetime | None = None, end: datetime | None = None) -> RawBars:
     """The bar source of one contract: `NoDataError` when the store has no minute bars for it (the run says so, it never falls to another source)."""
-    folder_name = folder_of_contract(symbol)
-    if folder_name is None:
+    if folder_of_contract(symbol) is None:
         raise NoDataError(symbol, None, "source_nt8_has_contracts_only")
     if interval not in (*SECONDS, "1D"):
         raise NoDataError(symbol, None, f"source_nt8_has_no_{interval}_bars")
-    folder = (base or store_dir()) / folder_name
-    frame = minute_bars(folder, start, end) if folder.is_dir() else pd.DataFrame()
+    top = base or store_dir()
+    folder_name = resolve_folder(symbol, top)
+    folder = top / (folder_name or "")
+    frame = minute_bars(folder, start, end) if folder_name is not None and folder.is_dir() else pd.DataFrame()
     if frame.empty:
         raise NoDataError(symbol, None, "source_nt8_has_no_bars_of_this_contract")
     out = fold(frame, interval)
@@ -121,7 +198,6 @@ def fetcher(symbol: str, interval: str, *, base: Path | None = None, start: date
 # NinjaTrader 8 builds "NQ ##-##" from its contracts by a table of rollovers and, by default, back adjusts the older contracts by the price difference of every roll (Merge
 # policy: Merge back adjusted). The AddOn sends that table (data_rollovers, saved in the index of the store); the series here is built the same way, from the minute bars that
 # the AddOn saved, with no hole and no duplicate: a CME session belongs to one contract only.
-_FOLDER = re.compile(r"^([A-Z0-9]{1,6})_(\d{2})-(\d{2})$")
 INDEX_NAME = "nt8-index.json"
 
 
@@ -134,6 +210,7 @@ class ContractSpan:
     first: str                  # first CME session with minute bars (YYYY-MM-DD)
     last: str
     sessions: tuple[str, ...]
+    canonical: str = ""         # the name that the table of rollovers uses (NQ_03-26), whatever the real folder is called
 
 
 @dataclass
@@ -167,13 +244,14 @@ def contract_spans(root: str, base: Path | None = None) -> list[ContractSpan]:
     except OSError:
         return []
     for folder in folders:
-        found = _FOLDER.match(folder.name)
-        if found is None or found.group(1) != root:
+        read = _month_year(folder.name, root)
+        if read is None:
             continue
+        month, year = read
         days = tuple(sorted(p.parent.name.removeprefix("session=") for p in _sessions(folder)))
         if days:
-            out.append(ContractSpan(folder.name, f"{root} {found.group(2)}-{found.group(3)}", 2000 + int(found.group(3)), int(found.group(2)), days[0], days[-1], days))
-    return sorted(out, key=lambda c: (c.year, c.month))
+            out.append(ContractSpan(folder.name, f"{root} {month:02d}-{year % 100:02d}", year, month, days[0], days[-1], days, f"{root}_{month:02d}-{year % 100:02d}"))
+    return sorted(out, key=lambda c: (c.year, c.month, c.folder != c.canonical, c.folder))
 
 
 def rollover_table(root: str, base: Path | None = None) -> dict[str, str]:
@@ -201,8 +279,8 @@ def segments_of(spans: list[ContractSpan], table: dict[str, str]) -> list[Segmen
     for index, span in enumerate(spans):
         if index == 0:
             wanted, how = span.first, "first_bar"
-        elif span.folder in table:
-            wanted, how = table[span.folder], "table"
+        elif (span.canonical or span.folder) in table:
+            wanted, how = table[span.canonical or span.folder], "table"
         else:
             before = spans[index - 1]
             wanted, how = _expiry_monday(before.year, before.month).isoformat(), "rule"
@@ -340,10 +418,10 @@ def range_of(instrument: str, base: Path | None = None) -> dict | None:
     if kind == "CONT":
         found = coverage(rest.upper(), base)
         return None if found["first"] is None else {"first": found["first"], "last": found["last"], "rollovers": found["rollovers"], "contracts": found["contracts"]}
-    folder = folder_of_contract(instrument)
+    folder = resolve_folder(instrument, base)
     if folder is None:
         return None
-    spans = [s for s in contract_spans(folder.split("_")[0], base) if s.folder == folder]
+    spans = [s for s in contract_spans(instrument.split(":")[1], base) if s.folder == folder]
     if not spans:
         return None
     span = spans[0]

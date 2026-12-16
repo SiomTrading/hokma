@@ -63,9 +63,12 @@ def _ts_int(table: pa.Table) -> pa.Array:
     return table.column("ts").cast(pa.int64()).combine_chunks()
 
 
-def _read(path: Path, kind: str) -> pa.Table:
-    table = pq.read_table(path)
-    return table.select(list(COLUMNS[kind])).cast(_schema(kind))
+def _read(path: Path, kind: str, columns: tuple[str, ...] | None = None) -> pa.Table:
+    """The file as a table. With `columns` only those are read from disk (the file keeps strings and settle prices that a backtest never uses: bug 1347)."""
+    names = list(columns) if columns is not None else list(COLUMNS[kind])
+    table = pq.read_table(path, columns=names)
+    schema = _schema(kind)
+    return table.select(names).cast(pa.schema([schema.field(n) for n in names]))
 
 
 def _merge(kind: str, table: pa.Table) -> pa.Table:
@@ -107,9 +110,9 @@ def read_rows(path: Path, kind: str) -> list[tuple]:
     return list(zip(*columns))
 
 
-def read_frame(path: Path, kind: str) -> pd.DataFrame:
-    """A file as a table of columns (`ts` a UTC timestamp): one pass in native code, for the readers that take years of minutes."""
-    return _read(path, kind).to_pandas()
+def read_frame(path: Path, kind: str, columns: tuple[str, ...] | None = None) -> pd.DataFrame:
+    """A file as a table of columns (`ts` a UTC timestamp): one pass in native code, for the readers that take years of minutes. `columns` limits what is read."""
+    return _read(path, kind, columns).to_pandas()
 
 
 def write_rows(path: Path, kind: str, rows: list[tuple]) -> Stats:

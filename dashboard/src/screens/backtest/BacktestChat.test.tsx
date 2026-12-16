@@ -1,4 +1,4 @@
-import { cleanup, screen, waitFor } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearToken, setToken } from "@/api";
@@ -9,7 +9,7 @@ import { setHub } from "../chat/hub";
 import { FakeServer } from "../chat/testkit";
 import { BacktestScreen } from "./BacktestScreen";
 import { resetOwnerGate } from "./api";
-import { SUMMARY, TRADES, backtestRoutes } from "./testkit";
+import { QUESTIONS, SUMMARY, TRADES, backtestRoutes, fail, makeVerdict } from "./testkit";
 
 const PROPS = { tabKey: "backtest", params: { strategy: "ema_cross_nq", version: "3" }, active: true };
 const CONVERSATION = { conversation_id: 77, agent_slug: "hokma", model: "sonnet", title: "Backtest ema_cross_nq v3", created: true };
@@ -38,8 +38,8 @@ function routes(extra: Record<string, unknown> = {}) {
   });
 }
 
-async function mount() {
-  const calls = mockApi(routes());
+async function mount(extra: Record<string, unknown> = {}) {
+  const calls = mockApi(routes(extra));
   renderWithApp(<BacktestScreen {...PROPS} />);
   const box = await screen.findByRole("textbox", { name: t("desks.chat.input") });
   server.open();
@@ -102,5 +102,96 @@ describe("Chat fijo de Backtest", () => {
     renderWithApp(<BacktestScreen {...PROPS} params={{}} />);
     expect(await screen.findByText(t("verdict.chat.pick"))).toBeInTheDocument();
     expect(calls.some((c) => c.path.endsWith("/conversation"))).toBe(false);
+  });
+
+  it("asks the open questions as a message of the creator in the chat, with no Answer button and no sheet (SPEC-049)", async () => {
+    await mount({ "GET /api/verdict/ema_cross_nq/3/questions": QUESTIONS });
+    const log = screen.getByRole("log", { name: t("chat.messages") });
+    expect(await within(log).findByText(t("verdict.questions.chat.intro.many", { n: 3 }))).toBeInTheDocument();
+    expect(log.textContent).toContain(t("verdict.question.survivorship_free"));
+    expect(log.textContent).toContain(t("verdict.question.gaps_checked"));
+    expect(log.textContent).toContain(t("verdict.question.holdout_untouched"));
+    expect(log.textContent).not.toContain(t("verdict.question.point_in_time"));      // the answered one is not asked again
+    expect(log.textContent).toContain(t("verdict.questions.chat.how"));
+    expect(screen.queryByRole("button", { name: "Responder" })).toBeNull();
+    expect(document.querySelector(".bt-questions")).toBeNull();
+  });
+
+  it("the owner answers by writing: the answers are saved, the suggestion is recomputed and nothing goes to the creator", async () => {
+    const after = makeVerdict({ verdict: "review", open_questions: [], sentences: ["Suggestion: review.", "Most solid.", "Next step."] });
+    let questions = QUESTIONS;
+    const { calls, box } = await mount({
+      "GET /api/verdict/ema_cross_nq/3/questions": () => questions,
+      "POST /api/verdict/ema_cross_nq/3/answers": () => {
+        questions = questions.map((q) => ({ ...q, status: "answered" as const, answer: "yes" as const }));
+        return { saved: 3 };
+      },
+      "POST /api/verdict/41/recompute": after,
+    });
+    await screen.findByText(t("verdict.questions.chat.intro.many", { n: 3 }));
+    await userEvent.setup().type(box, "1 si{Shift>}{Enter}{/Shift}2 no: sin revisar{Shift>}{Enter}{/Shift}3 no aplica{Enter}");
+    await screen.findByText(t("verdict.questions.saved"));
+    const answers = calls.find((c) => c.path.endsWith("/answers"));
+    expect(answers?.body).toEqual({
+      answers: [
+        { key: "survivorship_free", value: "yes" },
+        { key: "gaps_checked", value: "no", note: "sin revisar" },
+        { key: "holdout_untouched", value: "na" },
+      ],
+    });
+    expect(calls.find((c) => c.path === "/api/verdict/41/recompute")?.body).toEqual({ cause: "answers" });
+    expect(calls.filter((c) => c.method === "POST" && !c.path.endsWith("/conversation")).map((c) => c.path)).toEqual(["/api/verdict/ema_cross_nq/3/answers", "/api/verdict/41/recompute"]);
+    expect(server.last("send")).toBeUndefined();
+    await screen.findByText(new RegExp(t("verdict.variant.review")));
+    // everything is answered: the creator has nothing left to ask
+    await waitFor(() => expect(screen.queryByText(t("verdict.questions.chat.intro.many", { n: 3 }))).toBeNull());
+    expect(screen.queryByText(t("verdict.recomputing"))).toBeNull();
+  });
+
+  it("shows that it is recomputing while the server works", async () => {
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { box } = await mount({
+      "GET /api/verdict/ema_cross_nq/3/questions": QUESTIONS,
+      "POST /api/verdict/ema_cross_nq/3/answers": { saved: 1 },
+      "POST /api/verdict/41/recompute": async () => {
+        await gate;
+        return makeVerdict({ verdict: "review", verdict_id: 42 });
+      },
+    });
+    await screen.findByText(t("verdict.questions.chat.intro.many", { n: 3 }));
+    await userEvent.setup().type(box, "1 si{Enter}");
+    expect(await screen.findByText(t("verdict.recomputing"))).toBeInTheDocument();
+    expect(within(document.querySelector(".bt-center") as HTMLElement).queryByRole("alert")).toBeNull();
+    release?.();
+    await screen.findByText(new RegExp(t("verdict.variant.review")));
+    expect(screen.queryByText(t("verdict.recomputing"))).toBeNull();
+  });
+
+  it("a message that is not an answer still goes to the creator while there are open questions", async () => {
+    const { calls, box } = await mount({ "GET /api/verdict/ema_cross_nq/3/questions": QUESTIONS });
+    await screen.findByText(t("verdict.questions.chat.intro.many", { n: 3 }));
+    await userEvent.setup().type(box, "por que cae?{Enter}");
+    expect(server.last("send")).toMatchObject({ conversation_id: "77", text: "Sobre ema_cross_nq v3, corrida 812:\npor que cae?" });
+    expect(calls.some((c) => c.path.endsWith("/answers"))).toBe(false);
+  });
+
+  it("when saving the answers fails it says so and the questions stay open", async () => {
+    const { box } = await mount({
+      "GET /api/verdict/ema_cross_nq/3/questions": QUESTIONS,
+      "POST /api/verdict/ema_cross_nq/3/answers": () => fail(500, "boom", "boom"),
+    });
+    await screen.findByText(t("verdict.questions.chat.intro.many", { n: 3 }));
+    await userEvent.setup().type(box, "1 si{Enter}");
+    expect(await within(document.querySelector(".bt-center") as HTMLElement).findByRole("alert")).toBeInTheDocument();
+    expect(screen.getByText(t("verdict.questions.chat.intro.many", { n: 3 }))).toBeInTheDocument();
+  });
+
+  it("does not ask when the version has no open questions", async () => {
+    await mount({ "GET /api/verdict/ema_cross_nq/3": makeVerdict({ open_questions: [] }) });
+    await screen.findByRole("textbox", { name: t("desks.chat.input") });
+    expect(screen.queryByText(t("verdict.questions.chat.how"))).toBeNull();
   });
 });

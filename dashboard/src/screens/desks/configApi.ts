@@ -1,5 +1,5 @@
 import { api, ApiError } from "@/api";
-import type { ActivateResult, DeskConnection, DeskDetail, DeskPatch, DeskStrategyVersion, RunAccount, StrategyRun } from "./configTypes";
+import type { ActivateResult, DeskConnection, Nt8LocalStatus, DeskDetail, DeskPatch, DeskStrategyVersion, RunAccount, StrategyRun } from "./configTypes";
 
 const base = (id: number) => `/api/desks/${id}`;
 
@@ -48,6 +48,8 @@ export const deskConfigApi = {
     const body = await api.get<RawConnection[] | { connections: RawConnection[] }>(`${base(id)}/connections`);
     return (Array.isArray(body) ? body : (body.connections ?? [])).map(readConnection);
   },
+  /** What the desk gets from NinjaTrader (local data) for one symbol: one call when the symbol opens or changes, never polled. */
+  nt8Local: (id: number, symbol: string) => api.get<Nt8LocalStatus>(`${base(id)}/nt8-local?symbol=${encodeURIComponent(symbol)}`),
   /** "Activar mis conexiones": turns on the connected providers the desk has no row for; never overrides a choice. */
   activateMine: (id: number) => api.post<ActivateResult>(`${base(id)}/connections/activate`, {}),
   /** The versions of the Strategies module this desk uses. */

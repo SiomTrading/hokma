@@ -47,7 +47,20 @@ class ConnectionService:
 
     def is_enabled(self, provider_id: str) -> bool:
         spec = self.catalog.get(provider_id)
+        if spec is not None and spec.auth == "local":
+            return self._local_available(provider_id)                    # data already on this PC: it exists when the store has it, there is no key and no switch (task 3824)
         return self.settings.enabled(provider_id, spec.enabled_by_default if spec else False)
+
+    @staticmethod
+    def _local_available(provider_id: str) -> bool:
+        if provider_id == "ninjatrader_local":
+            try:
+                from hokma.market import nt8_local
+
+                return nt8_local.available()
+            except Exception:                                            # noqa: BLE001  (a store that cannot be read is a source that is not there)
+                return False
+        return False
 
     def has_key(self, provider_id: str) -> bool:
         return self._saved.get(provider_id, False)

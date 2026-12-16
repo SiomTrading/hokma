@@ -31,6 +31,7 @@ _MESSAGES: dict[str, Callable[[], str]] = {
     "db_failed": lambda: t("desks.err.db_failed"),
     "bad_symbol": lambda: t("desks.err.bad_symbol"),
     "bad_connection": lambda: t("desks.err.bad_connection"),
+    "nt8_local_no_data": lambda: t("desks.err.nt8_local_no_data"),
     "delete_failed": lambda: t("desks.err.delete_failed"),
     "delete_in_use": lambda: t("desks.err.delete_in_use"),
     "delete_move_failed": lambda: t("desks.err.delete_move_failed"),

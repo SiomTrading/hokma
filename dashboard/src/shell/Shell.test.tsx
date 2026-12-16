@@ -142,7 +142,7 @@ describe("top bar buttons change the grid like the design", () => {
 describe("tabs and screens", () => {
   it("opens, activates and closes tabs, and shows the closed view", async () => {
     renderShell();
-    const strip = () => screen.getAllByRole("button", { name: /^Cerrar (?!terminal)/ });
+    const strip = () => screen.getAllByRole("button", { name: /^Cerrar (?!terminal|todas)/ });
     expect(strip()).toHaveLength(2);
     await userEvent.click(screen.getByRole("button", { name: t("nav.chart") }));
     expect(strip()).toHaveLength(3);
@@ -150,6 +150,13 @@ describe("tabs and screens", () => {
     expect(screen.getByText("Todo cerrado")).toBeInTheDocument();
     await userEvent.click(within(screen.getByRole("main")).getByRole("button", { name: t("nav.newChat") }));
     expect(screen.queryByText("Todo cerrado")).not.toBeInTheDocument();
+  });
+
+  it("closes every tab at once with the close-all button", async () => {
+    renderShell();
+    await userEvent.click(screen.getByRole("button", { name: t("top.closeAll") }));
+    expect(screen.getByText("Todo cerrado")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: t("top.closeAll") })).not.toBeInTheDocument();
   });
 
   it("shows a neutral state for a screen nobody registered", () => {
@@ -180,7 +187,7 @@ describe("tabs and screens", () => {
     await userEvent.click(screen.getByRole("button", { name: "Terminal" }));
     first.unmount();
     renderShell();
-    expect(screen.getAllByRole("button", { name: /^Cerrar (?!terminal)/ })).toHaveLength(3);
+    expect(screen.getAllByRole("button", { name: /^Cerrar (?!terminal|todas)/ })).toHaveLength(3);
     expect(screen.queryByRole("region", { name: "Terminal" })).not.toBeInTheDocument();
   });
 

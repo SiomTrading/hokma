@@ -45,6 +45,8 @@ export interface ShellApi {
    */
   openScreen: (screen: string, params?: TabParams) => void;
   closeTab: (key: string) => void;
+  /** Closes every tab; the shell goes back to its empty screen. */
+  closeAll: () => void;
   activateTab: (key: string) => void;
   setTabTitle: (key: string, title: string | undefined) => void;
   /** Ties a draft chat tab to the conversation the engine created for it, without changing its key or remounting it. */
@@ -185,6 +187,12 @@ export function ShellProvider({ children }: { children: ReactNode }) {
     setActiveKey((active) => (active === key ? (rest[rest.length - 1]?.key ?? null) : active));
   }, []);
 
+  const closeAll = useCallback(() => {
+    tabsRef.current = [];
+    setTabs([]);
+    setActiveKey(null);
+  }, []);
+
   const setTabTitle = useCallback((key: string, title: string | undefined) => {
     setTabs((current) => current.map((t) => (t.key === key && t.title !== title ? { ...t, title } : t)));
   }, []);
@@ -283,6 +291,7 @@ export function ShellProvider({ children }: { children: ReactNode }) {
       activeKey,
       openScreen,
       closeTab,
+      closeAll,
       activateTab: setActiveKey,
       setTabTitle,
       bindConversation,
@@ -311,7 +320,7 @@ export function ShellProvider({ children }: { children: ReactNode }) {
       on,
     }),
     [
-      tabs, activeKey, openScreen, closeTab, setTabTitle, bindConversation, setTabParams, sidebar, rightPanel, terminal, focus, toggleSidebar, toggleCompact, toggleRightPanel,
+      tabs, activeKey, openScreen, closeTab, closeAll, setTabTitle, bindConversation, setTabParams, sidebar, rightPanel, terminal, focus, toggleSidebar, toggleCompact, toggleRightPanel,
       toggleTerminal, toggleFocus, theme, setTheme, locale, setLocale, settings, openSettings, closeSettings, sidebarQuery,
       focusSearch, newConversation, toasts, toast, dismissToast, emit, on,
     ],

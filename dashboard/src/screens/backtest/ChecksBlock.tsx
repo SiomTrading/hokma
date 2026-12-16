@@ -7,30 +7,16 @@ import { formatDate, phaseKey, splitCode } from "./format";
 import { PHASES } from "./types";
 import type { CheckStatus, Verdict, VerdictCheck, VerdictExclusion } from "./types";
 
-/** The check of the traffic light that each question of the sheet answers (section 5.3). */
-export const QUESTION_OF_CHECK: Record<string, string> = {
-  point_in_time: "point_in_time",
-  survivorship_free: "survivorship_free",
-  corporate_actions: "corporate_actions",
-  data_gaps: "gaps_checked",
-  in_sample_tuning: "in_sample_tuning",
-  holdout_untouched: "holdout_untouched",
-  impact_modeled: "impact_modeled",
-  financing_and_borrow: "borrow_costs_modeled",
-  capacity: "capacity_checked",
-};
-
 const TONE: Record<CheckStatus, "ok" | "warn" | "bad" | "default"> = { pass: "ok", warn: "warn", fail: "bad", unknown: "default", na: "default" };
 
 interface Props {
   verdict: Verdict;
   ownerBlocked: boolean;
   onVerdict: (verdict: Verdict) => void;
-  onAnswer: () => void;
 }
 
-/** B: the 24 checks grouped by the six phases of audit.PHASES, with Remove, Put back and Answer. */
-export function ChecksBlock({ verdict, ownerBlocked, onVerdict, onAnswer }: Props) {
+/** B: the 24 checks grouped by the six phases of audit.PHASES, with Remove and Put back. The questions that wait for an answer are asked in the chat. */
+export function ChecksBlock({ verdict, ownerBlocked, onVerdict }: Props) {
   const { t, locale } = useI18n();
   const [removing, setRemoving] = useState<string | null>(null);
   const [reason, setReason] = useState("");
@@ -38,7 +24,6 @@ export function ChecksBlock({ verdict, ownerBlocked, onVerdict, onAnswer }: Prop
   const [error, setError] = useState<string | null>(null);
 
   const exclusionOf = (key: string): VerdictExclusion | undefined => verdict.excluded.find((item) => item.key === key);
-  const openKeys = new Set(verdict.open_questions.map((q) => q.key));
 
   const run = async (key: string, call: () => Promise<Verdict>) => {
     setBusy(key);
@@ -89,8 +74,6 @@ export function ChecksBlock({ verdict, ownerBlocked, onVerdict, onAnswer }: Prop
                 const excluded = check.excluded || exclusion !== undefined;
                 // What the system took out because it does not apply cannot be put back from the screen (the route refuses it): the answer of the question decides.
                 const automatic = exclusion?.by === "system";
-                const question = QUESTION_OF_CHECK[check.key];
-                const asks = check.status === "unknown" && !excluded && question !== undefined && openKeys.has(question);
                 return (
                   <li key={check.key} className="bt-check" data-status={excluded ? "excluded" : check.status} data-check={check.key}>
                     <span className="bt-check-no" aria-label={t("verdict.row.number", { n: check.number })}>
@@ -144,11 +127,6 @@ export function ChecksBlock({ verdict, ownerBlocked, onVerdict, onAnswer }: Prop
                       ) : null}
                     </div>
                     <div className="bt-check-actions">
-                      {asks ? (
-                        <Button size="sm" onClick={onAnswer} disabled={ownerBlocked} aria-label={`${t("verdict.row.answer")}: ${name(check)}`}>
-                          {t("verdict.row.answer")}
-                        </Button>
-                      ) : null}
                       {excluded && !automatic ? (
                         <Button
                           size="sm"

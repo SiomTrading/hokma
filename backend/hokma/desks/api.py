@@ -203,6 +203,11 @@ def list_connections(desk_id: int) -> dict:
     return {"connections": service.list_connections(desk_id)}
 
 
+@router.get("/api/desks/{desk_id}/nt8-local")
+def nt8_local_status(desk_id: int, symbol: str = "NQ=F") -> dict:
+    return service.nt8_local_status(desk_id, symbol)
+
+
 @router.put("/api/desks/{desk_id}/connections/{provider_id}")
 def set_connection(desk_id: int, provider_id: str, body: ConnectionChoice) -> dict:
     return service.set_connection(desk_id, provider_id, body.enabled)

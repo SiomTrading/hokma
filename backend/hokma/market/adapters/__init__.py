@@ -12,6 +12,7 @@ from hokma.market.adapters.coinbase import CoinbaseSource
 from hokma.market.adapters.finnhub import FinnhubSource
 from hokma.market.adapters.ibkr import IbkrSource
 from hokma.market.adapters.polling import PollingLiveSource
+from hokma.market.nt8_local import NinjaTraderLocalSource
 from hokma.market.adapters.schwab import SchwabSource
 from hokma.market.adapters.siomtrading_futures import SiomTradingFuturesSource
 from hokma.market.providers import ProviderSpec
@@ -26,6 +27,7 @@ ADAPTERS: dict[str, AdapterFactory] = {
     "siomtrading_futures": lambda spec, secret, url: SiomTradingFuturesSource(spec, secret or "", url),
     "schwab": lambda spec, secret, url: SchwabSource(spec),            # the session lives in hokma.schwab.auth, not here
     "ibkr": lambda spec, secret, url: IbkrSource(spec),                # the session lives in hokma.broker.ibkr.session, not here
+    "ninjatrader_local": lambda spec, secret, url: NinjaTraderLocalSource(spec),   # the quotes of the AddOn (hokma.broker.nt8_bridge), no key
 }
 
 

@@ -73,7 +73,16 @@ export interface ChatWords {
   input: string;
 }
 
-export function DeskChat({ desk, about, open, label, onHide, words }: { desk?: DeskSummary; about?: string; open?: () => Promise<DeskConversation>; label?: string; onHide?: () => void; words?: ChatWords }) {
+/**
+ * SPEC-049 (the Backtest screen): `pinned` is a message of the creator that the screen puts at the end of the chat while it has something to ask (it is not saved in the conversation),
+ * and `intercept` lets the screen take a message of the owner that answers it: it returns true when it handled the text, and then nothing is sent to the creator.
+ */
+export interface ChatHooks {
+  pinned?: string;
+  intercept?: (text: string) => boolean;
+}
+
+export function DeskChat({ desk, about, open, label, onHide, words, pinned, intercept }: { desk?: DeskSummary; about?: string; open?: () => Promise<DeskConversation>; label?: string; onHide?: () => void; words?: ChatWords } & ChatHooks) {
   const { t } = useI18n();
   const [load, setLoad] = useState<Load>({ state: "loading" });
   const deskId = desk?.id;
@@ -91,7 +100,7 @@ export function DeskChat({ desk, about, open, label, onHide, words }: { desk?: D
   return (
     <Pane className="dterm-chat" aria-label={words?.title ?? t("desks.terminal.chat")}>
       {load.state === "ready" ? (
-        <DeskChatBody key={load.conversation.id} desk={desk} label={label} conversation={load.conversation} about={about} onHide={onHide} words={words} onNewSession={(conversation) => setLoad({ state: "ready", conversation })} />
+        <DeskChatBody key={load.conversation.id} desk={desk} label={label} conversation={load.conversation} about={about} onHide={onHide} words={words} pinned={pinned} intercept={intercept} onNewSession={(conversation) => setLoad({ state: "ready", conversation })} />
       ) : (
         <>
           <div className="dterm-ph">
@@ -119,7 +128,7 @@ function HideButton({ onHide }: { onHide: () => void }) {
   );
 }
 
-function DeskChatBody({ desk, label, conversation, about, onHide, words, onNewSession }: { desk?: DeskSummary; label?: string; conversation: DeskConversation; about?: string; onHide?: () => void; words?: ChatWords; onNewSession?: (conversation: DeskConversation) => void }) {
+function DeskChatBody({ desk, label, conversation, about, onHide, words, pinned, intercept, onNewSession }: { desk?: DeskSummary; label?: string; conversation: DeskConversation; about?: string; onHide?: () => void; words?: ChatWords; onNewSession?: (conversation: DeskConversation) => void } & ChatHooks) {
   const { t } = useI18n();
   const shell = useShell();
   const hub = getHub();
@@ -133,6 +142,7 @@ function DeskChatBody({ desk, label, conversation, about, onHide, words, onNewSe
   const [starting, setStarting] = useState(false);
   const composer = useRef<ComposerHandle>(null);
   const scroller = useRef<HTMLDivElement>(null);
+  const openedFor = useRef<string | number | null>(null);
   const stateRef = useRef(state);
   stateRef.current = state;
   const tRef = useRef(t);
@@ -176,8 +186,11 @@ function DeskChatBody({ desk, label, conversation, about, onHide, words, onNewSe
     if (!el) return;
     const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 160;
     const last = state.items[state.items.length - 1];
-    if (nearBottom || last?.kind === "user") el.scrollTop = el.scrollHeight;
-  }, [state.items, state.loading]);
+    // Opening a conversation lands on the last message: the first render with the loaded messages forces the bottom.
+    const opening = !state.loading && state.items.length > 0 && openedFor.current !== conversation.id;
+    if (opening) openedFor.current = conversation.id;
+    if (opening || nearBottom || last?.kind === "user") el.scrollTop = el.scrollHeight;
+  }, [state.items, state.loading, pinned]);
 
   // Once the budget is raised or the week turns, the box opens again.
   useEffect(() => {
@@ -185,6 +198,11 @@ function DeskChatBody({ desk, label, conversation, about, onHide, words, onNewSe
   }, [desk?.budget_state]);
 
   const send = (text: string, attachments: AttachmentChip[]): boolean => {
+    // The screen can take the message as its own (an answer to the questions of the creator): it shows in the chat and no turn starts.
+    if (intercept && attachments.length === 0 && intercept(text)) {
+      dispatch({ type: "local_user", text });
+      return true;
+    }
     // `about` is the line that tells the chief which report the question is about (the Analysis panel): the chief reads it with desk_analysis_get.
     const message = { type: "send", conversation_id: conversation.id, text: about ? `${about}\n${text}` : text, attachments: attachments.map((chip) => chip.id) };
     if (!hub.send(message)) {
@@ -265,7 +283,7 @@ function DeskChatBody({ desk, label, conversation, about, onHide, words, onNewSe
       <div ref={scroller} className="chat-scroll dterm-chat-scroll" role="log" aria-live="polite" aria-label={t("chat.messages")}>
         {state.loading ? <Loading label={t("chat.loading")} /> : null}
         {state.loadError ? <ErrorState message={state.loadError} onRetry={() => { dispatch({ type: "reset", id: conversation.id }); client.current!.onOpen(); }} /> : null}
-        {!state.loading && !state.loadError && state.items.length === 0 ? (
+        {!state.loading && !state.loadError && state.items.length === 0 && !pinned ? (
           <EmptyState icon="chat" title={words?.emptyTitle ?? t("desks.chat.empty.title")} description={words?.emptyText ?? t("desks.chat.empty.text")} />
         ) : null}
         {state.items.map((item) => (
@@ -275,6 +293,7 @@ function DeskChatBody({ desk, label, conversation, about, onHide, words, onNewSe
             actions={{ projectName: name, canSave: false, onPermission: answerPermission, onSaveMessage: () => undefined, onSaveAttachment: () => undefined }}
           />
         ))}
+        {pinned ? <MessageItem item={{ kind: "assistant", key: "pinned-questions", text: pinned, streaming: false, status: "complete" }} actions={{ projectName: name, canSave: false, onPermission: answerPermission, onSaveMessage: () => undefined, onSaveAttachment: () => undefined }} /> : null}
         <WorkingLine conversationId={conversation.id} running={state.running} />
       </div>
 

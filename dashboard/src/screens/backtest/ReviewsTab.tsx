@@ -24,7 +24,6 @@ interface Props {
   thresholdsOpen: boolean;
   onThresholdsOpen: (open: boolean) => void;
   onVerdict: (verdict: Verdict) => void;
-  onAnswer: () => void;
 }
 
 /** The tab Revisiones (SPEC-064 2.6): what the screen showed one block under another, now in closed drawers. Nothing opens by itself, and the editor of the limits is not even mounted until it is opened. */
@@ -51,10 +50,10 @@ export function ReviewsTab(p: Props) {
           <Fold name="verdict" title={t("verdict.block.verdict")}>
             {meta ? <p className="p bt-meta">{meta}</p> : null}
             {removed > 0 ? <p className="p bt-inherited">{removed === 1 ? t("verdict.header.inherited.one") : t("verdict.header.inherited", { n: removed })}</p> : null}
-            <VerdictBlock verdict={verdict} ownerBlocked={p.ownerBlocked} onAnswer={p.onAnswer} noWalkForward={verdict.runs.walkforward === null} />
+            <VerdictBlock verdict={verdict} noWalkForward={verdict.runs.walkforward === null} />
           </Fold>
           <Fold name="checks" title={t("verdict.block.checks")}>
-            <ChecksBlock verdict={verdict} ownerBlocked={p.ownerBlocked} onVerdict={p.onVerdict} onAnswer={p.onAnswer} />
+            <ChecksBlock verdict={verdict} ownerBlocked={p.ownerBlocked} onVerdict={p.onVerdict} />
           </Fold>
         </>
       ) : (

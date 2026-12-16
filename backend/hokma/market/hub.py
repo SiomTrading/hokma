@@ -685,7 +685,17 @@ class MarketHub:
             return False
         if spec.auth == "oauth" and not getattr(self.config, "signed_in", lambda _id: True)(provider_id):
             return False
+        if spec.auth == "local" and not self._local_live(provider_id):
+            return False
         return self.config.is_enabled(provider_id) and (not spec.needs_key or self.config.has_key(provider_id))
+
+    @staticmethod
+    def _local_live(provider_id: str) -> bool:
+        if provider_id == "ninjatrader_local":
+            from hokma.market import nt8_local
+
+            return nt8_local.live_ready()
+        return False
 
     def _active_broker(self, asset: str | None) -> str | None:
         """The broker that gives the live data of this asset class (SPEC-016 3.6): the one the user chose among those connected, else the
@@ -709,13 +719,17 @@ class MarketHub:
             return False                                       # two brokers: only the one the user chose serves
         if spec.auth == "oauth" and not getattr(self.config, "signed_in", lambda _id: True)(provider_id):
             return False                                       # keys saved but no session: nothing to connect yet
+        if spec.auth == "local" and not self._local_live(provider_id):
+            return False                                       # local data streams only while its program (the AddOn of NinjaTrader) is connected: no AddOn, the next source
         return self.config.is_enabled(provider_id) and (not spec.needs_key or self.config.has_key(provider_id))
 
     def _candidates(self, symbol: str, asset: str | None, exclude: frozenset[str]) -> list[tuple[ProviderRuntime, str]]:
         """The providers that could serve the symbol, in the owner's priority order. Connects nothing."""
         candidates: list[tuple[ProviderRuntime, str]] = []
         if asset is not None:
-            for provider_id in self.config.order(asset):
+            ordered = list(self.config.order(asset))
+            ordered += [pid for pid, spec in self.catalog.providers.items() if spec.auth == "local" and pid not in ordered]     # after the owner's order: only a desk that chose it gets it first
+            for provider_id in ordered:
                 spec = self.catalog.get(provider_id)
                 if provider_id in exclude or spec is None or asset not in spec.asset_classes:
                     continue
@@ -1366,7 +1380,7 @@ class MarketHub:
             return {"state": "signed_out", "session_expires_at": None, "accounts": []}
 
     def cards(self) -> list[dict]:
-        return [self.card(pid) for pid in self.catalog.providers]
+        return [self.card(pid) for pid, spec in self.catalog.providers.items() if spec.auth != "local"]     # local data is chosen in the desk, it has no card in Connections
 
     def groups(self) -> dict[str, list[str]]:
         """The order of each asset class (what 1.0.8 sent). `uses()` has all the rows of "Order of use"."""

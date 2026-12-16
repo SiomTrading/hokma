@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { ErrorState, Loading, Toggle } from "@/design";
 import { strategyBankApi } from "@/api/strategyBank";
 import type { StrategyTree, TreeStrategy } from "@/api/strategyBank";
-import type { RunAccount, StrategyRun } from "../../configTypes";
+import { useDeskRuns } from "../../useDeskRuns";
 import { StrategyRuns } from "./StrategyRuns";
 import { useI18n } from "@/i18n";
 import { folderName, folderPath } from "../../../strategies/treeModel";
@@ -23,23 +23,7 @@ export function StrategiesSection({ deskId }: Props) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [runs, setRuns] = useState<StrategyRun[]>([]);
-  const [accounts, setAccounts] = useState<RunAccount[]>([]);
-
-  const loadRuns = useCallback(() => {
-    deskConfigApi
-      .runs(deskId)
-      .then((body) => {
-        setRuns(body.runs ?? []);
-        setAccounts(body.accounts ?? []);
-      })
-      .catch(() => undefined);
-  }, [deskId]);
-  useEffect(() => {
-    loadRuns();
-    const timer = window.setInterval(loadRuns, 5000);
-    return () => window.clearInterval(timer);
-  }, [loadRuns]);
+  const { runs, accounts, reload: loadRuns } = useDeskRuns(deskId);
 
   const load = useCallback(() => {
     setLoadError(null);

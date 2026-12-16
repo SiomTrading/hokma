@@ -15,7 +15,7 @@ ASSET_CLASSES = ("equity", "crypto", "forex", "future")
 # The keys `priority` accepts in connections.json: the asset classes plus the uses that are not an asset class
 # (candles of stocks, options, news and company data). The order here is the order of the rows of "Order of use".
 USES = ("equity", "bars", "options", "future", "crypto", "forex", "news")
-AUTH_KINDS = ("key", "oauth", "gateway")      # gateway: a program on the user's PC (IB's TWS or Gateway), no key in Hokma
+AUTH_KINDS = ("key", "oauth", "gateway", "local")      # gateway: a program on the user's PC (IB's TWS or Gateway), no key in Hokma; local: data already on this PC (NinjaTrader, task 3824)
 DATA_STATES = ("live", "delayed")
 LOOPBACK_HOSTS = ("127.0.0.1",)               # the only address a gateway provider may have: the program runs on this same machine
 GATEWAY_MODES = ("paper", "live")
@@ -96,7 +96,7 @@ def parse_catalog(raw: dict) -> ProviderCatalog:
         if use in ASSET_CLASSES:
             # A provider that covers the class but is missing from the default order goes last. The uses that are not
             # an asset class (bars, options, news) list exactly the providers the file names.
-            order += [p.id for p in providers.values() if use in p.asset_classes and p.id not in order]
+            order += [p.id for p in providers.values() if use in p.asset_classes and p.id not in order and p.auth != "local"]   # local data is no row of the owner's order: a desk chooses it
         priority[use] = tuple(order)
     poll = raw["polling"]
     return ProviderCatalog(providers, priority, PollingSpec(

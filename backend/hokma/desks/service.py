@@ -1041,19 +1041,35 @@ def list_connections(desk_id: int, db: Database | None = None) -> list[dict[str,
     return [{"provider_id": pid, "name": spec.name, "asset_classes": list(spec.asset_classes),
              "needs_key": spec.needs_key, "key_ready": (not spec.needs_key) or service.has_key(pid),
              "enabled_global": service.is_enabled(pid), "enabled": chosen.get(pid, False)}
-            for pid, spec in service.catalog.providers.items()]
+            for pid, spec in service.catalog.providers.items()
+            if spec.auth != "local" or service.is_enabled(pid)]            # NinjaTrader (local data) is offered only when its store has data (SPEC-048 US-1)
 
 
 def set_connection(desk_id: int, provider_id: str, enabled: Any, db: Database | None = None) -> dict[str, Any]:
     """Choose whether this desk uses a provider. The key itself is set in Connections, not here."""
-    if _market_service().catalog.get(provider_id) is None:
+    service = _market_service()
+    spec = service.catalog.get(provider_id)
+    if spec is None:
         raise DeskError("bad_connection", 404)
     if not isinstance(enabled, bool):
         raise DeskError("bad_status", 400)
+    if enabled and spec.auth == "local" and not service.is_enabled(provider_id):
+        raise DeskError("nt8_local_no_data", 409)                       # nothing local to read: the source is not offered (SPEC-048 US-3)
     with _db(db).write() as u:
         _desk(u, desk_id)
         row = u.desks.set_connection(desk_id, provider_id, enabled)
     return {"provider_id": row.provider_id, "enabled": row.enabled}
+
+
+def nt8_local_status(desk_id: int, symbol: str, db: Database | None = None) -> dict[str, Any]:
+    """What this desk gets from NinjaTrader (local data) for a symbol (SPEC-048 US-1 and US-3): whether the desk uses it, the contract in force, the first and last day the
+    store holds, whether an AddOn is connected for the live data, and, when there is nothing to read, the reason in words (never a blank panel)."""
+    from hokma.market import nt8_local
+
+    with _db(db).read() as u:
+        _desk(u, desk_id)
+        used = any(c.provider_id == nt8_local.PROVIDER_ID and c.enabled for c in u.desks.list_connections(desk_id))
+    return {"provider_id": nt8_local.PROVIDER_ID, "symbol": symbol, "available": nt8_local.available(), "used": used, **nt8_local.status(symbol)}
 
 
 def connections_for_new_desk(u, desk_id: int) -> list[str]:
@@ -1063,7 +1079,7 @@ def connections_for_new_desk(u, desk_id: int) -> list[str]:
     service = _market_service()
     if not getattr(service, "loaded", True):
         service.load()
-    added = [pid for pid in service.catalog.providers if service.is_added(pid)]
+    added = [pid for pid, spec in service.catalog.providers.items() if service.is_added(pid) and spec.auth != "local"]   # local data is chosen by the desk, never given
     rank = {pid: i for i, pid in enumerate(service.order("bars"))}
     added.sort(key=lambda pid: rank.get(pid, len(rank)))
     for pid in added:
@@ -1079,7 +1095,7 @@ def activate_my_connections(desk_id: int, db: Database | None = None) -> dict[st
     service = _market_service()
     if not getattr(service, "loaded", True):
         service.load()
-    added = [pid for pid in service.catalog.providers if service.is_added(pid)]
+    added = [pid for pid, spec in service.catalog.providers.items() if service.is_added(pid) and spec.auth != "local"]
     rank = {pid: i for i, pid in enumerate(service.order("bars"))}
     added.sort(key=lambda pid: rank.get(pid, len(rank)))
     made: list[str] = []

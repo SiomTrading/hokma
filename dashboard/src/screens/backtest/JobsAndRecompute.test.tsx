@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale, t } from "@/i18n";
@@ -6,7 +6,7 @@ import { mockApi } from "@/screens/system/testkit";
 import { renderWithApp } from "@/test/utils";
 import { BacktestScreen, POLL_MS } from "./BacktestScreen";
 import { resetOwnerGate, verdictApi } from "./api";
-import { QUESTIONS, SUMMARY, TRADES, backtestRoutes, makeVerdict } from "./testkit";
+import { SUMMARY, TRADES, backtestRoutes, makeVerdict } from "./testkit";
 import type { JobStatus } from "./types";
 
 beforeEach(() => {
@@ -176,32 +176,6 @@ describe("A recompute that takes longer than 30 seconds", () => {
     expect(signal?.aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(60_000);
     await expect(pending).resolves.toMatchObject({ verdict_id: 41 });
-  });
-
-  it("the sheet of questions shows that it is recomputing while the server works, then the new verdict", async () => {
-    let release: (() => void) | undefined;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    mockApi(
-      routes({
-        "GET /api/verdict/ema_cross_nq/3/questions": QUESTIONS,
-        "POST /api/verdict/ema_cross_nq/3/answers": { saved: 1 },
-        "POST /api/verdict/41/recompute": async () => {
-          await gate;
-          return makeVerdict({ verdict: "review", verdict_id: 42 });
-        },
-      }),
-    );
-    renderWithApp(<BacktestScreen {...PROPS} />);
-    await screen.findByText(suggestion());
-    await userEvent.click(screen.getAllByRole("button", { name: t("verdict.questions.answer") })[0] as HTMLElement);
-    await userEvent.click(await screen.findByRole("button", { name: t("verdict.q.confirm") }));
-    expect(await screen.findByText(t("verdict.recomputing"))).toBeInTheDocument();
-    expect(within(document.querySelector(".bt-center") as HTMLElement).queryByRole("alert")).toBeNull();      // the chat on the right has its own state
-    release?.();
-    await screen.findByText(new RegExp(t("verdict.variant.review")));
-    expect(screen.queryByText(t("verdict.recomputing"))).toBeNull();
   });
 });
 

@@ -733,6 +733,7 @@ class Nt8Bridge:
         self._offline: dict[str, Cache] = {}             # by kid: the last accounts of a team whose AddOn went away
         self._seen: dict[str, dict[str, Any]] = {}       # by kid: {ip, version, at} of the last session of each team
         self._lock = threading.Lock()
+        self._quote_listeners: list[Callable[[dict[str, Any]], None]] = []   # who wants every quote the moment it arrives (the live data of a desk, task 3824)
         self.outdated: set[str] = set()                  # kids whose AddOn was refused for its version
         self.loop: asyncio.AbstractEventLoop | None = None       # the loop of the sockets, for the callers that live in a thread
         self._server: asyncio.base_events.Server | None = None
@@ -792,6 +793,26 @@ class Nt8Bridge:
 
     def _alive(self, session: _Session) -> bool:
         return not session.closed and self._mono() - session.last_rx <= self.silence
+
+    def add_quote_listener(self, listener: Callable[[dict[str, Any]], None]) -> None:
+        """`listener(record)` runs for every quote an AddOn pushes, on the socket thread: it must not block (hand the record to another loop and return)."""
+        with self._lock:
+            if listener not in self._quote_listeners:
+                self._quote_listeners.append(listener)
+
+    def remove_quote_listener(self, listener: Callable[[dict[str, Any]], None]) -> None:
+        with self._lock:
+            if listener in self._quote_listeners:
+                self._quote_listeners.remove(listener)
+
+    def _push_quote(self, record: dict[str, Any]) -> None:
+        with self._lock:
+            listeners = list(self._quote_listeners)
+        for listener in listeners:
+            try:
+                listener(dict(record))
+            except Exception:                                              # noqa: BLE001  (a listener never breaks the data path; its error is not logged with the data)
+                log.warning("a quote listener failed")
 
     def connected(self) -> bool:
         """True when at least one AddOn is connected."""
@@ -1325,7 +1346,9 @@ class Nt8Bridge:
         elif t == "quote":
             instrument = _text(body.get("instrument"))
             if instrument is not None:
-                cache.put_quote({"instrument": instrument, **{k: _num(body.get(k)) for k in ("bid", "ask", "last", "bid_size", "ask_size", "ts")}})
+                record = {"instrument": instrument, **{k: _num(body.get(k)) for k in ("bid", "ask", "last", "bid_size", "ask_size", "ts")}}
+                cache.put_quote(record)
+                self._push_quote(record)
 
     _WORKING = ("submitted", "accepted", "working", "partfilled")
 
@@ -1534,6 +1557,12 @@ class SharedBridge:
         raise disconnected()
 
     def subscribe(self, instruments: list[str]) -> None:
+        return None
+
+    def add_quote_listener(self, listener: Callable[[dict[str, Any]], None]) -> None:
+        return None
+
+    def remove_quote_listener(self, listener: Callable[[dict[str, Any]], None]) -> None:
         return None
 
 
