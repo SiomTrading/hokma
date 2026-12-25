@@ -103,6 +103,17 @@ def test_red_code_and_a_static_violation_are_not_saved_and_say_why_and_a_dry_run
         user_rules.save_code(rule_id=made["rule_id"], caller=CODER, db=db)
 
 
+def test_a_new_version_that_fixes_the_contracts_or_the_value_of_a_point_in_its_code_is_not_saved(db):          # SPEC-050 R8, case C12
+    bank_id, made = setup_rule(db)
+    for line, rule in (("CONTRACTS = 4", "size_constant"), ("MULTIPLIER = 2", "point_value_literal")):
+        put_files(SLUG, strategy=STRATEGY + f"\n{line}\n")
+        out = user_rules.save_code(rule_id=made["rule_id"], caller=CODER, dry_run=True, db=db)
+        assert out["saved"] is False and out["ok"] is False and [f["rule"] for f in out["static"]] == [rule] and "STATIC strategy.py" in out["output"]
+    put_files(SLUG)
+    assert user_rules.save_code(rule_id=made["rule_id"], caller=CODER, dry_run=True, db=db)["ok"] is True
+    assert rows(db, "SELECT * FROM user_rule_versions") == []
+
+
 def test_a_new_version_gets_the_next_number_and_a_new_copy(db):
     bank_id, made, first = saved(db)
     put_files(SLUG, strategy=STRATEGY.replace("min_range: float = 0.0", "min_range: float = 0.0\n    # second version"), version=2)

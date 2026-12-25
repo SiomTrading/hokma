@@ -29,7 +29,7 @@ KINDS = ("int", "float")
 DATA_COLUMNS = ("open", "high", "low", "close", "volume", "session_id", "is_rth")
 FLAGS = ("entry_long", "entry_short", "exit_long", "exit_short")
 LEVELS = ("stop",)
-OPTIONAL = ("target", "limit_price")
+OPTIONAL = ("target", "limit_price", "stop_usd", "target_usd")
 SIGNAL_COLUMNS = (*FLAGS, *LEVELS, *OPTIONAL)
 MAX_BARS = 2_000_000
 
@@ -193,6 +193,8 @@ class Signals:
     stop: np.ndarray
     target: np.ndarray | None = None
     limit_price: np.ndarray | None = None
+    stop_usd: np.ndarray | None = None          # USD of the whole position (not per contract); the adapter turns it into a price with the symbol and the contracts of the run
+    target_usd: np.ndarray | None = None
 
     def __len__(self) -> int:
         return len(self.entry_long)
@@ -249,7 +251,8 @@ def build_signals(columns: dict[str, np.ndarray], close: np.ndarray, *, strict: 
     The problems are all the ones found; the signals are returned for what could be read."""
     n = len(close)
     problems: list[Problem] = []
-    missing = [c for c in (*FLAGS, *LEVELS) if c not in columns]
+    needed = (*FLAGS, *(c for c in LEVELS if c != "stop" or "stop_usd" not in columns))       # a strategy whose stop is in USD (stop_usd) may leave out the column stop
+    missing = [c for c in needed if c not in columns]
     if missing:
         problems.append(Problem("signals_columns", f"the answer has no column {', '.join(missing)}.", f"Return a DataFrame with the columns {', '.join((*FLAGS, *LEVELS))} (and optionally {', '.join(OPTIONAL)}).", field=missing[0]))
     unknown = [c for c in columns if c not in SIGNAL_COLUMNS]
@@ -258,17 +261,31 @@ def build_signals(columns: dict[str, np.ndarray], close: np.ndarray, *, strict: 
     if missing:
         return Signals(*(np.zeros(n, dtype=bool) for _ in FLAGS), np.full(n, np.nan)), problems
     flags = {c: _flag(c, columns[c], n, problems) for c in FLAGS}
-    stop = _level("stop", columns["stop"], n, problems)
+    stop = _level("stop", columns["stop"], n, problems) if "stop" in columns else np.full(n, np.nan)
     target = _level("target", columns["target"], n, problems) if "target" in columns else None
     limit = _level("limit_price", columns["limit_price"], n, problems) if "limit_price" in columns else None
+    stop_usd = _level("stop_usd", columns["stop_usd"], n, problems) if "stop_usd" in columns else None
+    target_usd = _level("target_usd", columns["target_usd"], n, problems) if "target_usd" in columns else None
     both = np.flatnonzero(flags["entry_long"] & flags["entry_short"])
     if both.size:
         problems.append(Problem("signals_both_sides", f"entry_long and entry_short are both true on {both.size} bars (the first is bar {int(both[0])}).", "A bar enters long or short, never both: make the two conditions exclusive.", field="entry_long"))
     entering = flags["entry_long"] | flags["entry_short"]
-    no_stop = np.flatnonzero(entering & ~np.isfinite(stop))
+    for name, usd, price in (("stop", stop_usd, stop), ("target", target_usd, target)):
+        if usd is None:
+            continue
+        bad_value = np.flatnonzero(np.isfinite(usd) & ~(usd > 0))
+        if bad_value.size:
+            problems.append(Problem(f"signals_{name}_usd_value", f"{name}_usd has values that are not above zero (the first is bar {int(bad_value[0])}).",
+                                    f"{name}_usd is the USD of the whole position, a number above zero on an entry bar and NaN on the rest.", field=f"{name}_usd"))
+        both_levels = np.flatnonzero(np.isfinite(usd) & (np.isfinite(price) if price is not None else False))
+        if both_levels.size:
+            problems.append(Problem(f"signals_{name}_usd_both", f"a row has {name} and {name}_usd together on {both_levels.size} bars (the first is bar {int(both_levels[0])}).",
+                                    f"Give the {name} as a price or as {name}_usd on a bar, never both: leave the other as NaN.", field=f"{name}_usd"))
+    stop_in_usd = stop_usd if stop_usd is not None else np.full(n, np.nan)
+    no_stop = np.flatnonzero(entering & ~np.isfinite(stop) & ~np.isfinite(stop_in_usd))
     if no_stop.size:
         problems.append(Problem("signals_stop_missing", f"{no_stop.size} entries have no stop (the first is bar {int(no_stop[0])}).",
-                                "Every entry carries its stop as a price on the same bar: stop = where('entry_long', close - 2 * atr, ...). Without a stop the entry is not valid.", field="stop"))
+                                "Every entry carries its stop on the same bar, as a price (stop = where('entry_long', close - 2 * atr, ...)) or in USD of the position (stop_usd). Without a stop the entry is not valid.", field="stop"))
     wrong_long = np.flatnonzero(flags["entry_long"] & np.isfinite(stop) & ~(stop < close))
     wrong_short = np.flatnonzero(flags["entry_short"] & np.isfinite(stop) & ~(stop > close))
     if wrong_long.size:
@@ -284,4 +301,4 @@ def build_signals(columns: dict[str, np.ndarray], close: np.ndarray, *, strict: 
         bad = np.flatnonzero(entering & np.isfinite(limit) & ~(limit > 0))
         if bad.size:
             problems.append(Problem("signals_limit", "limit_price has values that are not above zero.", "limit_price is a price above zero, or NaN for an entry at the next open.", field="limit_price"))
-    return Signals(flags["entry_long"], flags["entry_short"], flags["exit_long"], flags["exit_short"], stop, target, limit), problems
+    return Signals(flags["entry_long"], flags["entry_short"], flags["exit_long"], flags["exit_short"], stop, target, limit, stop_usd, target_usd), problems

@@ -11,7 +11,7 @@ from hokma.factory.indicator_library import LIBRARY
 def test_the_public_names_are_a_fixed_list_and_each_one_exists():
     assert set(user_api.__all__) == {
         "dataclass", "ClassVar", "Param", "ParamSchema", "Criterion", "Signal", "SignalContext", "RuleBarContext", "IndicatorRequest", "fact", "view",
-        "clip", "Price", "Ticks", "ATR", "Pct", "INDICATORS", "ind",
+        "clip", "Price", "Ticks", "ATR", "Pct", "Usd", "INDICATORS", "ind",
         "Decision", "long", "short", "flat", "hold", "replay", "bars_from_closes", "build_strategy"}
     assert not [n for n in user_api.__all__ if not hasattr(user_api, n)]
 

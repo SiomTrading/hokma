@@ -143,7 +143,7 @@ def test_the_old_format_keeps_loading_and_running_in_the_backtest_and_the_optimi
     bank_id = make_bank(db)
     made = ok("strategy_brief_write", {"bank_id": bank_id, "slug": "old_format", "title": "Inside bar", "brief": BRIEF}, caller(CREATOR))
     put_files("old_format")
-    saved = ok("strategy_code_save", {"rule_id": made["rule_id"]}, caller(CREATOR))
+    saved = ok("strategy_code_save", {"rule_id": made["rule_id"], "default_symbol": "MNQ", "default_contracts": 1}, caller(CREATOR))
     assert saved["saved"] is True
     approved = ok("strategy_code_verdict", {"rule_version_id": saved["rule_version_id"], "verdict": "approved"}, caller(BEN))
     assert approved["status"] == "generated" and approved["registry_id"] in default_registry().entries

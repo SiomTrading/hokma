@@ -1,4 +1,8 @@
-"""Fast sweep of a signal strategy (SPEC-020, section 4.5: V-01 and B-32). Own numpy, no backtest library.
+"""Fast sweep of a strategy (SPEC-020, section 4.5: V-01 and B-32; SPEC-051 R1 to R6). Own numpy, no backtest library.
+
+Two sweeps. `sweep_signals`: a strategy with no stop and no target gives the position it wants after each close (-1, 0, +1) and the sweep fills it for thousands of combinations in one pass.
+`protective_sweep`: a strategy WITH a stop and a target (the ones of the creator) gives, bar by bar, the orders it decides (`WishOrders`, read by `runner.wish_orders`) and the sweep replays them
+under the one fill model of Hokma, the one of NinjaTrader 8, whose pure rules are in `fills.py` (see `ProtectiveRun`). Neither one is a result: they order the points and the engine confirms them.
 
 A signal strategy gives, for each bar, the position it wants after the close: -1, 0 or +1 contracts. The sweep fills it the way the
 engine does under the Hokma rules (the order decided at the close of bar N fills at the OPEN of bar N+1 with the ticks against, the
@@ -70,6 +74,7 @@ class SweepResult:
     mtm: np.ndarray                          # (N,) USD, the open position marked at the last close (as the engine does)
     trades: np.ndarray                       # (N,) closed trades
     pnl: np.ndarray | None = None            # (bars, N) USD per bar, marked to market and net of costs (only with per_bar)
+    detail: tuple["SweepTrade", ...] | None = None   # protective_sweep with detail=True: the closed trades of its only combination (the test of fidelity reads them)
 
     def scores(self, metric: str = "mtm_pnl") -> np.ndarray:
         if metric not in METRICS:
@@ -158,3 +163,167 @@ def top_overlap(a: Sequence[float], b: Sequence[float], k: int) -> int:
     first = np.argsort(-np.asarray(a, dtype=float), kind="stable")[:k]
     second = np.argsort(-np.asarray(b, dtype=float), kind="stable")[:k]
     return len(set(first.tolist()) & set(second.tolist()))
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------------
+# The sweep of a strategy with stop and target (SPEC-051 R1 to R6)
+# ---------------------------------------------------------------------------------------------------------------------------------------------------
+class Unsupported(SpecError):
+    """The fast sweep cannot stand for the engine on this strategy. `reason` is one of `UNSUPPORTED`: the search goes on with the engine in every point."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"presweep_not_available: {reason}")
+        self.reason = reason
+
+
+UNSUPPORTED = ("trailing_stop", "limit_entry", "partial_exit", "multi_leg", "sharpe_objective")
+
+
+@dataclass(frozen=True, eq=False)
+class WishOrders:
+    """What a strategy decided, bar by bar, for the sweep with stops: the orders decided at the close of each bar, sent at the open of the next one.
+    `qty` is the signed quantity of the entry (the contracts of the sizer, negative for a short; 0: none), `close` says that the strategy closes what it holds, `stop` and `target` are the
+    prices of the protective orders of that entry (NaN: none), measured from the price where the entry fills like the engine does (`fills.protective_levels`). A reversal is `close` and an entry
+    in the same bar. `tick_size` is the one of the contract."""
+    qty: np.ndarray
+    close: np.ndarray
+    stop: np.ndarray
+    target: np.ndarray
+    tick_size: float
+
+    def __len__(self) -> int:
+        return len(self.qty)
+
+
+@dataclass(frozen=True)
+class SweepTrade:
+    """A closed trade of the sweep: the bar and the price of its entry and of its exit, why it left (`stop`, `target`, `exit`: the strategy closed it, `gap`: a stop that a gap crossed), the sign
+    (+1 long), the contracts and the profit net of both commissions."""
+    entry_bar: int
+    entry_price: float
+    exit_bar: int
+    exit_price: float
+    reason: str
+    side: int
+    qty: float
+    pnl_usd: float
+
+
+def level_hit(long: bool, stop: float, target: float | None, o: float, h: float, low: float, c: float) -> tuple[str, bool] | None:
+    """Which protective order fills in a bar and whether the open decides it: (`stop` or `target`, at_open), or None. The rules of `fills.first_exit` in float, the same ones: a stop crossed by a gap
+    fills at the open; a target that the open is already beyond fills at its price; otherwise the path of the bar (the extreme nearest to the open first, a tie to the high, then the other one, then
+    the close) is walked leg by leg, a stop fills when the price touches it and a target only when the price CROSSES it. A test compares it with `fills.first_exit` on thousands of bars."""
+    if long:
+        if o <= stop:
+            return "stop", True
+        if target is not None and o > target:
+            return "target", True
+        if low > stop and (target is None or h <= target):
+            return None                                                                      # the range of the bar touches neither level
+    else:
+        if o >= stop:
+            return "stop", True
+        if target is not None and o < target:
+            return "target", True
+        if h < stop and (target is None or low >= target):
+            return None
+    here = o
+    for price in ((h, low, c) if h - o <= o - low else (low, h, c)):
+        down = price < here
+        if long:
+            if down and price <= stop:
+                return "stop", False
+            if target is not None and not down and price > target:
+                return "target", False
+        else:
+            if not down and price >= stop:
+                return "stop", False
+            if target is not None and down and price < target:
+                return "target", False
+        here = price
+    return None
+
+
+class ProtectiveRun:
+    """One combination simulated bar by bar under the fill model of NinjaTrader 8, the one of `fills.py` (R2, R3): the orders decided at the close of bar N fill at the OPEN of N+1 with the ticks of
+    slippage against the trader; the stop and the target are measured from the price where the entry fills (the levels come already measured in `WishOrders`, by `fills.protective_levels`, the one
+    function of the engine); inside a bar the first level that the path reaches fills (`level_hit`); a stop pays the ticks against, from its level or from the open when a gap crossed it; a target fills
+    at its own price. The commission is paid on each side. `runner.wish_orders` steps it one bar at a time between the decisions of the strategy (the strategy sees the position this run leaves),
+    `protective_sweep` replays a whole `WishOrders`. `costs` is optional: without it only the position is followed."""
+
+    def __init__(self, px: Arrays, costs: SweepCosts | None = None, detail: bool = False) -> None:
+        self.px, self.costs, self.detail = px, costs, detail
+        self.pos = 0.0                                   # signed contracts
+        self.entry_price = 0.0
+        self.entry_bar = 0
+        self.stop: float | None = None
+        self.target: float | None = None
+        self.realized = 0.0
+        self.trades = 0
+        self.rows: list[SweepTrade] = []
+        self._slip = 0.0 if costs is None else costs.slippage_ticks * float(costs.tick_size)
+        self._mult = 1.0 if costs is None else float(costs.multiplier)
+        self._fee = 0.0 if costs is None else float(costs.commission_per_side)
+
+    @property
+    def side(self) -> str | None:
+        return None if self.pos == 0 else ("long" if self.pos > 0 else "short")
+
+    def _leave(self, i: int, price: float, reason: str) -> None:
+        sign = 1.0 if self.pos > 0 else -1.0
+        qty = abs(self.pos)
+        pnl = sign * (price - self.entry_price) * qty * self._mult - 2.0 * self._fee * qty
+        self.realized += pnl
+        self.trades += 1
+        if self.detail:
+            self.rows.append(SweepTrade(self.entry_bar, self.entry_price, i, price, reason, int(sign), qty, pnl))
+        self.pos, self.stop, self.target = 0.0, None, None
+
+    def bar(self, i: int, qty: float = 0.0, close: bool = False, stop: float = float("nan"), target: float = float("nan")) -> str | None:
+        """Bar `i` opens with the orders that were decided at the close of bar i-1 (`close` and `qty` with their levels), then the protective orders work inside it. Returns the side held at its close."""
+        px = self.px
+        o = float(px.open[i])
+        if close and self.pos != 0:
+            self._leave(i, o - self._slip if self.pos > 0 else o + self._slip, "exit")
+        if qty != 0:
+            if self.pos != 0:
+                raise SpecError("bad_wish: an entry while a position is open and not closed")
+            self.pos = qty
+            self.entry_price = o + self._slip if qty > 0 else o - self._slip
+            self.entry_bar = i
+            self.stop = None if stop != stop else stop
+            self.target = None if target != target else target
+        if self.pos != 0 and self.stop is not None:
+            long = self.pos > 0
+            hit = level_hit(long, self.stop, self.target, o, float(px.high[i]), float(px.low[i]), float(px.close[i]))
+            if hit is not None:
+                kind, at_open = hit
+                if kind == "target":
+                    self._leave(i, float(self.target), "target")                          # a limit fills at its own price, a gap included
+                else:
+                    base = o if at_open else self.stop
+                    self._leave(i, base - self._slip if long else base + self._slip, "gap" if at_open else "stop")
+        return self.side
+
+    def result(self) -> SweepResult:
+        last = float(self.px.close[-1])
+        unrealized = 0.0
+        if self.pos != 0:
+            unrealized = (1.0 if self.pos > 0 else -1.0) * (last - self.entry_price) * abs(self.pos) * self._mult - self._fee * abs(self.pos)   # the engine curve has already paid the entry commission of the open lot
+        mtm = self.realized + unrealized
+        return SweepResult(np.array([self.realized]), np.array([mtm]), np.array([self.trades]), None, tuple(self.rows) if self.detail else None)
+
+
+def protective_sweep(bars: Arrays | Sequence[Bar], wish: WishOrders, costs: SweepCosts, *, detail: bool = False) -> SweepResult:
+    """The sweep of ONE combination of a strategy with stop and target: the orders of `wish` filled and protected under the one fill model (`ProtectiveRun`). The result has one row
+    (`realized`: closed trades net of costs, `mtm`: the open position marked at the last close, `trades`). With `detail` it carries the closed trades too."""
+    px = bars if isinstance(bars, Arrays) else arrays(bars)
+    if len(wish) != len(px):
+        raise SpecError(f"bad_spec: the orders are {len(wish)} bars and the prices are {len(px)}")
+    run = ProtectiveRun(px, costs, detail)
+    qty, close, stop, target = wish.qty, wish.close, wish.stop, wish.target
+    run.bar(0)
+    for i in range(1, len(px)):
+        j = i - 1
+        run.bar(i, float(qty[j]), bool(close[j]), float(stop[j]), float(target[j]))
+    return run.result()

@@ -33,7 +33,7 @@ const job = (over: Partial<JobStatus>): JobStatus => ({
   ...over,
 });
 
-const suggestion = () => t("verdict.variant.no_go") + ". " + t("verdict.questions.open.one");
+const suggestion = () => t("verdict.variant.no_go");
 
 /** The routes of the version with a run and an evaluation, plus what Run calls. */
 function routes(extra: Record<string, unknown> = {}): Record<string, unknown> {
@@ -171,7 +171,7 @@ describe("A recompute that takes longer than 30 seconds", () => {
         return new Response(JSON.stringify(makeVerdict()), { status: 200, headers: { "Content-Type": "application/json" } });
       }),
     );
-    const pending = verdictApi.recompute(41, "thresholds");
+    const pending = verdictApi.recompute(41);
     await vi.advanceTimersByTimeAsync(31_000);
     expect(signal?.aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(60_000);

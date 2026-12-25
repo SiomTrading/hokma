@@ -3,6 +3,7 @@ button answers a permission and how a finished routine is announced. The Telegra
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import os
@@ -32,6 +33,8 @@ TELEGRAM_LIMIT = 4000                  # characters of one message (Telegram all
 RETRY_SECONDS = 60
 RECONNECT_BACKOFF = (5, 15, 45, 120, 300)     # seconds between attempts to bring the bot up, capped at the last one
 WATCH_SECONDS = 30                             # how often a bot that should be up is checked
+QUOTE_LIMIT = 1500                       # characters of the quoted question that go ahead of the answer
+_QUOTED: contextvars.ContextVar[str | None] = contextvars.ContextVar("hokma_telegram_quoted", default=None)
 POLICY = SessionResetPolicy(mode="both", idle_minutes=120, at_hour=4)     # local time
 PROMPT_LIMIT = 3800                    # characters the approval message can show (core truncates beyond)
 
@@ -156,6 +159,27 @@ def reset_label(text: str | None) -> str:
     return " ".join(clean.split())[:LABEL_LIMIT].strip()
 
 
+def quoted_text(update: Any, bot_id: int | None = None) -> str | None:
+    """Bug 1360 / 1360 review: the text of the message the owner replied to, only when it is a message of this very
+    bot (a question of an agent) and not a forwarded one. A quote of anyone else is never put ahead of the answer.
+    The text goes in as delimited data: one line, no control characters, between the quotes of the catalog line, at most QUOTE_LIMIT."""
+    message = getattr(update, "effective_message", None) or getattr(update, "message", None)
+    replied = getattr(message, "reply_to_message", None)
+    if replied is None or bot_id is None:
+        return None
+    author = getattr(replied, "from_user", None)
+    if getattr(author, "id", None) != bot_id:
+        return None
+    if any(getattr(replied, name, None) for name in ("forward_origin", "forward_date", "forward_from", "forward_from_chat")):
+        return None
+    text = getattr(replied, "text", None)
+    if not isinstance(text, str):
+        return None
+    clean = " ".join("".join(" " if (c.isspace() or not c.isprintable()) else c for c in text).split())
+    clean = clean.replace('"', "'")[:QUOTE_LIMIT].strip()
+    return clean or None
+
+
 class HokmaLink(TelegramLink):
     """`core/` is a verbatim copy of a shared module (see MANIFEST.sha256): what Hokma needs on top is added here.
     Bug 1126: `connected` is the bot being up, not just an Application object. Bug 1127: the Avisos state tells a
@@ -225,6 +249,14 @@ class HokmaLink(TelegramLink):
             return
         await self._reply(chat.id, _topic_thread_id(message), self._t("telegram.unsupported"))
 
+    def _own_bot_id(self) -> int | None:
+        """The id of this bot: its own attribute, or the number before the colon of the token it started with."""
+        own = getattr(self._bot, "id", None)
+        if isinstance(own, int):
+            return own
+        head = (self._started_with or "").split(":", 1)[0]
+        return int(head) if head.isdigit() else None
+
     def _avisos_thread(self) -> int | None:
         return (self._store.load() or {}).get("avisos_thread_id")
 
@@ -237,7 +269,18 @@ class HokmaLink(TelegramLink):
             return await self._reply(chat.id, None, self._t("telegram.in_general"))
         if thread_id == self._avisos_thread():
             return await self._reply(chat.id, thread_id, self._t("telegram.in_avisos"))
-        await super()._handle_group_text(update)
+        token = _QUOTED.set(quoted_text(update, self._own_bot_id()))
+        try:
+            await super()._handle_group_text(update)
+        finally:
+            _QUOTED.reset(token)
+
+    async def _handle_text_message(self, update: Any, context: Any = None) -> None:
+        token = _QUOTED.set(quoted_text(update, self._own_bot_id()))            # the private chat too: a question that fell back there is answered there
+        try:
+            await super()._handle_text_message(update, context)
+        finally:
+            _QUOTED.reset(token)
 
     async def _handle_reset(self, update: Any, context: Any = None) -> None:
         group = self._group_context(update)
@@ -451,7 +494,38 @@ class HokmaLink(TelegramLink):
         self._save({"avisos_thread_id": thread_id, "avisos_group_id": group_id if thread_id else None, "avisos": state})
         if thread_id:
             self._topics[thread_id] = self._t("avisos_topic_name")
+            await self.ensure_questions_topic(revalidate)
         return thread_id is not None
+
+    async def ensure_questions_topic(self, revalidate: bool = False) -> bool:
+        """Bug 1360: the topic Quick questions, created like Avisos and checked again every time the bot comes up (a topic deleted by hand is
+        created again). It is a topic to talk in: the owner answers the questions of the agents there. Until it exists the questions go to the private chat."""
+        from hokma.telegram.core.link import _message_thread_id_for_send
+
+        group_id = self.linked_group_id()
+        if group_id is None or self._bot is None:
+            return False
+        saved = (self.topic_failure, self.topic_error)      # the state of Avisos is what the screen shows: this topic never overwrites it
+        try:
+            record = self._store.load() or {}
+            thread_id = record.get("questions_thread_id") if record.get("questions_group_id") == group_id else None
+            if thread_id and revalidate:
+                try:
+                    await self._bot.send_chat_action(chat_id=normalize_telegram_chat_id(group_id), action="typing",
+                                                     message_thread_id=_message_thread_id_for_send(thread_id))
+                except Exception as exc:
+                    if classify_failure(exc) == "network":
+                        return False                         # not proof that it is gone: keep it
+                    thread_id = None
+            if not thread_id:
+                thread_id = await self.create_topic(normalize_telegram_chat_id(group_id), self._t("questions_topic_name"))
+            group_id = self.linked_group_id() or group_id       # a migration may have changed it
+            self._save({"questions_thread_id": thread_id, "questions_group_id": group_id if thread_id else None})
+            if thread_id:
+                self._topics[thread_id] = self._t("questions_topic_name")
+            return thread_id is not None
+        finally:
+            self.topic_failure, self.topic_error = saved
 
 
 class LinkStore:
@@ -476,10 +550,11 @@ class LinkStore:
                 u.session.execute("DELETE FROM telegram_outbox WHERE sent_at IS NULL AND thread_id > 0")
                 u.session.execute("DELETE FROM telegram_session WHERE thread_id > 0")
             u.session.execute(
-                "INSERT INTO telegram_link (id, chat_id, user_name, group_id, avisos_thread_id, avisos_group_id, avisos) "
-                "VALUES (1, :c, :n, :g, :t, :ag, :a)",
+                "INSERT INTO telegram_link (id, chat_id, user_name, group_id, avisos_thread_id, avisos_group_id, avisos, "
+                "questions_thread_id, questions_group_id) VALUES (1, :c, :n, :g, :t, :ag, :a, :qt, :qg)",
                 {"c": chat, "n": record.get("user_name") or "", "g": record.get("group_id"),
-                 "t": record.get("avisos_thread_id"), "ag": record.get("avisos_group_id"), "a": record.get("avisos")})
+                 "t": record.get("avisos_thread_id"), "ag": record.get("avisos_group_id"), "a": record.get("avisos"),
+                 "qt": record.get("questions_thread_id"), "qg": record.get("questions_group_id")})
 
     def clear(self) -> None:
         with self._db().write() as u:
@@ -500,9 +575,24 @@ BROKER_DATA_KIND = "broker_data"
 BROKER_DATA_TTL = 600.0                 # seconds: a notice about the data of the broker that did not go out in 10 minutes is not news any more
 
 
-def enqueue(unit, text: str, thread_id: int | None = None, kind: str | None = None) -> int:
+QUESTIONS_TOPIC = "preguntas_rapidas"
+
+
+def questions_thread(unit) -> int:
+    """Bug 1360: where a question for the owner goes: the topic Quick questions of the linked group, else the private chat (0), where the
+    owner can answer too. Never Avisos: nobody can answer there."""
+    row = unit.session.one("SELECT group_id, questions_thread_id, questions_group_id FROM telegram_link WHERE id = 1")
+    if row and row["group_id"] and row["questions_thread_id"] and str(row["questions_group_id"]) == str(row["group_id"]):
+        return int(row["questions_thread_id"])
+    return 0
+
+
+def enqueue(unit, text: str, thread_id: int | None = None, kind: str | None = None, topic: str | None = None) -> int:
     """Put a message for the owner in the outbox (inside an open write unit). The sender delivers it.
-    `thread_id`: a topic of the group, 0 for the private chat, None for Avisos. `kind`: "broker_data" expires, any other (or none) is retried until it goes."""
+    `thread_id`: a topic of the group, 0 for the private chat, None for Avisos. `kind`: "broker_data" expires, any other (or none) is retried until it goes.
+    `topic`: "preguntas_rapidas" resolves to the topic Quick questions (or the private chat); anything else (or none) keeps `thread_id`."""
+    if topic == QUESTIONS_TOPIC and thread_id is None:
+        thread_id = questions_thread(unit)
     return unit.session.insert("telegram_outbox", {"text": fit(text), "thread_id": thread_id, "kind": kind})
 
 
@@ -672,6 +762,9 @@ class TelegramGlue:
         """Only called for the linked chat (core checks); `thread_id` is None for the private chat. The answer comes
         back through `_on_event`, to the same topic."""
         thread = thread_id or 0
+        quoted = _QUOTED.get()
+        if quoted:                                       # bug 1360: the answer to a question carries the question, so the conversation of the topic knows what it answers
+            text = f"{t('telegram.quoted_question', question=quoted)}\n\n{text}"
         cid, reason = self._conversation(thread, topic_name)
         if reason:
             await self.deliver(t(f"telegram.reset_{reason}"), thread)

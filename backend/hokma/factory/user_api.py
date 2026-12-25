@@ -21,7 +21,7 @@ import numpy as np
 from hokma.factory.params import Param, ParamSchema, validate
 
 __all__ = ["dataclass", "ClassVar", "Param", "ParamSchema", "Criterion", "Signal", "SignalContext", "RuleBarContext", "IndicatorRequest", "fact", "view",
-           "clip", "Price", "Ticks", "ATR", "Pct", "INDICATORS", "ind",
+           "clip", "Price", "Ticks", "ATR", "Pct", "Usd", "INDICATORS", "ind",
            "Decision", "long", "short", "flat", "hold", "replay", "bars_from_closes", "build_strategy"]
 
 # The kinds of hokma.factory.indicator_library.LIBRARY (a test keeps both lists equal). The rule only names them; Hokma computes them in the parent.
@@ -220,6 +220,13 @@ class Pct(_Unit):
 
 
 @dataclass(frozen=True)
+class Usd(_Unit):
+    """USD of the whole position (not per contract). The engine turns it into a distance with the real symbol and the contracts of the run."""
+
+    TYPE: ClassVar[str] = "usd"
+
+
+@dataclass(frozen=True)
 class IndicatorRequest:
     """An indicator the rule reads. Hokma computes it in the parent from the library and hands the numbers over as a fact."""
 
@@ -336,8 +343,8 @@ class Decision:
         if self.action not in ACTIONS:
             raise ValueError(f"a decision is one of {', '.join(ACTIONS)}, got {self.action!r}")
         for label, unit in (("stop", self.stop), ("target", self.target)):
-            if unit is not None and not isinstance(unit, (Price, Ticks, ATR, Pct)):
-                raise ValueError(f"the {label} needs an explicit unit (Price, Ticks, ATR or Pct), got {unit!r}")
+            if unit is not None and not isinstance(unit, (Price, Ticks, ATR, Pct, Usd)):
+                raise ValueError(f"the {label} needs an explicit unit (Price, Ticks, ATR, Pct or Usd), got {unit!r}")
         if self.action in ("flat", "hold") and (self.stop is not None or self.target is not None):
             raise ValueError("only an entry carries a stop or a target")
         if not isinstance(self.reason, str) or len(self.reason) > MAX_REASON:

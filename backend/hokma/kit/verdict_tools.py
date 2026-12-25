@@ -2,7 +2,7 @@
 `library_list` and `library_request`.
 
 They take ids and values and never a path. The actor of what they write is the agent that calls (`c.agent`), set by the code and never by an argument. There is no tool
-that takes a check out of a verdict, edits a limit or answers a question to the owner: those belong to the owner, in the screen. The verdict is advice (`advisory` is always
+that takes a check out of a verdict or edits a limit: those belong to the owner, in the screen. The verdict is advice (`advisory` is always
 true): no tool here changes the state of anything because of it. Failures come back classified: `no_data` (no finished run, no verdict, no walk forward), `stale` (the bars
 changed since the walk forward), `bad_input` (a value, a line with no limits, a strategy with no saved spec) and `unavailable` (the engine of this machine). No road to a
 broker, an order or a desk lives here: the evaluation only runs history.

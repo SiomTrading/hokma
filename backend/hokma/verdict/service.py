@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from hokma import i18n
-from hokma.factory import evidence_bridge, questions, thresholds
+from hokma.factory import auto_evidence, evidence_bridge, thresholds
 from hokma.factory import verdict as factory_verdict
 from hokma.factory.library_catalog import LibraryError
 from hokma.quant import limits
@@ -63,7 +63,7 @@ def _stated(code: str, exc: Exception) -> str:
 def failure_of(exc: Exception) -> Failure | None:
     """The known failure behind `exc`, or None when it is not one (it is then a bug and must propagate). The modules of the verdict keep their own stable
     codes; every other failure of the backtest service is classified by the one function of the backtest tools, which this module does not change."""
-    domain = (evidence_bridge.BridgeError, questions.QuestionError, thresholds.ThresholdError, factory_verdict.VerdictError, LibraryError)
+    domain = (evidence_bridge.BridgeError, auto_evidence.AutoEvidenceError, thresholds.ThresholdError, factory_verdict.VerdictError, LibraryError)
     if isinstance(exc, domain):
         code = str(getattr(exc, "code", "bad_input"))
         kind = TOOL_CLASS.get(code, "bad_input")
@@ -141,12 +141,6 @@ def has_run(db: Any, strategy_id: str, version: int) -> bool:
 def iso(value: Any) -> str:
     """A moment as the contract writes it: UTC, to the second, with a Z."""
     return factory_verdict._iso(value)
-
-
-def question_dict(s: questions.QuestionState) -> dict[str, Any]:
-    return {"key": s.key, "subject": s.subject, "status": s.status, "suggestion": s.suggestion, "suggestion_reason": s.suggestion_reason, "answer": s.answer,
-            "answered_at": None if s.answered_at is None else iso(s.answered_at), "answer_id": s.answer_id, "note": s.note, "scope": s.scope,
-            "na_reason": s.na_reason}
 
 
 def threshold_dict(s: thresholds.ThresholdSet) -> dict[str, Any]:

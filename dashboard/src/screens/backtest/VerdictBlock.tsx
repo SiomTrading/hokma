@@ -8,10 +8,9 @@ interface Props {
   noWalkForward: boolean;
 }
 
-/** A: the suggestion in one color, three sentences and how many questions are open (they are asked in the chat). The word "Suggestion" is always there. */
+/** A: the suggestion in one color and three sentences. The word "Suggestion" is always there. */
 export function VerdictBlock({ verdict, noWalkForward }: Props) {
   const { t } = useI18n();
-  const open = verdict.open_questions.length;
   return (
     <Block title={t("verdict.block.verdict")} name="verdict" className="bt-verdict">
       <div className="bt-verdict-box" data-variant={verdict.verdict} role="status">
@@ -30,11 +29,6 @@ export function VerdictBlock({ verdict, noWalkForward }: Props) {
         <p className="p bt-advisory">{t("verdict.advisory")}</p>
         {verdict.audit_verdict !== verdict.verdict ? (
           <p className="p bt-raw">{t("verdict.rawVerdict", { variant: t(`verdict.variant.${verdict.audit_verdict}`) })}</p>
-        ) : null}
-        {open > 0 ? (
-          <p className="bt-open-questions">
-            <span className="p">{open === 1 ? t("verdict.questions.open.one") : t("verdict.questions.open.many", { n: open })}</span>
-          </p>
         ) : null}
       </div>
     </Block>

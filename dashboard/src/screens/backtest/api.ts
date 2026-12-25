@@ -1,7 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { api, ApiError, request } from "@/api";
 import type {
-  AnswerInput,
   BacktestConversation,
   EvaluateResponse,
   HeatmapResponse,
@@ -11,7 +10,6 @@ import type {
   MonteCarloData,
   OptimizeRequest,
   OptimizeResult,
-  QuestionState,
   RunRequest,
   RunResult,
   StrategyRow,
@@ -149,13 +147,9 @@ export const verdictApi = {
   exclude: (verdictId: number, keys: string[], reason?: string) =>
     asOwner(() => api.post<Verdict>(`/api/verdict/${verdictId}/exclude`, reason ? { keys, reason } : { keys })),
   include: (verdictId: number, keys: string[]) => asOwner(() => api.post<Verdict>(`/api/verdict/${verdictId}/include`, { keys })),
-  recompute: (verdictId: number, cause: "thresholds" | "answers") =>
+  recompute: (verdictId: number) =>
     // A new neighbor spread can run backtests: no timeout, the screen shows "recomputing" until the server answers.
-    asOwner(() => api.post<Verdict>(`/api/verdict/${verdictId}/recompute`, { cause }, { timeoutMs: 0 })),
-
-  questions: (strategy: string, version: number) => api.get<QuestionState[]>(`/api/verdict/${enc(strategy)}/${version}/questions`),
-  answers: (strategy: string, version: number, answers: AnswerInput[]) =>
-    asOwner(() => api.post<unknown>(`/api/verdict/${enc(strategy)}/${version}/answers`, { answers })),
+    asOwner(() => api.post<Verdict>(`/api/verdict/${verdictId}/recompute`, {}, { timeoutMs: 0 })),
 
   thresholds: (line: LineId) => api.get<ThresholdSet>(`/api/verdict/thresholds/${line}`),
   history: (line: LineId) => api.get<ThresholdSet[]>(`/api/verdict/thresholds/${line}/history`),
@@ -183,7 +177,6 @@ export const paths = {
   codeStrategies: "/api/strategy-code?stage=owner_reviewed",
   codeGenerated: "/api/strategy-code?stage=generated",
   latest: (strategy: string, version: number) => `/api/verdict/${enc(strategy)}/${version}`,
-  questions: (strategy: string, version: number) => `/api/verdict/${enc(strategy)}/${version}/questions`,
   thresholds: (line: LineId) => `/api/verdict/thresholds/${line}`,
   history: (line: LineId) => `/api/verdict/thresholds/${line}/history`,
   summary: (runId: number) => `/api/verdict/runs/${runId}/summary`,

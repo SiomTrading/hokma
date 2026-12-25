@@ -1,5 +1,5 @@
 """OPT-33, the journey of the verdict of the optimizer from end to end (SPEC-032): a strategy of the line DT over the real moves of the NQ fixture of H4, laid on
-several days; backtest, grid, walk forward and Monte Carlo through the tools of H4; then the verdict, taking a check out and putting it back, the answers, a change of a
+several days; backtest, grid, walk forward and Monte Carlo through the tools of H4; then the verdict, taking a check out and putting it back, no questions for the owner, a change of a
 limit with its recalculation, the restore, and the library with a request for an indicator. Everything runs in a data folder of Hokma that is not the user's.
 
 The expected values come from the saved rows and from the modules that wrote them; nothing is calculated here. The facts of the run are printed (`pytest -s`) with the
@@ -96,7 +96,7 @@ def test_the_journey_of_the_verdict_from_the_backtest_to_the_library(tmp_path, m
     stored = rows(db, "SELECT actor FROM strategy_verdicts WHERE id = :i", i=first["verdict_id"])[0]
     assert stored["actor"] == "owner"
     say(step="evaluate", verdict_id=first["verdict_id"], verdict=first["verdict"], audit_verdict=first["audit_verdict"], colors=colors(first), sentences=first["sentences"],
-        open_questions=[q["key"] for q in first["open_questions"]], neighbors_run=count(db, "backtest_runs") - runs_before, notices=first["notices"])
+        neighbors_run=count(db, "backtest_runs") - runs_before, notices=first["notices"])
 
     # what the ideal result said
     ideal = first["ideal"]
@@ -132,21 +132,11 @@ def test_the_journey_of_the_verdict_from_the_backtest_to_the_library(tmp_path, m
     assert (count(db, "backtest_runs"), count(db, "backtest_trials")) == (runs_now, trials_now)
     say(step="include", verdict_id=included["verdict_id"], verdict=included["verdict"])
 
-    # 4. answer the open questions and recompute with the answers
-    asked = screen.get(f"/api/verdict/{STRATEGY}/1/questions", headers=TOKEN).json()
-    open_ones = [q for q in asked if q["status"] == "ask"]
-    given = [{"key": q["key"], "value": q["suggestion"] or "no"} for q in open_ones]
-    answered_before = count(db, "audit_answers")
-    if given:
-        saved = screen.post(f"/api/verdict/{STRATEGY}/1/answers", headers=OWNER, json={"answers": given})
-        assert saved.status_code == 200 and saved.json()["saved"] == len(given), saved.text
-        assert count(db, "audit_answers") == answered_before + len(given)
-        assert not [q for q in saved.json()["questions"] if q["status"] == "ask"]
-    recomputed = screen.post(f"/api/verdict/{included['verdict_id']}/recompute", headers=OWNER, json={"cause": "answers"})
-    assert recomputed.status_code == 200, recomputed.text
-    answered = recomputed.json()
-    assert answered["open_questions"] == [] or all(q["key"] not in {g["key"] for g in given} for q in answered["open_questions"])
-    say(step="answers", answers=given, verdict_id=answered["verdict_id"], verdict=answered["verdict"], colors=colors(answered))
+    # 4. the owner is asked nothing: there is no questions route, and what the system cannot read is out of the verdict, never holding it
+    assert screen.get(f"/api/verdict/{STRATEGY}/1/questions", headers=TOKEN).status_code == 404
+    assert "open_questions" not in included
+    answered = included
+    say(step="no_questions", verdict_id=answered["verdict_id"], verdict=answered["verdict"], colors=colors(answered))
 
     # 5. change a limit: a new version of the limits that the verdict does not use until it is recomputed
     now = screen.get("/api/verdict/thresholds/DT", headers=TOKEN).json()
@@ -190,7 +180,7 @@ def test_the_journey_of_the_verdict_from_the_backtest_to_the_library(tmp_path, m
 
     # 8. the verdict stopped nothing: the rows of the verdict table are the ones of these steps and no order exists anywhere
     chain = rows(db, "SELECT id, parent_id, cause, actor FROM strategy_verdicts ORDER BY id")
-    assert [r["id"] for r in chain][:1] == [first["verdict_id"]] and len(chain) == 6
+    assert [r["id"] for r in chain][:1] == [first["verdict_id"]] and len(chain) == 5
     say(step="end", verdicts=[(r["id"], r["parent_id"], r["cause"], r["actor"]) for r in chain], seconds=round(time.monotonic() - begun, 1))
     assert th.current("DT", db=db).version == restored.json()["version"]
 

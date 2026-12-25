@@ -5,7 +5,8 @@ import { setChatStart } from "@/screens/chat/start";
 import { newDraftId } from "@/shell/tabsStorage";
 import { useShell } from "@/shell/useShell";
 import { failText } from "../configApi";
-import { rulesApi } from "../rulesApi";
+import { rulesApi, WEEK_DAYS } from "../rulesApi";
+import type { WeekDay } from "../rulesApi";
 import type { AccountState, CatalogRow, ControlId, ModeAnswers, OnTrip, Proposal, Rule, RulesView, RuleScope, Suggestion } from "../rulesApi";
 import type { TabProps } from "./types";
 
@@ -20,6 +21,26 @@ function controlLabel(t: Translate, rule: { control_id?: ControlId; match?: stri
 
 const unitText = (t: Translate, unit: string | undefined) => (unit && unit !== "assets" ? t(`desks.rules.u.${unit}`) : "");
 
+/** A value as the owner reads it: a number as it is, a list of days with the names of the days. */
+const valueText = (t: Translate, value: unknown): string =>
+  Array.isArray(value) ? value.map((d) => t(`desks.rules.day.${String(d)}`)).join(", ") : String(value);
+
+/** The days without entries (SPEC-051 R33): seven boxes, Monday to Sunday. Always a restriction, so there is no mode to answer. */
+function DaysPicker({ label, days, onChange }: { label: string; days: WeekDay[]; onChange: (next: WeekDay[]) => void }) {
+  const { t } = useI18n();
+  return (
+    <span className="rules-days" role="group" aria-label={label}>
+      {WEEK_DAYS.map((d) => (
+        <label key={d} className="rules-day">
+          <input type="checkbox" checked={days.includes(d)} aria-label={t(`desks.rules.day.${d}`)}
+            onChange={(e) => onChange(WEEK_DAYS.filter((x) => (x === d ? e.target.checked : days.includes(x))))} />
+          <span aria-hidden="true">{t(`desks.rules.day.short.${d}`)}</span>
+        </label>
+      ))}
+    </span>
+  );
+}
+
 /** The controls whose limit closes the day of an account: the owner also says what happens to the open positions. */
 const TRIP_CONTROLS: ControlId[] = ["daily_loss", "daily_loss_pct", "drawdown", "drawdown_pct"];
 const TRIPS: OnTrip[] = ["block_entries", "block_and_flatten", "block_and_flatten_all"];
@@ -29,6 +50,7 @@ interface ModeDraft { mode: "" | "restriction" | "notice"; trip: "" | OnTrip; wa
 const EMPTY_MODE: ModeDraft = { mode: "", trip: "", wait: "30" };
 
 function answersOf(control: ControlId | undefined, d: ModeDraft): ModeAnswers | null {
+  if (control === "no_trade_days") return { mode: "restriction" };      // always a restriction: nothing to ask
   if (d.mode === "restriction") {
     if (control && TRIP_CONTROLS.includes(control)) return d.trip === "" ? null : { mode: "restriction", on_trip: d.trip };
     return { mode: "restriction" };
@@ -157,12 +179,12 @@ export function RulesTab({ desk }: TabProps) {
                     {p.kind === "control" ? (
                       <span className="rules-text">
                         {controlLabel(t, p)}
-                        <b className="mono rules-value"> {String(p.value)} {unitText(t, p.unit ?? undefined)}</b>
+                        <b className="mono rules-value"> {valueText(t, p.value)} {unitText(t, p.unit ?? undefined)}</b>
                         {p.mode ? <span className="today-meta"> {modeText(t, p)}</span> : null}
                         {p.account_id != null ? <span className="today-meta"> {t(p.only_desk ? "desks.rules.scope.desk_account" : "desks.rules.scope.account")}</span> : null}
                         {p.loosens ? (
                           <span className="err" role="alert">
-                            {" "}{t("desks.rules.proposed.loosens", { from: p.current == null ? "-" : String(p.current), to: String(p.value), unit: unitText(t, p.unit ?? undefined) })}
+                            {" "}{t("desks.rules.proposed.loosens", { from: p.current == null ? "-" : valueText(t, p.current), to: valueText(t, p.value), unit: unitText(t, p.unit ?? undefined) })}
                           </span>
                         ) : null}
                       </span>
@@ -256,7 +278,7 @@ export function RulesTab({ desk }: TabProps) {
 
 function ActiveRow({ rule, assets, busy, accountName, onValue, onMode, onText, onRemove }: {
   rule: Rule; assets: string[]; busy: boolean; accountName?: string;
-  onValue: (value: number, answers: ModeAnswers) => Promise<boolean>; onMode: (answers: ModeAnswers) => Promise<boolean>;
+  onValue: (value: number | string[], answers: ModeAnswers) => Promise<boolean>; onMode: (answers: ModeAnswers) => Promise<boolean>;
   onText: (text: string) => Promise<boolean>; onRemove: () => void;
 }) {
   const { t } = useI18n();
@@ -264,17 +286,20 @@ function ActiveRow({ rule, assets, busy, accountName, onValue, onMode, onText, o
   const [draft, setDraft] = useState("");
   const [modeDraft, setModeDraft] = useState<ModeDraft>(EMPTY_MODE);
   const [modeOnly, setModeOnly] = useState(false);
+  const [dayDraft, setDayDraft] = useState<WeekDay[]>([]);
   const isControl = rule.kind === "control";
+  const byDays = rule.control_id === "no_trade_days";
   const label = isControl
     ? (rule.control_id === "assets_only" ? (assets.length ? t("desks.rules.assets", { list: assets.join(", ") }) : t("desks.rules.assets.none")) : controlLabel(t, rule))
     : (rule.text ?? "");
 
-  const start = () => { setDraft(isControl ? String(rule.value ?? "") : (rule.text ?? "")); setModeDraft(draftOf(rule)); setModeOnly(false); setEditing(true); };
+  const start = () => { setDraft(isControl && !byDays ? String(rule.value ?? "") : (rule.text ?? "")); setDayDraft(Array.isArray(rule.value) ? (rule.value as WeekDay[]) : []); setModeDraft(draftOf(rule)); setModeOnly(false); setEditing(true); };
   const startMode = () => { setModeDraft(draftOf(rule)); setModeOnly(true); setEditing(true); };
   const save = async () => {
     const answers = isControl ? answersOf(rule.control_id, modeDraft) : null;
     if (isControl && !answers) return;
     if (modeOnly && answers) { if (await onMode(answers)) setEditing(false); return; }
+    if (byDays) { if (dayDraft.length >= 1 && dayDraft.length < 7 && await onValue(dayDraft, { mode: "restriction" })) setEditing(false); return; }
     const ok = isControl ? (Number.isFinite(Number(draft)) && draft.trim() !== "" && answers ? await onValue(Number(draft), answers) : false) : await onText(draft);
     if (ok) setEditing(false);
   };
@@ -284,9 +309,9 @@ function ActiveRow({ rule, assets, busy, accountName, onValue, onMode, onText, o
       <Pill tone={isControl ? "ok" : "warn"}>{t(`desks.rules.pill.${rule.kind}`)}</Pill>
       <span className="rules-text">
         {label}
-        {isControl && rule.control_id !== "assets_only" && !editing ? <b className="mono rules-value"> {String(rule.value)} {unitText(t, rule.unit)}</b> : null}
+        {isControl && rule.control_id !== "assets_only" && !editing ? <b className="mono rules-value"> {valueText(t, rule.value)} {unitText(t, rule.unit)}</b> : null}
         {!rule.on ? <span className="hint"> {t("desks.rules.notApplied")}</span> : null}
-        {isControl ? <span className="today-meta"> {modeText(t, rule)}</span> : null}
+        {isControl && !byDays ? <span className="today-meta"> {modeText(t, rule)}</span> : null}
         {accountName ? <span className="today-meta"> {t(rule.scope === "desk_account" ? "desks.rules.scope.desk_account" : "desks.rules.scope.account")}: {accountName}</span> : null}
       </span>
       <span className="today-meta">{t(`desks.rules.source.${rule.source}`)}</span>
@@ -297,11 +322,11 @@ function ActiveRow({ rule, assets, busy, accountName, onValue, onMode, onText, o
         </span>
       ) : editing ? (
         <span className="desk-hdr-actions">
-          {modeOnly ? null : (
+          {byDays ? <DaysPicker label={t("desks.rules.days.ask")} days={dayDraft} onChange={setDayDraft} /> : modeOnly ? null : (
             <Input aria-label={label} value={draft} inputMode={isControl ? "decimal" : undefined} maxLength={isControl ? 12 : 500} autoComplete="off"
               onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void save()} />
           )}
-          {isControl ? <ModeFields control={rule.control_id} draft={modeDraft} onChange={setModeDraft} /> : null}
+          {isControl && !byDays ? <ModeFields control={rule.control_id} draft={modeDraft} onChange={setModeDraft} /> : null}
           <Button variant="ghost" size="sm" disabled={busy} onClick={() => setEditing(false)}>{t("desks.rules.cancel")}</Button>
           <Button variant="primary" size="sm" disabled={busy} onClick={() => void save()}>{t("desks.rules.save")}</Button>
         </span>
@@ -363,12 +388,13 @@ function ClosedRow({ account, busy, onLift }: { account: AccountState; busy: boo
 
 function AddRule({ catalog, accounts, busy, onControl, onInstruction }: {
   catalog: CatalogRow[]; accounts: AccountState[]; busy: boolean;
-  onControl: (control: ControlId, value: number, match: string | undefined, answers: ModeAnswers, scope: RuleScope, accountId?: number) => Promise<boolean>;
+  onControl: (control: ControlId, value: number | string[], match: string | undefined, answers: ModeAnswers, scope: RuleScope, accountId?: number) => Promise<boolean>;
   onInstruction: (text: string) => Promise<boolean>;
 }) {
   const { t } = useI18n();
   const [control, setControl] = useState("");
   const [value, setValue] = useState("");
+  const [days, setDays] = useState<WeekDay[]>([]);
   const [match, setMatch] = useState("");
   const [text, setText] = useState("");
   const [modeDraft, setModeDraft] = useState<ModeDraft>(EMPTY_MODE);
@@ -377,8 +403,9 @@ function AddRule({ catalog, accounts, busy, onControl, onInstruction }: {
   const row = catalog.find((c) => c.id === control);
   const number = Number(value);
   const answers = row ? answersOf(row.id, modeDraft) : null;
-  const scoped = scope !== "desk" && row?.id !== "events";
-  const ready = row !== undefined && value.trim() !== "" && Number.isFinite(number) && (row.id !== "events" || match.trim() !== "") && answers !== null
+  const byDays = row?.id === "no_trade_days";
+  const scoped = scope !== "desk" && row?.id !== "events" && !byDays;
+  const ready = row !== undefined && (byDays ? days.length >= 1 && days.length < 7 : value.trim() !== "" && Number.isFinite(number)) && (row.id !== "events" || match.trim() !== "") && answers !== null
     && (!scoped || account !== "");
 
   return (
@@ -387,10 +414,11 @@ function AddRule({ catalog, accounts, busy, onControl, onInstruction }: {
       <div className="rules-add-row">
         <Select aria-label={t("desks.rules.add.pick")} value={control} onChange={(e) => setControl(e.target.value)}>
           <option value="">{t("desks.rules.add.choose")}</option>
-          {catalog.map((c) => <option key={c.id} value={c.id}>{c.id === "events" ? t("desks.rules.c.events.pick") : t(`desks.rules.c.${c.id}`)}</option>)}
+          {catalog.map((c) => <option key={c.id} value={c.id}>{c.id === "events" ? t("desks.rules.c.events.pick") : c.id === "no_trade_days" ? t("desks.rules.c.no_trade_days.pick") : t(`desks.rules.c.${c.id}`)}</option>)}
         </Select>
-        {row ? <Input aria-label={t("desks.rules.add.value")} placeholder={t("desks.rules.add.value") + " (" + unitText(t, row.unit) + ")"} inputMode="decimal" maxLength={12} autoComplete="off" value={value} onChange={(e) => setValue(e.target.value)} /> : null}
-        {row && accounts.length > 0 && row.id !== "events" ? (
+        {byDays ? <DaysPicker label={t("desks.rules.days.ask")} days={days} onChange={setDays} /> : null}
+        {row && !byDays ? <Input aria-label={t("desks.rules.add.value")} placeholder={t("desks.rules.add.value") + " (" + unitText(t, row.unit) + ")"} inputMode="decimal" maxLength={12} autoComplete="off" value={value} onChange={(e) => setValue(e.target.value)} /> : null}
+        {row && accounts.length > 0 && row.id !== "events" && !byDays ? (
           <Select aria-label={t("desks.rules.scope.ask")} value={scope} onChange={(e) => setScope(e.target.value as RuleScope)}>
             <option value="desk">{t("desks.rules.scope.desk")}</option>
             <option value="account">{t("desks.rules.scope.account")}</option>
@@ -403,12 +431,12 @@ function AddRule({ catalog, accounts, busy, onControl, onInstruction }: {
             {accounts.map((a) => <option key={a.account_id} value={String(a.account_id)}>{a.name}</option>)}
           </Select>
         ) : null}
-        {row ? <ModeFields control={row.id} draft={modeDraft} onChange={setModeDraft} /> : null}
+        {row && !byDays ? <ModeFields control={row.id} draft={modeDraft} onChange={setModeDraft} /> : null}
         {row?.id === "events" ? <Input aria-label={t("desks.rules.add.match")} placeholder={t("desks.rules.add.match")} maxLength={40} autoComplete="off" value={match} onChange={(e) => setMatch(e.target.value)} /> : null}
         <Button variant="primary" size="sm" disabled={busy || !ready}
           onClick={async () => {
-            if (row && answers && (await onControl(row.id, number, row.id === "events" ? match.trim() : undefined, answers, scoped ? scope : "desk", scoped ? Number(account) : undefined))) {
-              setControl(""); setValue(""); setMatch(""); setModeDraft(EMPTY_MODE); setScope("desk"); setAccount("");
+            if (row && answers && (await onControl(row.id, byDays ? days : number, row.id === "events" ? match.trim() : undefined, answers, scoped ? scope : "desk", scoped ? Number(account) : undefined))) {
+              setControl(""); setValue(""); setDays([]); setMatch(""); setModeDraft(EMPTY_MODE); setScope("desk"); setAccount("");
             }
           }}>
           {t("desks.rules.add.control")}

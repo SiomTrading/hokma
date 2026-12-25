@@ -21,7 +21,7 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
 
 from hokma.core import session
-from hokma.factory import library_catalog, questions, thresholds
+from hokma.factory import library_catalog, thresholds
 from hokma.factory import verdict as factory_verdict
 from hokma.i18n import both as _t
 from hokma.i18n import t
@@ -114,20 +114,6 @@ class IncludeBody(BaseModel):
     keys: list[str] = Field(min_length=1, max_length=30)
 
 
-class RecomputeBody(BaseModel):
-    cause: str = Field(max_length=20)
-
-
-class AnswerItem(BaseModel):
-    key: str = Field(min_length=1, max_length=40)
-    value: str = Field(min_length=1, max_length=10)
-    note: str | None = Field(default=None, max_length=1000)
-
-
-class AnswersBody(BaseModel):
-    answers: list[AnswerItem] = Field(min_length=1, max_length=40)
-
-
 class ThresholdsBody(BaseModel):
     values: dict[str, Any] = Field(max_length=40)
     reason: str | None = Field(default=None, max_length=500)
@@ -198,6 +184,15 @@ def strategy_params(strategy_id: str) -> list[dict[str, Any]]:
         return []
     defaults = pandas_flow.defaults_for(strategy_id)
     return [{**axis.to_dict(), "default": defaults.get(axis.name)} for axis in found]
+
+
+@router.get("/api/verdict/strategies/{strategy_id}/defaults")
+def strategy_defaults(strategy_id: str) -> dict[str, Any]:
+    """The symbol and the contracts that the version is turned on with, and whether its code fixes them (SPEC-050 R9 and R11): the panels Backtest and Optimizer start from them.
+    A strategy that is not a generated version answers empty values and `fixed_size_in_code` false."""
+    from hokma.factory import user_rules
+
+    return user_rules.version_defaults(strategy_id, db=_services().database())
 
 
 @router.get("/api/verdict/fee-tables")
@@ -611,31 +606,13 @@ def include(verdict_id: int, body: IncludeBody, request: Request) -> dict[str, A
 
 
 @router.post("/api/verdict/{verdict_id}/recompute", dependencies=ASOWNER)
-def recompute(verdict_id: int, body: RecomputeBody, request: Request) -> dict[str, Any]:
-    """The verdict again with the limits or the answers of now. A new neighbor spread can run backtests, so this can take a while."""
+def recompute(verdict_id: int, request: Request) -> dict[str, Any]:
+    """The verdict again with the limits of now. A new neighbor spread can run backtests, so this can take a while."""
     svc = _services()
-    return service.payload(factory_verdict.recompute(verdict_id, cause=body.cause, actor=OWNER, services=svc), language=_language(request), services=svc)  # type: ignore[arg-type]
+    return service.payload(factory_verdict.recompute(verdict_id, actor=OWNER, services=svc), language=_language(request), services=svc)
 
 
 # ---- one version of a strategy ------------------------------------------------------------------------------------------------------------------
-
-@router.get("/api/verdict/{strategy_id}/{version}/questions")
-def questions_of(strategy_id: str, version: int) -> list[dict[str, Any]]:
-    return [service.question_dict(s) for s in questions.states(strategy_id, version, services=_services())]
-
-
-@router.post("/api/verdict/{strategy_id}/{version}/answers", dependencies=ASOWNER)
-def answer(strategy_id: str, version: int, body: AnswersBody) -> dict[str, Any]:
-    """One row for each answer (the old ones stay), and the questions as they are now. Every key and value is checked before the first row is written."""
-    svc = _services()
-    asked = {q.key for q in questions.QUESTIONS}
-    for item in body.answers:
-        if item.key not in asked or item.value not in questions.ANSWERS:
-            raise questions.QuestionError("bad_input", f"key is one of {', '.join(sorted(asked))} and value one of {', '.join(questions.ANSWERS)}")
-    for item in body.answers:
-        questions.answer(strategy_id, version, item.key, item.value, note=item.note, actor=OWNER, db=svc.database())
-    return {"saved": len(body.answers), "questions": [service.question_dict(s) for s in questions.states(strategy_id, version, services=svc)]}
-
 
 @router.post("/api/verdict/{strategy_id}/{version}/conversation", dependencies=ASOWNER)
 def conversation(strategy_id: str, version: int) -> dict[str, Any]:

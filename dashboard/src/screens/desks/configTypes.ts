@@ -40,6 +40,30 @@ export interface RunAccount {
   orders_enabled: boolean;
 }
 
+/** The symbol and contracts a version is turned on with and whether its code fixes them (SPEC-050 R9): `GET /api/verdict/strategies/{id}/defaults`. */
+export interface SizeDefaults {
+  default_symbol: string | null;
+  default_contracts: number | null;
+  fixed_size_in_code: boolean;
+}
+
+/** The risk of one trade for a symbol and contracts, and the cap that applies (SPEC-050 R14). `ok` is false when the risk is over the cap: the switch does not turn on. */
+export interface RunRisk {
+  symbol?: string;
+  contracts?: number | null;
+  risk_usd: number | null;
+  cap_usd: number | null;
+  cap_base_usd: number | null;
+  cap_source: "daily_account" | "daily_desk" | "max_risk_usd" | null;
+  ok: boolean;
+}
+
+/** The size the owner chose when turning on: empty fields mean "the default of the version". */
+export interface RunSize {
+  symbol?: string;
+  contracts?: number;
+}
+
 /** The live switch of one version on one account (SPEC-044). `state` is what runs now; the detail is kept here and shown only as a tooltip. */
 export interface StrategyRun {
   desk_id: number;

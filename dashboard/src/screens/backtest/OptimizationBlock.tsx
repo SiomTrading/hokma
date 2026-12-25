@@ -4,7 +4,7 @@ import { Select } from "@/design";
 import { useI18n } from "@/i18n";
 import { paths } from "./api";
 import { Block, Empty, QueryView } from "./Block";
-import { describeParams, formatNumber, svgDataUrl, toNumber } from "./format";
+import { OPTIMIZER_NOTICE_CODES, describeParams, formatNumber, noticeSentence, splitCode, svgDataUrl, toNumber } from "./format";
 import type { HeatmapData, HeatmapResponse, Ideal } from "./types";
 
 /** Geometry of Heatmap.svg() in backend/hokma/backtest/surface.py (cell 48, left 76, top 28, gap 8, 38 under the cells). */
@@ -44,6 +44,13 @@ export function markerPosition(
   if (ix === null || iy === null) return null;
   const rows = map.y_values.length;
   return { left: layout.left + ix * layout.cell + layout.cell / 2, top: layout.top + (rows - 1 - iy) * layout.cell + layout.cell / 2 };
+}
+
+/** A warning of the search as the Optimizer screen shows it: the ones of the fast pre-pass and the two stage search in a sentence (SPEC-051 R22), the others with their code. */
+function optimizerWarning(t: (key: string, params?: Record<string, string | number>) => string, warning: string): string {
+  const { code } = splitCode(warning);
+  const sentence = (OPTIMIZER_NOTICE_CODES as readonly string[]).includes(code) ? noticeSentence(t, warning) : null;
+  return sentence ?? t("verdict.opt.warning", { warning });
 }
 
 interface Props {
@@ -144,7 +151,7 @@ export function OptimizationBlock({ optId, ideal }: Props) {
                     failed: data.failed.toLocaleString(locale),
                     cached: data.cache_hits.toLocaleString(locale),
                   })}
-                  {data.warnings.map((warning) => ` | ${t("verdict.opt.warning", { warning })}`).join("")}
+                  {data.warnings.map((warning) => ` | ${optimizerWarning(t, warning)}`).join("")}
                 </p>
               </>
             );

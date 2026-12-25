@@ -84,6 +84,6 @@ export interface LiveVersion {
 /** The global zone of the on/off (SPEC-046, option A). Turning on links, binds the account and runs in one step; turning off is the call of the desk (DELETE .../run), the same one. */
 export const strategyLiveApi = {
   list: async (): Promise<LiveVersion[]> => (await api.get<{ strategies: LiveVersion[] }>("/api/strategy-bank/live")).strategies ?? [],
-  on: (registryId: string, deskId: number, accountId: number) =>
-    api.post<StrategyRun>(`/api/strategy-bank/live/${encodeURIComponent(registryId)}/on`, { desk_id: deskId, account_id: accountId }),
+  on: (registryId: string, deskId: number, accountId: number, size: { symbol?: string; contracts?: number } = {}) =>
+    api.post<StrategyRun>(`/api/strategy-bank/live/${encodeURIComponent(registryId)}/on`, { desk_id: deskId, account_id: accountId, ...size }),
 };

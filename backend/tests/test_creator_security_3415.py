@@ -26,7 +26,7 @@ def test_any_agent_writes_the_requirement_and_saves_the_code_but_the_order_rules
     with pytest.raises(UserRuleError, match="needs the name"):
         user_rules.write_brief(bank_id=bank_id, slug="no_name", title="t", brief=BRIEF, caller="", db=db)
     put_files(SLUG)
-    assert ok("strategy_code_save", {"rule_id": unsaved["rule_id"]}, caller("joel"))["saved"] is True
+    assert ok("strategy_code_save", {"rule_id": unsaved["rule_id"], "default_symbol": "MNQ", "default_contracts": 1}, caller("joel"))["saved"] is True
 
 
 def test_the_one_that_saved_a_version_never_gives_its_verdict_and_another_agent_does(db):

@@ -39,7 +39,9 @@ def strategy_brief_write(u, c, a: dict) -> str:
               "is the output of the checks. With dry_run true the checks run and nothing is saved, even when green: use it to see the tests fail first and pass later. Without a current "
               "requirement the answer is blocked.", {
     "rule_id": _i("The strategy rule."), "bank_id": _i("Or the strategy of the bank (its bank id: STR-{NNN} is that number with three digits); its rule is found."), "version": _i("The version written in versions/v{N}/ (default: the next one)."),
-    "dry_run": _b("true: run the checks on the folder and store nothing.")}, [], writes=True)
+    "dry_run": _b("true: run the checks on the folder and store nothing."),
+    "default_symbol": _s("The futures root the owner chose for this version, such as MNQ. Required to save (not for dry_run): it is data of the version, never written in the code."),
+    "default_contracts": _i("The contracts the owner chose for this version, a whole number from 1. Required to save (not for dry_run): never written in the code.")}, [], writes=True)
 @_guarded
 def strategy_code_save(u, c, a: dict) -> str:
     from hokma.factory import user_rules
@@ -48,7 +50,11 @@ def strategy_code_save(u, c, a: dict) -> str:
     rule_id = a.get("rule_id")
     if rule_id is None:
         rule_id = user_rules.rule_of_bank(a.get("bank_id"))
-    return _dump(user_rules.save_code(rule_id=rule_id, caller=_caller(c), dry_run=bool(a.get("dry_run", False)), origin=own_desk(c), version=a.get("version")))
+    dry = bool(a.get("dry_run", False))
+    if not dry and (a.get("default_symbol") is None or a.get("default_contracts") is None):
+        raise user_rules.UserRuleError("bad_input", "default_symbol and default_contracts are required to save a version: ask the owner for the symbol and the contracts (they are not written in the code)")
+    return _dump(user_rules.save_code(rule_id=rule_id, caller=_caller(c), dry_run=dry, origin=own_desk(c), version=a.get("version"),
+                                      default_symbol=a.get("default_symbol"), default_contracts=a.get("default_contracts")))
 
 
 @TOOLSET.tool("strategy_code_verdict", "The review of Ben. On a strategy that already runs (the normal case) he answers clean or findings: it only reports, it never changes the state of the version nor takes it out of the Optimizer or the tree, and he reviews only when the owner asks. For a draft of the old flow it is the verdict of the code reviewer: approved or rejected, with findings (severity blocker, major, minor or nit, a message and the line). Findings "

@@ -9,7 +9,7 @@ import type { Call } from "@/screens/system/testkit";
 import { renderShell, renderWithApp } from "@/test/utils";
 import { BacktestScreen } from "./BacktestScreen";
 import { resetOwnerGate } from "./api";
-import { QUESTIONS, STRATEGIES, THRESHOLDS_V4, backtestRoutes, fail, json, makeChecks, makeVerdict } from "./testkit";
+import { STRATEGIES, THRESHOLDS_V4, backtestRoutes, fail, json, makeChecks, makeVerdict } from "./testkit";
 
 beforeEach(() => {
   setLocale("es");
@@ -33,7 +33,7 @@ const openFold = async (name: string) => {
 const goReviews = () => userEvent.click(screen.getByRole("tab", { name: t("verdict.tab.reviews") }));
 /** The writes the screen made, without the one that opens the chat of the version. */
 const posts = (calls: Call[]) => calls.filter((c) => c.method === "POST" && !c.path.endsWith("/conversation")).map((c) => c.path);
-const suggestion = () => `${t("verdict.variant.no_go")}. ${t("verdict.questions.open.one")}`;
+const suggestion = () => t("verdict.variant.no_go");
 
 describe("Registration and navigation (OPT-21, 1.5.0)", () => {
   it("the Backtest has no entry of its own in the side menu: it is the tab Optimizador of Estrategias, and the id only restores an old tab", () => {
@@ -192,13 +192,13 @@ describe("Nothing recalculates by itself and the reviews are closed (SPEC-064 2.
     expect(document.querySelector('[data-check="pbo"]')).toHaveAttribute("data-status", "excluded");
   });
 
-  it("there is no Answer button and no questions sheet: the open questions are only counted, and they are asked in the chat (SPEC-049)", async () => {
-    mockApi(routes({ "GET /api/verdict/ema_cross_nq/3/questions": QUESTIONS }));
+  it("the screen never asks the owner a question: no count of open questions, no Answer button, no sheet", async () => {
+    mockApi(routes());
     renderWithApp(<BacktestScreen {...PROPS} params={{ strategy: "ema_cross_nq", version: "3" }} />);
     await screen.findByText(suggestion());
     await goReviews();
     await openFold("verdict");
-    expect(screen.getByText(t("verdict.questions.open.one"))).toBeInTheDocument();
+    expect(document.querySelector(".bt-open-questions")).toBeNull();
     await openFold("checks");
     expect(screen.queryByRole("button", { name: /^Responder/ })).toBeNull();
     expect(document.querySelector(".bt-questions")).toBeNull();

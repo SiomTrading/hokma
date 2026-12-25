@@ -41,6 +41,16 @@ class NoEntry(Exception):
     code = "no_entry"
 
 
+USD_NEEDS_SIZER = "stop_usd needs a sizer that does not read the stop: fixed_contracts or vol_target"
+
+
+def contracts_of(size: Size) -> Decimal:
+    """The contracts of a size that the sizer gave. A Usd distance divides by them, so a size in other terms (money, percent) cannot be used (SPEC-050, bug 1359)."""
+    if size.kind != SizeType.CONTRACTS or size.value <= 0:
+        raise BadStrategy("a Usd stop or target needs a sizer that gives contracts: fixed_contracts or vol_target")
+    return Decimal(size.value)
+
+
 # ---- B-02: gradual reveal ----
 
 class Series:
@@ -58,6 +68,17 @@ class Series:
         view = array[:count]
         view.flags.writeable = False
         self._view = view
+
+    @classmethod
+    def _revealed(cls, array: np.ndarray, count: int) -> "Series":
+        """The same series as `Series(array, count)` for an array that the caller already checked (one dimensional, `count` inside it): the runner makes one per field on every bar of a search, and the
+        checks of the public constructor cost more than the view (SPEC-051 R20). A view of a read only array is read only."""
+        view = array[:count]
+        if view.flags.writeable:
+            view.flags.writeable = False
+        made = object.__new__(cls)
+        made._view = view
+        return made
 
     def __len__(self) -> int:
         return len(self._view)
@@ -254,8 +275,13 @@ def build_context(*, cursor: int, times: Sequence[datetime], contract_id: str, b
     """The context of the bar that has just closed: `cursor` bars are visible, no more."""
     if cursor < 1 or cursor > len(times):
         raise ValueError(f"cursor {cursor} is outside 1 to {len(times)}")
-    return BarContext(cursor, times[cursor - 1], contract_id, Data({k: Series(v, cursor) for k, v in bars.items()}),
-                      {k: Series(v, cursor) for k, v in indicators.items()}, dict(params), position, equity)
+    for table in (bars, indicators):                                  # the checks of `Series` once per call, on the arrays, and not once per field
+        for key, values in table.items():
+            if not isinstance(values, np.ndarray) or values.ndim != 1 or cursor > len(values):
+                return BarContext(cursor, times[cursor - 1], contract_id, Data({k: Series(v, cursor) for k, v in bars.items()}),
+                                  {k: Series(v, cursor) for k, v in indicators.items()}, dict(params), position, equity)
+    return BarContext(cursor, times[cursor - 1], contract_id, Data({k: Series._revealed(v, cursor) for k, v in bars.items()}),
+                      {k: Series._revealed(v, cursor) for k, v in indicators.items()}, dict(params), position, equity)
 
 
 def _source_of(decl: IndicatorDecl, arrays: Mapping[str, np.ndarray], computed: Mapping[str, np.ndarray]) -> Any:

@@ -44,17 +44,18 @@ Before you create a NEW strategy, ASK the owner in the chat, in one short messag
 
 1. **The stop.** One of: ticks, points, money (dollars per contract), percent of the premium (options), ATR (how many), trailing, breakeven, or the opposite signal.
 2. **The target.** One of: ticks, points, money, a multiple of the risk (for example 2R), or the opposite signal.
-3. **The contracts.** How many (a whole number from 1). The panel Backtest also has a field Contracts; it is the size of every entry of a run and an optimization leaves it fixed.
+3. **The contracts and the symbol.** How many contracts (a whole number from 1) and which futures root (MNQ, NQ, ES...). They are the size and the symbol the strategy is turned on with by default: you send them to `strategy_create` as `default_contracts` and `default_symbol`, never inside the code. The owner can change both when turning it on. The panel Backtest also has a field Contracts; it is the size of every entry of a run and an optimization leaves it fixed.
 4. **The name.** How the owner wants to call the strategy ("Cruce VWAP"). It is the title; it is shown everywhere as "Name v1", "Name v2".
 
 What the engine does today, so you offer only that and say plainly what it does not do:
 
-- Stop in ticks, points, money or ATR: you compute the PRICE in `generate_signals` (the stop column is always a price). Ticks use the tick size of the contract, points are the price distance, money is the dollars divided by the multiplier of the contract, ATR is the ATR you compute times the multiple.
+- Stop in ticks, points or ATR: you compute the PRICE in `generate_signals` (the stop column is a price). Ticks use the tick size of the contract, points are the price distance, ATR is the ATR you compute times the multiple.
+- Stop or target in money: write `stop_usd` / `target_usd` (USD of the whole position, not per contract; a number on the entry bar and NaN on the rest; never together with `stop` / `target` on the same bar). The engine converts them with the real symbol and the contracts the strategy is turned on with; never write the contracts or the multiplier of a symbol in the code (a constant such as CONTRACTS or MULTIPLIER is refused when you save). `stop_usd` does not work with the sizer `fixed_risk`.
 - Target: the optional `target` column, also a price. A multiple of the risk is the entry plus or minus that multiple of the distance to the stop, computed by you.
 - Opposite signal: no stop and no target. The position closes with exit_long / exit_short, which you write as the opposite entry. If the owner does not want a stop, write down in the spec, in plain words, that the exit is the opposite signal and that there is no stop; never leave it implicit.
 - Trailing stop, breakeven and a stop in percent of the premium: the engine does NOT do these in a strategy written in pandas (the stop is set once, on the entry bar; options premium is not built). Tell the owner that, and offer the nearest thing that does work (a fixed stop, an ATR stop or the opposite signal). Do not build a new engine of stops.
 
-Write what the owner answered in the spec (section Exit: stop, target, contracts) so the review and the backtest read the same thing. The contracts go to `backtest_run` as the sizer `fixed_contracts` with that n (parameters `sizer` and `sizer_n`).
+Write what the owner answered in the spec (section Exit: stop, target, contracts, symbol) so the review and the backtest read the same thing. The contracts go to `backtest_run` as the sizer `fixed_contracts` with that n (parameters `sizer` and `sizer_n`).
 
 ## The format
 

@@ -96,6 +96,12 @@ export function parseIps(text: string): string[] {
 }
 
 function activationText(status: Nt8Status | null, t: Translate, locale: string): string {
+  const base = activationBase(status, t, locale);
+  // A connected AddOn that is out of date keeps the pill on "Conectado"; this line is where the owner reads that it must be updated (a blocked membership already says it).
+  return status !== null && status.addon.outdated && status.membership !== "blocked" ? `${base} · ${t("nt8.activation.outdated")}` : base;
+}
+
+function activationBase(status: Nt8Status | null, t: Translate, locale: string): string {
   if (status === null) return "…";
   if (status.membership === "active") {
     const until = status.activation_expires_at ? new Date(status.activation_expires_at) : null;
@@ -185,7 +191,9 @@ export function Nt8Card() {
   const filled = email.trim() !== "" && password !== "";
   const teams = status?.teams ?? [];
   const network = status?.network ?? null;
-  const linked = status?.membership === "active" && status.addon.connected;
+  // The pill says what the channel is doing: the AddOn is connected with its token (the same fact as the NinjaTrader connected line). The membership has its own line and
+  // only decides the color: a connected AddOn with no active membership is still connected, never the no connection pill (bug of the card that read both).
+  const linked = status !== null && status.addon.connected;
 
   const act = async (run: () => Promise<unknown>, afterLogin = false) => {
     setBusy(true);
@@ -498,7 +506,7 @@ export function Nt8Card() {
             {t("nt8.subtitle")}
           </small>
         </span>
-        <Pill tone={linked ? "ok" : "default"} data-testid="nt8-state">
+        <Pill tone={linked ? (status?.membership === "active" ? "ok" : "warn") : "default"} data-testid="nt8-state">
           <Dot live={linked} />
           {linked ? t("connections.state.connected") : t("connections.state.notConnected")}
         </Pill>

@@ -75,11 +75,13 @@ def _write(path: Any, text: str) -> None:
 
 
 def create(*, title: str, summary: str, spec: str, code: str, caller: str, origin: tuple[int | None, str | None], conversation_id: int | None = None, line: str | None = None,
-           market: str | None = None, timeframe: str | None = None, bank_id: int | None = None, asset_type: str | None = None, db: Database | None = None) -> dict[str, Any]:
+           market: str | None = None, timeframe: str | None = None, bank_id: int | None = None, asset_type: str | None = None, db: Database | None = None,
+           default_symbol: Any = None, default_contracts: Any = None) -> dict[str, Any]:
     """Create the strategy, or its next version when `bank_id` is given. Returns what was made, or the problems of the checks with nothing made."""
     who = user_rules.require_role(caller, user_rules.CODER, "creating a strategy")
     title = _text(title, "title", 1, 160)
     summary = _text(summary, "summary", 10, 1000)
+    symbol, contracts = user_rules.check_defaults(default_symbol, default_contracts)
     spec_text = _text(spec, "spec", MIN_SPEC, MAX_SPEC)
     if line is not None and line not in LINES:
         raise UserRuleError("bad_input", f"line is one of {', '.join(LINES)}")
@@ -91,6 +93,9 @@ def create(*, title: str, summary: str, spec: str, code: str, caller: str, origi
         return {"created": False, **report.to_data(), "next": "Fix what the problems say and call strategy_create again; nothing was saved."}
     from hokma.factory.usercode import static_check
 
+    fixed = static_check.size_findings(text)               # SPEC-050 R8: a new version fixes neither its contracts nor the value of a point in its code
+    if fixed:
+        return {"created": False, "static": [f.to_data() for f in fixed], "next": "Remove the names the findings point at and write the stop and the target as stop_usd / target_usd; nothing was saved."}
     sha = static_check.code_sha256(text)
     with database.read() as u:
         same = u.session.one("SELECT registry_id, status FROM user_rule_versions WHERE code_sha256 = :h", {"h": sha})
@@ -140,13 +145,14 @@ def create(*, title: str, summary: str, spec: str, code: str, caller: str, origi
         raise UserRuleError("blocked", f"versions/v{number}/strategy.py already exists: a saved version is never written over")
     _write(version_file, text)
     stored = pandas_flow.store_version(rule_id=written["rule_id"], brief_id=int(brief_row["id"]), request_version=int(brief_row["request_version"]), registry_id=registry_id, number=number,
-                                       text=text, defs=report.defs, report={"stats": report.stats, "seconds": round(report.seconds, 2)}, caller=who, origin=origin, db=database)
+                                       text=text, defs=report.defs, report={"stats": report.stats, "seconds": round(report.seconds, 2)}, caller=who, origin=origin, db=database,
+                                       default_symbol=symbol, default_contracts=contracts)
     user_rules.versions_row(bank_ref, slug, number, sha, author=who, reviewer=pandas_flow.CHECKS_BY, verdict="checks passed: ready for backtest and optimizer")
     tasks = _tasks(database, who, str_code, title, folder, number, stored["rule_version_id"], registry_id, report)
     _paperwork(folder, str_code, title, number, registry_id, report, tasks)
     measure = creation_metrics.finish(conversation_id=conversation_id, bank_id=bank_ref, str_code=str_code, agent=who, hokma_version=__version__, db=database)
     return {"created": True, "code": str_code, "bank_id": bank_ref, "slug": slug, "version": number, "registry_id": registry_id, "rule_version_id": stored["rule_version_id"],
-            "status": "generated", "display_name": f"{title} v{number}", "folder": user_rules.rel_folder(folder), "spec_path": user_rules.rel_folder(folder) + "/spec.md",
+            "status": "generated", "default_symbol": symbol, "default_contracts": contracts, "display_name": f"{title} v{number}", "folder": user_rules.rel_folder(folder), "spec_path": user_rules.rel_folder(folder) + "/spec.md",
             "code_path": user_rules.rel_folder(user_rules.version_folder(bank_ref, slug, number)) + "/strategy.py", "params": [p["name"] for p in report.to_data()["params"]],
             "checks": report.stats, "tasks": tasks,
             "next": f"{registry_id} is ready for backtest_run and backtest_optimize (without a space, the optimizer walks PARAMS). Ben does not review by himself: only if the owner asks, launch him with Agent (subagent_type strategy-reviewer) and the review task {tasks['review']} and report his findings in one line. Talk about the strategy with display_name, never with the code STR or the registry id.",

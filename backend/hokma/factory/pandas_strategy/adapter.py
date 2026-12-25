@@ -15,11 +15,11 @@ from typing import Any
 import numpy as np
 
 from hokma.factory.indicator_library import LIBRARY
-from hokma.factory.orders import FixedPrice, Price, buy, protective_price, reduce_intent, sell
+from hokma.factory.orders import FixedPrice, Price, Usd, buy, protective_price, reduce_intent, sell
 from hokma.factory.params import ParamSchema
 from hokma.factory.pandas_strategy import contract
 from hokma.factory.pandas_strategy.contract import ParamDef, Signals
-from hokma.factory.strategy import BadStrategy, BarContext, InitContext, NoEntry, apply_requests
+from hokma.factory.strategy import USD_NEEDS_SIZER, BadStrategy, BarContext, InitContext, NoEntry, apply_requests, contracts_of
 from hokma.factory.strategy import IndicatorRequest as RealRequest
 
 # provider(source, params, open_times_ns, columns, bar_seconds) -> the columns of the answer (see contract.SIGNAL_COLUMNS)
@@ -65,6 +65,8 @@ class PandasStrategy:
         signals, problems = contract.build_signals(dict(answer), columns["close"])
         if problems:
             raise BadStrategy(f"{self.registry_id}: " + " | ".join(p.text() for p in problems[:3]))
+        if self.values.get("sizer", "fixed_contracts") == "fixed_risk" and signals.stop_usd is not None and bool(np.any(np.isfinite(signals.stop_usd))):
+            raise BadStrategy(f"{self.registry_id}: {USD_NEEDS_SIZER}")                 # fixed_risk needs the stop to size, and a stop in USD needs the size: circular
         self.signals = signals
 
     # ---- the decision of a bar
@@ -83,6 +85,11 @@ class PandasStrategy:
     def _level(self, value: float, kind: str, side: str, ctx: BarContext, entry: Decimal) -> FixedPrice:
         """A level as a price on the grid of the contract, kept as the strategy put it. A stop rounds away from the entry, a target toward it."""
         level = protective_price(Price(Decimal(repr(float(value)))), side=side, kind=kind, entry=entry, sheet=self._sheet)       # type: ignore[arg-type]
+        return FixedPrice(level)
+
+    def _usd_level(self, usd: float, kind: str, side: str, entry: Decimal, qty: Decimal) -> FixedPrice:
+        """USD of the whole position as a price: the distance is usd / (multiplier x qty) with the multiplier of the symbol the run is on, rounded on the grid like any level."""
+        level = protective_price(Usd(Decimal(repr(float(usd)))), side=side, kind=kind, entry=entry, sheet=self._sheet, qty=qty)       # type: ignore[arg-type]
         return FixedPrice(level)
 
     def on_bar(self, ctx: BarContext) -> tuple[Any, ...]:
@@ -106,12 +113,20 @@ class PandasStrategy:
             sizer = self._sizer_for(ctx)
             limit = None if signals.limit_price is None or not np.isfinite(signals.limit_price[i]) else Decimal(repr(float(signals.limit_price[i])))
             entry = Decimal(repr(float(ctx.series("close").last))) if limit is None else limit
-            stop = self._level(float(signals.stop[i]), "sl", side, ctx, entry)
-            target = None if signals.target is None or not np.isfinite(signals.target[i]) else self._level(float(signals.target[i]), "tp", side, ctx, entry)
+            stop_usd = None if signals.stop_usd is None or not np.isfinite(signals.stop_usd[i]) else float(signals.stop_usd[i])
+            target_usd = None if signals.target_usd is None or not np.isfinite(signals.target_usd[i]) else float(signals.target_usd[i])
+            stop = None if stop_usd is not None else self._level(float(signals.stop[i]), "sl", side, ctx, entry)
+            target = None if target_usd is not None or signals.target is None or not np.isfinite(signals.target[i]) else self._level(float(signals.target[i]), "tp", side, ctx, entry)
             self._levels.stop = stop
             size = sizer.size(signal=SimpleNamespace(value=1.0 if go_long else -1.0), ctx=ctx)
             if size is None:
                 return tuple(out)
+            if stop_usd is not None or target_usd is not None:                  # USD of the position: the sizer gave the contracts first, then the distance in points
+                qty = contracts_of(size)
+                if stop_usd is not None:
+                    stop = self._usd_level(stop_usd, "sl", side, entry, qty)
+                if target_usd is not None:
+                    target = self._usd_level(target_usd, "tp", side, entry, qty)
         except (NoEntry, ValueError):                  # no size for this bar, or a level the grid of the contract puts on the wrong side: no entry, the bar goes on
             return tuple(out)
         make = buy if side == "buy" else sell

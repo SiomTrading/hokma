@@ -5,20 +5,19 @@ import { setLocale, t } from "@/i18n";
 import { renderWithApp } from "@/test/utils";
 import { NoticesBlock, collectNotices } from "./NoticesBlock";
 import { SuggestionsBlock, buildCopyText } from "./SuggestionsBlock";
-import { NOTICE_CODES } from "./format";
+import { NOTICE_CODES, noticeSentence } from "./format";
 import { MONTECARLO, SUMMARY, WALKFORWARD, makeVerdict } from "./testkit";
 
 beforeEach(() => setLocale("es"));
 afterEach(() => vi.unstubAllGlobals());
 
 describe("Block H: suggestions for the creator (OPT-28)", () => {
-  it("lists them in order with the text of the server and a copy button each, but none for the owner's question", () => {
+  it("lists them in order with the text of the server and a copy button each", () => {
     renderWithApp(<SuggestionsBlock suggestions={makeVerdict().suggestions} />);
     const items = screen.getAllByRole("listitem");
-    expect(items).toHaveLength(4);
+    expect(items).toHaveLength(3);
     expect(items[0]).toHaveTextContent("Trade less or with a wider target.");
     expect(screen.getAllByRole("button", { name: new RegExp(t("verdict.sug.copy")) })).toHaveLength(3);
-    expect(screen.getByText(t("verdict.sug.forOwner"))).toBeInTheDocument();
   });
 
   it("copies English text that carries the action code", async () => {
@@ -54,9 +53,9 @@ describe("Block H: suggestions for the creator (OPT-28)", () => {
 
 describe("Block I: notices in plain language (OPT-29)", () => {
   it.each([...NOTICE_CODES])("translates %s", (code) => {
-    const raw = code === "ambiguous_bars" ? "ambiguous_bars:3" : code === "analysis_part_missing" ? "analysis_part_missing:plateaus" : code === "edge_of_space" ? "edge_of_space:slow" : ["presweep_top_k", "constraint_rejections", "failed_trials"].includes(code) ? `${code}:3` : code;
+    const raw = code === "ambiguous_bars" ? "ambiguous_bars:3" : code === "analysis_part_missing" ? "analysis_part_missing:plateaus" : code === "edge_of_space" ? "edge_of_space:slow" : ["presweep_top_k", "constraint_rejections", "failed_trials"].includes(code) ? `${code}:3` : code === "two_stage" ? "two_stage:400/50/2000" : code === "presweep_disagrees" ? "presweep_disagrees:0.31" : code;
     renderWithApp(<NoticesBlock codes={[raw]} />);
-    const text = screen.getByText(t(`verdict.notice.${code}`, { n: "3", part: "plateaus", param: "slow" })).textContent ?? "";
+    const text = screen.getByText(noticeSentence(t, raw) ?? "none").textContent ?? "";
     expect(text).not.toContain("{");
     expect(screen.queryByText(t("verdict.notice.unknown", { code: "" }).trim())).toBeNull();
   });
@@ -71,6 +70,16 @@ describe("Block I: notices in plain language (OPT-29)", () => {
     renderWithApp(<NoticesBlock codes={["ambiguous_bars:3", "analysis_part_missing:plateaus"]} />);
     expect(screen.getByText(t("verdict.notice.ambiguous_bars", { n: 3 }))).toBeInTheDocument();
     expect(screen.getByText(t("verdict.notice.analysis_part_missing", { part: "plateaus" }))).toBeInTheDocument();
+  });
+
+  it("says why there is no fast pre-pass, in both languages, and keeps a reason it does not know", () => {
+    renderWithApp(<NoticesBlock codes={["presweep_not_available:trailing_stop", "presweep_not_available:something_new"]} />);
+    expect(screen.getByText(t("verdict.notice.presweep_not_available_because", { reason: t("verdict.notice.presweep_reason.trailing_stop") }))).toBeInTheDocument();
+    expect(screen.getByText(t("verdict.notice.presweep_not_available_because", { reason: "something_new" }))).toBeInTheDocument();
+    expect(t("verdict.notice.presweep_reason.trailing_stop")).toBe("mueve el stop");
+    setLocale("en");
+    expect(t("verdict.notice.presweep_reason.trailing_stop")).toBe("it moves the stop");
+    expect(t("verdict.notice.two_stage", { coarse: "400", fine: "50", total: "2000" })).toBe("Two stage search: 400 coarse and 50 fine combinations were tested, of 2000 possible.");
   });
 
   it("a code it does not know is a technical notice with the original text", () => {

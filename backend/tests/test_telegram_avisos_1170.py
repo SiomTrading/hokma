@@ -96,7 +96,7 @@ async def test_a_group_that_became_a_supergroup_keeps_the_new_id_and_gets_its_to
     group_bot(env, create=lambda **kw: create(kw["chat_id"], kw["name"]))
     assert await env.glue.link.ensure_avisos_topic() is True
     record = env.glue.store.load()
-    assert seen == [int(GROUP), -100777]
+    assert seen == [int(GROUP), -100777, -100777]               # Avisos (migrated, then again), then Quick questions in the new group
     assert record["group_id"] == "-100777" and record["avisos_group_id"] == "-100777"
     assert record["avisos_thread_id"] == 55 and record["avisos"] == "ok"
 

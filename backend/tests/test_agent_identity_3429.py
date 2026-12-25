@@ -168,7 +168,7 @@ def test_sam_saves_and_ben_gives_the_verdict_each_under_his_own_name_and_sam_nev
     made, is_error = rpc(seated, "strategy_brief_write", {"bank_id": bank_id, "slug": "inside_bar", "title": "Inside bar", "brief": BRIEF}, RESEARCHER)
     assert not is_error, made
     put_files("inside_bar")
-    saved, is_error = rpc(seated, "strategy_code_save", {"rule_id": made["rule_id"]}, CODER)
+    saved, is_error = rpc(seated, "strategy_code_save", {"rule_id": made["rule_id"], "default_symbol": "MNQ", "default_contracts": 1}, CODER)
     assert not is_error, saved
     version = saved["rule_version_id"]
     own, is_error = rpc(seated, "strategy_code_verdict", {"rule_version_id": version, "verdict": "approved"}, CODER)
@@ -186,7 +186,7 @@ def test_a_forged_field_without_proof_is_ignored_even_when_the_stamp_is_lost(sea
     bank_id = make_bank(seated)
     made, _ = rpc(seated, "strategy_brief_write", {"bank_id": bank_id, "slug": "inside_bar", "title": "Inside bar", "brief": BRIEF}, RESEARCHER)
     put_files("inside_bar")
-    saved, is_error = rpc(seated, "strategy_code_save", {"rule_id": made["rule_id"]})
+    saved, is_error = rpc(seated, "strategy_code_save", {"rule_id": made["rule_id"], "default_symbol": "MNQ", "default_contracts": 1})
     assert not is_error, saved
     for forged in (REVIEWER, "owner", "hokma", RESEARCHER):
         out, is_error = rpc(seated, "strategy_code_verdict", {"rule_version_id": saved["rule_version_id"], "verdict": "approved"}, forged=forged)

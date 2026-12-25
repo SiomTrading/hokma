@@ -123,7 +123,7 @@ describe("Thresholds panel (OPT-30)", () => {
     await userEvent.click(recompute);
     await waitFor(() => expect(onRecomputed).toHaveBeenCalledWith(recomputed));
     expect(calls.filter((c) => c.path.endsWith("/recompute"))).toHaveLength(1);
-    expect(calls.find((c) => c.path.endsWith("/recompute"))?.body).toEqual({ cause: "thresholds" });
+    expect(calls.find((c) => c.path.endsWith("/recompute"))?.body).toEqual({});
   });
 
   it("a value outside the range is not written: the control keeps the last valid value and Save stays off", async () => {

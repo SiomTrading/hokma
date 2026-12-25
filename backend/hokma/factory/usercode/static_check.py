@@ -48,7 +48,7 @@ VETOED_ATTRS = frozenset({
 # A rule does not size a position: no parameter or field may be named like the parameters of the sizers of the factory (SPEC-031 5.2 point 7).
 SIZING_NAMES = frozenset({"risk_pct", "contracts", "target_vol", "n"})
 ALLOWED_FROM_USER_API = frozenset(user_api.__all__)
-UNITS = frozenset({"Price", "Ticks", "ATR", "Pct"})
+UNITS = frozenset({"Price", "Ticks", "ATR", "Pct", "Usd"})
 
 CONTRACT: dict[str, dict[str, Any]] = {
     "alpha": {"attrs": ("SCHEMA", "FACTS", "LOOKBACK"),
@@ -71,7 +71,7 @@ ALLOWED_NODES: tuple[type, ...] = (
     ast.And, ast.Or, ast.Add, ast.Sub, ast.Mult, ast.MatMult, ast.Div, ast.Mod, ast.Pow, ast.LShift, ast.RShift, ast.BitOr, ast.BitXor, ast.BitAnd,
     ast.FloorDiv, ast.Invert, ast.Not, ast.UAdd, ast.USub, ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.Is, ast.IsNot, ast.In, ast.NotIn)
 
-Rule = Literal["import_not_allowed", "name_not_allowed", "attribute_not_allowed", "node_not_allowed", "contract", "too_large", "syntax", "bad_character"]
+Rule = Literal["import_not_allowed", "name_not_allowed", "attribute_not_allowed", "node_not_allowed", "contract", "too_large", "syntax", "bad_character", "size_constant", "point_value_literal"]
 
 
 @dataclass(frozen=True)
@@ -578,6 +578,86 @@ def code_sha256(source: str) -> str:
     import hashlib
 
     return hashlib.sha256(normalize_source(source).encode("utf-8")).hexdigest()
+
+
+# SPEC-050 R1, R2 and R8: the size and the value of the point are not the strategy's. They belong to the start of the run (contracts and symbol), so a module level name that fixes
+# either one is a finding when a new version is saved. This is not part of `check`: `load_class` runs `check` again on versions that were approved earlier and must still load.
+SIZE_NAMES = frozenset({"CONTRACTS", "QTY", "SIZE", "N_CONTRACTS", "LOTS"})
+POINT_VALUE_NAMES = frozenset({"MULTIPLIER", "POINT_VALUE", "TICK_VALUE", "BIG_POINT"})
+
+
+def _size_name_nodes(stmt: ast.stmt) -> list[ast.Name]:
+    """The names a module level statement assigns that fix the size or the value of a point (any case). The one place that both `size_findings` and `declared_size` read, so the mark of a
+    version and the finding of the save never disagree: a tuple, a list, an annotation or an augmented assignment counts like a plain assignment."""
+    targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target] if isinstance(stmt, (ast.AnnAssign, ast.AugAssign)) else []
+    return [node for target in targets for node in ast.walk(target) if isinstance(node, ast.Name) and node.id.upper() in SIZE_NAMES | POINT_VALUE_NAMES]
+
+
+def size_findings(source: Any) -> list[Finding]:
+    """The module level names of a strategy that fix the size or the value of a point (any case): `size_constant` and `point_value_literal`. Never raises."""
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError, RecursionError, MemoryError, TypeError):
+        return []                                                  # `check` reports the syntax; this check adds nothing on code that does not parse
+    out: list[Finding] = []
+    for stmt in tree.body:
+        for node in _size_name_nodes(stmt):
+            upper = node.id.upper()
+            if upper in SIZE_NAMES:
+                out.append(Finding(node.lineno, node.col_offset, "size_constant", f"{node.id} fixes the contracts in the code: the contracts are chosen when the strategy is turned on. "
+                                                                                   "Remove it and write the stop and the target as stop_usd / target_usd (USD of the whole position) or in points."))
+            elif upper in POINT_VALUE_NAMES:
+                out.append(Finding(node.lineno, node.col_offset, "point_value_literal", f"{node.id} fixes the value of a point in the code: the symbol is chosen when the strategy is turned on. "
+                                                                                         "Remove it and write the stop and the target as stop_usd / target_usd (USD of the whole position): the engine converts them with the real symbol."))
+    return sorted(out, key=lambda f: (f.line, f.col))
+
+
+# What a version declared in its code before SPEC-050, read by the migration that gives every version its default symbol and contracts (R24). The multiplier tells the root of
+# the micro and the mini of the index futures; any other value says nothing and the symbol of the last backtest is used.
+SYMBOL_NAMES = frozenset({"SYMBOL", "ROOT", "INSTRUMENT", "TICKER"})
+ROOT_OF_MULTIPLIER = {2: "MNQ", 20: "NQ", 5: "MES", 50: "ES"}
+
+
+def _readable_pairs(target: ast.expr, value: ast.expr | None) -> list[tuple[ast.Name, ast.expr]]:
+    """The (name, value) pairs of an assignment whose value can be read at module level: a name with its value, or a tuple of names with a tuple of values of the same length. Anything
+    else (a call, a starred name, a different length) gives no pair: the value cannot be read."""
+    if value is None:
+        return []
+    if isinstance(target, ast.Name):
+        return [(target, value)]
+    if isinstance(target, (ast.Tuple, ast.List)) and isinstance(value, (ast.Tuple, ast.List)) and len(target.elts) == len(value.elts) \
+            and not any(isinstance(e, ast.Starred) for e in (*target.elts, *value.elts)):
+        return [pair for t, v in zip(target.elts, value.elts) for pair in _readable_pairs(t, v)]
+    return []
+
+
+def declared_size(source: Any) -> dict[str, Any]:
+    """What the module level of a strategy fixes about the size and the symbol: `names` (the names of R1 and R2 found, by the same rule as `size_findings`), `contracts` (the whole number
+    given to a size name), `symbol` (a root named by SYMBOL or the root that its MULTIPLIER implies). Fails closed: a size name whose value cannot be read (a call, a tuple that does
+    not unpack, an augmented assignment) is still in `names`, so the version is marked as fixed. Never raises; a text that does not parse declares nothing."""
+    out: dict[str, Any] = {"names": [], "contracts": None, "symbol": None}
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError, RecursionError, MemoryError, TypeError):
+        return out
+    for stmt in tree.body:
+        out["names"].extend(node.id for node in sorted(_size_name_nodes(stmt), key=lambda n: (n.lineno, n.col_offset)))
+        if isinstance(stmt, ast.Assign):
+            pairs = [pair for target in stmt.targets for pair in _readable_pairs(target, stmt.value)]
+        elif isinstance(stmt, ast.AnnAssign):
+            pairs = _readable_pairs(stmt.target, stmt.value)
+        else:
+            pairs = []
+        for target, value in pairs:
+            upper = target.id.upper()
+            number = value.value if isinstance(value, ast.Constant) and isinstance(value.value, (int, float)) and not isinstance(value.value, bool) else None
+            if upper in SIZE_NAMES and out["contracts"] is None and isinstance(number, int) and number >= 1:
+                out["contracts"] = number
+            if upper == "MULTIPLIER" and out["symbol"] is None and number is not None:
+                out["symbol"] = ROOT_OF_MULTIPLIER.get(int(number)) if float(number) == int(number) else None
+            if upper in SYMBOL_NAMES and isinstance(value, ast.Constant) and isinstance(value.value, str) and value.value.strip().isalnum():
+                out["symbol"] = value.value.strip().upper()
+    return out
 
 
 def check(source: str, *, kind: str) -> CheckResult:

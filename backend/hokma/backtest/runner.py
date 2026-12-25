@@ -21,6 +21,7 @@ from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
+import psycopg
 
 from hokma.backtest import _lib, costs, data_feed, engine, guards_bridge, results, trials
 from hokma.backtest.catalog import Catalog
@@ -252,7 +253,21 @@ class Services:
     def driver(self, spec: BacktestSpec, data: InstrumentData, params: Mapping[str, Any] | None = None) -> "StrategyDriver":
         """The strategy of a point as the decision function of the engine, over `data`. The point's parameters go over those of the spec."""
         point = replace(spec, params={**spec.params, **dict(params or {})})
-        return StrategyDriver(self.build(point, sheet=data.sheet), point, data)
+        return StrategyDriver(self.build(point, sheet=data.sheet), point, data, desk_limits=self.desk_calendar(spec))
+
+    def desk_calendar(self, spec: BacktestSpec) -> dict[str, Any] | None:
+        """The days without openings of the desk of the spec (`no_trade_days` of its limits, SPEC-051 R35), as the limits that the guards read, or None when the spec has no desk or the desk has no such rule. A search
+        builds every driver of its points, the fast sweep and the engine confirmation alike, through here, so both skip the same days by the same guard (`exec.guards.trading_days`, the day of New York at the close of the bar)."""
+        if spec.desk_id is None:
+            return None
+        from hokma.exec.guards import trading_days
+
+        try:
+            with self.database().read() as u:
+                days = trading_days.clean_days(u.broker.get_limits(spec.desk_id).get(trading_days.KEY))
+        except (ValueError, TypeError, AttributeError, psycopg.Error):
+            return None                                                    # no rule, no table, or one that is not valid: no day is skipped
+        return {trading_days.KEY: days}
 
 
 # ----------------------------------------------------------------------------------------------------------------------- the account
@@ -314,7 +329,7 @@ class SimBroker:
         return done
 
     def equity(self, marks: Mapping[str, Decimal] | None = None) -> Decimal:
-        marks = {**self._marks, **dict(marks or {})}
+        marks = {**self._marks, **dict(marks)} if marks else self._marks              # no new marks: the ones of the last bar, without copying them on every call
         return self.flow + sum((h.qty * marks.get(cid, h.avg) * self.sheets[cid].multiplier for cid, h in self.holdings.items()), ZERO)
 
     def mark(self, marks: Mapping[str, Decimal], at: datetime) -> Decimal:
@@ -338,6 +353,51 @@ class SimBroker:
             positions.append(SimPosition(cid, held.qty, sheet.multiplier, held.qty * mark * sheet.multiplier))
             away += held.qty * (mark - held.avg) * sheet.multiplier if sheet.asset_type == "future" else held.qty * mark * sheet.multiplier
         return SimAccount(equity - away, equity, max(self.peak, equity), equity - self._day_start, equity - self.capital, tuple(positions), self.orders_today)
+
+
+# ----------------------------------------------------------------------------------------------------------------------- the indicators of a search
+INDICATOR_CACHE_BYTES = 256 * 1024 * 1024        # what the indicator arrays kept for one series may weigh: the oldest go first
+
+
+class _IndicatorStore:
+    """The indicator arrays already computed over one series of bars, by (function, arguments, source). An indicator is a function of the bars and its arguments only (the strategy contract checks it is
+    causal), so the points of a search that share a length share its array, read-only: a grid of 10 by 20 computes 20 EMAs, not 200 (SPEC-051 R20, the same numbers as computing each one)."""
+
+    def __init__(self) -> None:
+        self.arrays: dict[Any, np.ndarray] = {}
+        self.bytes = 0
+
+    def get(self, key: Any, build: Callable[[], np.ndarray]) -> np.ndarray:
+        try:
+            hit = self.arrays.get(key)
+        except TypeError:                                                            # an argument that cannot be hashed: no cache for it
+            return build()
+        if hit is not None:
+            return hit
+        full = build()
+        full = np.array(full, dtype=float, copy=True)
+        full.flags.writeable = False
+        self.arrays[key] = full
+        self.bytes += full.nbytes
+        while self.bytes > INDICATOR_CACHE_BYTES and len(self.arrays) > 1:
+            oldest = next(iter(self.arrays))
+            self.bytes -= self.arrays.pop(oldest).nbytes
+        return full
+
+
+def _indicator_store(data: Any) -> _IndicatorStore:
+    store = getattr(data, "_indicator_store", None)
+    if store is None:
+        store = _IndicatorStore()
+        try:
+            object.__setattr__(data, "_indicator_store", store)
+        except (AttributeError, TypeError):
+            pass
+    return store
+
+
+def _cached_indicator(store: _IndicatorStore, key: Any, build: Callable[[], np.ndarray]) -> np.ndarray:
+    return store.get(key, build)
 
 
 # ----------------------------------------------------------------------------------------------------------------------- the strategy
@@ -374,16 +434,30 @@ class StrategyDriver:
             raise stage_of("signal", exc) from exc
         bars = data.bars
         step = timedelta(microseconds=self._span // 1_000)
-        if isinstance(bars, LazyBars):
-            self._times = [t + step for t in bars.timestamps()]
-            self._arrays = {name: np.asarray(values, dtype="float64") for name, values in bars.columns().items()}
+        cached = getattr(data, "_driver_columns", None)
+        if cached is not None and cached[0] == self._span:               # the columns of the bars are read once per series, not once per point of a search (SPEC-051 R13: the same bars, the same numbers)
+            self._times, self._arrays = cached[1], cached[2]
         else:
-            self._times = [b.ts + step for b in bars]
-            self._arrays = {name: np.array([float(getattr(b, name)) for b in bars]) for name in ("open", "high", "low", "close", "volume")}
+            if isinstance(bars, LazyBars):
+                self._times = [t + step for t in bars.timestamps()]
+                self._arrays = {name: np.asarray(values, dtype="float64") for name, values in bars.columns().items()}
+            else:
+                self._times = [b.ts + step for b in bars]
+                self._arrays = {name: np.array([float(getattr(b, name)) for b in bars]) for name in ("open", "high", "low", "close", "volume")}
+            for series in self._arrays.values():
+                series.flags.writeable = False                           # shared by every driver of this series: nobody writes on it
+            try:
+                object.__setattr__(data, "_driver_columns", (self._span, self._times, self._arrays))
+            except (AttributeError, TypeError):
+                pass
         self._computed: dict[str, np.ndarray] = {}
         try:
+            keys: dict[str, Any] = {}                                    # what each indicator of this strategy is: its function, its arguments and where it reads from
+            store = _indicator_store(data)
             for decl in init.indicators:
-                self._computed[decl.name] = compute_indicator(decl, self._arrays, self._computed)
+                key = (decl.fn, decl.kwargs, decl.source if decl.source not in keys else keys[decl.source], self._span)
+                keys[decl.name] = key
+                self._computed[decl.name] = _cached_indicator(store, key, lambda decl=decl: compute_indicator(decl, self._arrays, self._computed))
         except Exception as exc:
             raise stage_of("signal", exc) from exc
         self._wait = max(init.warmup_bars, 1)
@@ -599,6 +673,58 @@ def wish_signals(driver: StrategyDriver) -> np.ndarray:
             raise driver.failure
         out[i] = held
     return out
+
+
+def wish_orders(driver: StrategyDriver, px: Any = None) -> "sweep.WishOrders":
+    """What a strategy WITH protective orders decides on each bar, for the fast sweep (SPEC-051 R1): the quantity of each entry (the sizer's, signed), whether it closes what it holds, and the stop
+    and the target of the entry as prices, measured from the price where the entry fills like the engine does (`fills.protective_levels` over the open of the next bar). The strategy decides through
+    the same driver as the engine run (same warm-up, same reveal of the bars, same sizer and filters), and the position that it sees on each bar is the one that the fast simulation leaves
+    (`sweep.ProtectiveRun`, the same fill rules): if a stop took it out the strategy finds out on the next bar, as in the engine. Raises `sweep.Unsupported` with the reason (R4) when the strategy uses
+    something that the sweep does not simulate: a stop that moves, a limit entry, a partial exit, several legs in a position, a session filter or a cash account."""
+    from hokma.backtest import sweep
+    from hokma.backtest.fills import protective_levels, reject_prob
+    from hokma.backtest.engine import account_kind
+
+    spec, bars = driver.spec, driver.data.bars
+    if spec.session is not None:
+        raise sweep.Unsupported("session_filter")
+    if account_kind(driver.asset_type) == "cash":
+        raise sweep.Unsupported("cash_account")
+    n = len(bars)
+    px = sweep.arrays(bars) if px is None else px                                            # a sweep of many points reads the bars as arrays once
+    qty, close, stop, target = np.zeros(n), np.zeros(n, dtype=bool), np.full(n, np.nan), np.full(n, np.nan)
+    precision = max(-driver.tick_size.as_tuple().exponent, 2)
+    run = sweep.ProtectiveRun(px)
+    order_index = 0
+    side = run.bar(0)
+    for i, bar in enumerate(bars):
+        if i > 0:
+            side = run.bar(i, float(qty[i - 1]), bool(close[i - 1]), float(stop[i - 1]), float(target[i - 1]))
+        decisions = driver.decide(i, bar, side)
+        if driver.failure is not None:
+            raise driver.failure
+        for decision in decisions:
+            index, order_index = order_index, order_index + 1
+            if reject_prob(spec.seed, index, spec.fill.reject_prob):
+                continue                                                                      # the engine drops it too: the decision is made, the order never reaches the market
+            if decision.action == "modify":
+                raise sweep.Unsupported("trailing_stop")
+            if decision.action == "reduce":
+                raise sweep.Unsupported("partial_exit")
+            if decision.action == "exit":
+                close[i] = True
+                continue
+            if decision.limit is not None:
+                raise sweep.Unsupported("limit_entry")
+            if qty[i] != 0 or (side is not None and not close[i]):
+                raise sweep.Unsupported("multi_leg")                                          # a second entry in the bar, or one that adds to a position that stays
+            if i + 1 >= n:
+                continue                                                                      # no next bar: the order is never sent
+            qty[i] = float(decision.qty) if decision.side == "long" else -float(decision.qty)
+            level_stop, level_target = protective_levels(decision, bars[i + 1].open)
+            stop[i] = np.nan if level_stop is None else round(float(level_stop), precision)  # the engine puts its orders on the price with this many decimals
+            target[i] = np.nan if level_target is None else round(float(level_target), precision)
+    return sweep.WishOrders(qty, close, stop, target, float(driver.tick_size))
 
 
 # The two switches of the fill rules that a spec saved before 1.8.5 carries (stop first, gap at the open): there is one fill model now, the one of NinjaTrader 8, so they are read and dropped.
@@ -1000,4 +1126,4 @@ def run_desk_loop(line: str, *, desk_id: int, strategy: Callable[[StepContext], 
 
 __all__ = ["Blowup", "DeskLoopResult", "InstrumentData", "ManyResult", "Services", "SimBroker", "StageError", "StepContext", "StrategyDriver",
            "build_result", "default_source", "desk_steps", "load_data", "open_run", "run", "run_desk_loop", "run_many", "run_with", "save_row",
-           "spec_from_canonical", "stop_on_blowup", "wish_signals"]
+           "spec_from_canonical", "stop_on_blowup", "wish_orders", "wish_signals"]

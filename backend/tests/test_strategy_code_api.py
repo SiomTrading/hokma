@@ -10,7 +10,7 @@ def draft(slug="inside_bar"):
     bank_id = make_bank(None, f"Strategy {slug}")
     made = ok("strategy_brief_write", {"bank_id": bank_id, "slug": slug, "title": slug, "brief": BRIEF}, caller(RESEARCHER))
     put_files(slug)
-    return ok("strategy_code_save", {"rule_id": made["rule_id"]}, caller(CODER))
+    return ok("strategy_code_save", {"rule_id": made["rule_id"], "default_symbol": "MNQ", "default_contracts": 1}, caller(CODER))
 
 
 def approve_by_reviewer(kept):

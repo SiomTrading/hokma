@@ -1,5 +1,5 @@
 import { api, ApiError } from "@/api";
-import type { ActivateResult, DeskConnection, Nt8LocalStatus, DeskDetail, DeskPatch, DeskStrategyVersion, RunAccount, StrategyRun } from "./configTypes";
+import type { ActivateResult, DeskConnection, Nt8LocalStatus, DeskDetail, DeskPatch, DeskStrategyVersion, RunAccount, RunRisk, RunSize, SizeDefaults, StrategyRun } from "./configTypes";
 
 const base = (id: number) => `/api/desks/${id}`;
 
@@ -60,8 +60,15 @@ export const deskConfigApi = {
   /** The accounts of the desk (with their kind) and the live switches with their state. */
   runs: (id: number) => api.get<{ runs: StrategyRun[]; accounts: RunAccount[] }>(`${base(id)}/runs`),
   /** Turns a linked version on in live on one account. Only the owner, from the screen. Sends nothing by itself. */
-  runOn: (id: number, registryId: string, accountId: number) =>
-    api.post<StrategyRun>(`${base(id)}/strategy-versions/${encodeURIComponent(registryId)}/run`, { account_id: accountId }),
+  runOn: (id: number, registryId: string, accountId: number, size: RunSize = {}) =>
+    api.post<StrategyRun>(`${base(id)}/strategy-versions/${encodeURIComponent(registryId)}/run`, { account_id: accountId, ...size }),
+  /** The symbol and contracts a version is turned on with (SPEC-050 R9, R12). */
+  versionDefaults: (registryId: string) => api.get<SizeDefaults>(`/api/verdict/strategies/${encodeURIComponent(registryId)}/defaults`),
+  /** The risk of one trade for this symbol and these contracts on this account, and its cap (SPEC-050 R14). Read only. */
+  runRisk: (id: number, registryId: string, accountId: number, symbol: string, contracts: number) =>
+    api.get<RunRisk>(
+      `${base(id)}/strategy-versions/${encodeURIComponent(registryId)}/risk?account_id=${accountId}&symbol=${encodeURIComponent(symbol)}&contracts=${contracts}`,
+    ),
   /** Turns it off. The position and the working orders stay as they are unless `flatten` is true (the owner's box). */
   runOff: (id: number, registryId: string, accountId: number, flatten: boolean) =>
     api.delete<StrategyRun>(`${base(id)}/strategy-versions/${encodeURIComponent(registryId)}/run?account_id=${accountId}&flatten=${flatten ? "true" : "false"}`),

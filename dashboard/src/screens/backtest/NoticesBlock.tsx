@@ -1,6 +1,6 @@
 import { useI18n } from "@/i18n";
 import { Block, Empty } from "./Block";
-import { NOTICE_CODES, splitCode } from "./format";
+import { NOTICE_CODES, noticeSentence, splitCode } from "./format";
 import type { MonteCarloData, RunSummary, Verdict, WalkForwardData } from "./types";
 
 /** Every notice code that is saved with the verdict and its runs, once each, in the order they were found. */
@@ -33,13 +33,13 @@ export function NoticesBlock({ codes }: { codes: string[] }) {
       ) : (
         <ul className="bt-notices">
           {codes.map((raw) => {
-            const { code, arg } = splitCode(raw);
+            const { code } = splitCode(raw);
             const known = (NOTICE_CODES as readonly string[]).includes(code);
             return (
               <li key={raw} className="bt-notice" data-known={known ? "yes" : "no"}>
                 {known ? (
                   <>
-                    <span className="p">{t(`verdict.notice.${code}`, { n: arg, part: arg, param: arg })}</span>
+                    <span className="p">{noticeSentence(t, raw)}</span>
                     <span className="bt-notice-code">{t("verdict.notice.technical", { code: raw })}</span>
                   </>
                 ) : (

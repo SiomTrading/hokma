@@ -4,7 +4,6 @@
  * copied with the text the server sent.
  */
 export const ACTION_TEXT_EN: Record<string, string> = {
-  answer_question: "(For the owner) Answer the question on the screen.",
   use_point_in_time_data: "Use data without later corrections or drop the entry that depends on them.",
   include_delisted: "Include the names that disappeared or reduce the universe to instruments that existed the whole period.",
   apply_corporate_actions: "Use the continuous series of the service or a series adjusted for splits and dividends.",

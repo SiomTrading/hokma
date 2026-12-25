@@ -54,7 +54,7 @@ def test_the_save_tool_is_blocked_without_a_requirement_and_checks_with_dry_run_
     with db.write() as u:
         rule_id = u.session.insert("user_rules", {"slug": SLUG, "kind": "strategy", "title": "t", "bank_id": bank_id, "component": "strategy", "created_by": RESEARCHER})
     put_files(SLUG)
-    blocked = failed("strategy_code_save", {"rule_id": rule_id}, caller(CODER))
+    blocked = failed("strategy_code_save", {"rule_id": rule_id, "default_symbol": "MNQ", "default_contracts": 1}, caller(CODER))
     assert blocked["error_code"] == "blocked" and "no spec" in blocked["message"]
     made = ok("strategy_brief_write", {"bank_id": bank_id, "slug": "second", "title": "second", "brief": BRIEF}, caller(RESEARCHER))
     put_files("second", test=TEST.replace('== "hold"', '== "long"'))
@@ -62,14 +62,14 @@ def test_the_save_tool_is_blocked_without_a_requirement_and_checks_with_dry_run_
     assert dry["saved"] is False and dry["ok"] is False and "FAIL" in dry["output"]
     put_files("second")
     assert ok("strategy_code_save", {"rule_id": made["rule_id"], "dry_run": True}, caller(CODER))["ok"] is True and rows(db, "SELECT * FROM user_rule_versions") == []
-    kept = ok("strategy_code_save", {"rule_id": made["rule_id"]}, caller(CODER))
+    kept = ok("strategy_code_save", {"rule_id": made["rule_id"], "default_symbol": "MNQ", "default_contracts": 1}, caller(CODER))
     assert kept["saved"] and kept["status"] == "draft" and kept["registry_id"] == "u_str001_v1"
 
 
 def test_the_reviewer_reads_runs_again_and_gives_the_verdict_and_the_listing_shows_stage_and_origin(db):
     bank_id, made = written(db)
     files = put_files(SLUG)
-    kept = ok("strategy_code_save", {"rule_id": made["rule_id"]}, caller(CODER))
+    kept = ok("strategy_code_save", {"rule_id": made["rule_id"], "default_symbol": "MNQ", "default_contracts": 1}, caller(CODER))
     got = ok("strategy_code_get", {"rule_version_id": kept["rule_version_id"], "rerun": True}, caller(REVIEWER))
     assert got["code"] == (files / "strategy.py").read_text(encoding="utf-8") and got["test_file"] == TEST and got["stage"] == "draft" and got["rerun"]["ok"] is True and "RESULT green" in got["rerun"]["output"]
     assert got["requirement"]["current"] is True and got["requirement"]["brief"]["market"] == "NQ" and got["origin"] == {"kind": "hokma"}
@@ -88,7 +88,7 @@ def test_the_reviewer_reads_runs_again_and_gives_the_verdict_and_the_listing_sho
 def test_the_bank_does_not_take_a_generated_id_until_the_reviewer_approved_it(db):
     bank_id, made = written(db)
     put_files(SLUG)
-    kept = ok("strategy_code_save", {"rule_id": made["rule_id"]}, caller(CODER))
+    kept = ok("strategy_code_save", {"rule_id": made["rule_id"], "default_symbol": "MNQ", "default_contracts": 1}, caller(CODER))
     shown = ok("bank_get", {"bank_id": bank_id}, caller("hokma"))
     sid, pid = shown["source"]["source_id"], shown["source"]["cited"][0]["passage_id"]
     args = {"title": "Inside bar", "source_id": sid, "extraction": pending_sheet(pid), "strategy_id": kept["registry_id"], "spec_version": 1, "bank_id": bank_id}

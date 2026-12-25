@@ -45,8 +45,6 @@ export interface ChatState {
 export type Action =
   | { type: "reset"; id: string | null }
   | { type: "local_send"; text: string; attachments: AttachmentChip[] }
-  /** A message of the owner that the screen handled itself (SPEC-049, an answer to the questions of the creator): it shows, and no turn starts. */
-  | { type: "local_user"; text: string }
   | { type: "local_stop" }
   | { type: "local_model"; model: ModelId }
   | { type: "local_project"; project: ProjectRef | null }
@@ -290,8 +288,6 @@ export function reducer(state: ChatState, action: Action): ChatState {
       const item: Item = { kind: "user", key: nextKey("u"), text: action.text, attachments: action.attachments };
       return { ...state, items: [...state.items, item], running: true };
     }
-    case "local_user":
-      return { ...state, items: [...state.items, { kind: "user", key: nextKey("u"), text: action.text, attachments: [] }] };
     case "local_stop":
       return { ...state, stopping: true };
     case "local_model":

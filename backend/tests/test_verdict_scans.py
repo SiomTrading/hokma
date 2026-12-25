@@ -5,8 +5,8 @@
    function that names a statistic (`_sharpe` of the bridge) only calls `metrics.compute`.
 3. The verdict stops nothing: only the three files of the verdict read the table of verdicts, and nothing of exec, broker, desks or backtest imports the verdict.
 4. No long dash (U+2014) in a file or a commit message of this branch.
-5. The five tools do not take a check out, edit a limit or answer a question (the names, see also `test_verdict_tools.py`).
-6. What writes the limits, the answers and the verdicts of the owner is reached only from the routes that ask for the owner confirmation (X-Hokma-Owner, see
+5. The five tools do not take a check out or edit a limit (the names, see also `test_verdict_tools.py`).
+6. What writes the limits and the verdicts of the owner is reached only from the routes that ask for the owner confirmation (X-Hokma-Owner, see
    `test_verdict_api.py::test_a_route_that_writes_needs_the_confirmation_of_the_owner`), never from a tool of an agent.
 """
 import ast
@@ -105,7 +105,7 @@ def test_only_the_three_files_of_the_verdict_and_the_database_files_name_the_tab
     assert not re.search(r"strategy_verdicts\W+(SELECT|WHERE)|\.verdict\b", transfer)
 
 
-VERDICT_MODULES = ("hokma.factory.verdict", "hokma.verdict", "hokma.factory.questions", "hokma.factory.thresholds", "hokma.factory.evidence_bridge",
+VERDICT_MODULES = ("hokma.factory.verdict", "hokma.verdict", "hokma.factory.auto_evidence", "hokma.factory.thresholds", "hokma.factory.evidence_bridge",
                    "hokma.factory.library_catalog", "hokma.kit.verdict_tools")
 
 
@@ -202,9 +202,9 @@ def test_the_five_tools_are_the_five_and_none_takes_a_check_out_edits_a_limit_or
         assert not set(props) & {"keys", "values", "answers", "actor", "requested_by", "reason", "set_id", "restore"}, name
 
 
-# ---- 6. an agent cannot write the limits or the answers -------------------------------------------------------------------------------------------
+# ---- 6. an agent cannot write the limits -------------------------------------------------------------------------------------------
 
-WRITERS = {("thresholds", "save"), ("thresholds", "restore"), ("thresholds", "copy_line"), ("questions", "answer"), ("factory_verdict", "exclude"),
+WRITERS = {("thresholds", "save"), ("thresholds", "restore"), ("thresholds", "copy_line"), ("factory_verdict", "exclude"),
            ("factory_verdict", "include"), ("factory_verdict", "recompute"), ("verdict", "exclude"), ("verdict", "include"), ("verdict", "recompute")}
 
 
@@ -219,11 +219,11 @@ def writer_calls(source: str) -> list[tuple[str, str, str]]:
     return out
 
 
-def test_the_writers_of_the_limits_the_answers_and_the_verdicts_of_the_owner_are_reached_only_from_routes_that_ask_for_the_owner():
+def test_the_writers_of_the_limits_and_the_verdicts_of_the_owner_are_reached_only_from_routes_that_ask_for_the_owner():
     callers = {}
     for path in sorted(HOKMA.rglob("*.py")):
         rel = path.relative_to(HOKMA).as_posix()
-        if rel in ("factory/thresholds.py", "factory/questions.py", "factory/verdict.py"):
+        if rel in ("factory/thresholds.py", "factory/verdict.py"):
             continue
         found = writer_calls(path.read_text(encoding="utf-8"))
         if found:
@@ -238,7 +238,7 @@ def test_the_writers_of_the_limits_the_answers_and_the_verdicts_of_the_owner_are
                     owned.add(fn.name)
     asked = {name for name, _, _ in callers["verdict/api.py"]}
     assert asked <= owned, f"a route that writes and does not ask for the owner: {sorted(asked - owned)}"
-    assert {"thresholds_save", "thresholds_restore", "thresholds_copy", "answer", "exclude", "include", "recompute"} <= owned
+    assert {"thresholds_save", "thresholds_restore", "thresholds_copy", "exclude", "include", "recompute"} <= owned
 
 
 def test_the_writer_scan_catches_a_tool_that_saves_a_limit():

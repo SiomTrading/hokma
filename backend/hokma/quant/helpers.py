@@ -4,9 +4,10 @@ Pure Python plus numpy and pandas. No quantitative library is imported here: tho
 """
 from __future__ import annotations
 
+import contextlib
 import math
 from datetime import datetime
-from typing import Any, Iterable
+from typing import Any, Iterable, Iterator
 
 import numpy as np
 import pandas as pd
@@ -101,8 +102,24 @@ def last_as_of(series: pd.Series) -> datetime | None:
     return None
 
 
+_HASH_OFF = 0          # above zero inside `no_input_hash`
+
+
+@contextlib.contextmanager
+def no_input_hash() -> Iterator[None]:
+    """The factory reads only the numbers of an indicator, never its `inputs_hash`: inside this block `hash_inputs` gives "" and a 72 thousand bar frame is not rendered to JSON for nothing (SPEC-051 R20)."""
+    global _HASH_OFF
+    _HASH_OFF += 1
+    try:
+        yield
+    finally:
+        _HASH_OFF -= 1
+
+
 def hash_inputs(*parts: Any) -> str:
     """Content hash of the inputs of a call (series are hashed by their values and index)."""
+    if _HASH_OFF:
+        return ""
     prepared: list[Any] = []
     for p in parts:
         if isinstance(p, pd.Series):

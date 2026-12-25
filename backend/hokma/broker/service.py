@@ -919,7 +919,7 @@ def _notify(u, out: _Out) -> None:
     from hokma.kit import hokma_tools
 
     try:
-        hokma_tools.notify_owner(u, None, {"text": t("broker.needs_owner", desk=out.desk_name, why=out.rule["why"])})
+        hokma_tools.notify_owner(u, None, {"text": t("broker.needs_owner", desk=out.desk_name, why=out.rule["why"]), "topic": "avisos"})
     except Exception:                                              # a notice that cannot be queued never blocks the record
         log.warning("the owner notice of a pending order could not be queued")
 

@@ -19,7 +19,6 @@ from hokma.desks.errors import DeskError
 
 log = logging.getLogger("hokma.desks.strategy_runs")
 
-DEFAULT_SYMBOL = "NQ"
 DEFAULT_BAR = "5m"
 STATES = ("running", "stopped", "error")
 
@@ -112,7 +111,7 @@ def runs_of_desk(desk_id: int, db: Database | None = None) -> dict[str, Any]:
     return {"runs": runs, "accounts": accounts}
 
 
-def turn_on(desk_id: Any, registry_id: Any, account_id: Any, *, symbol: Any = None, bar: Any = None, db: Database | None = None) -> dict[str, Any]:
+def turn_on(desk_id: Any, registry_id: Any, account_id: Any, *, symbol: Any = None, bar: Any = None, contracts: Any = None, db: Database | None = None) -> dict[str, Any]:
     """Turn a linked version on in live on one account. Idempotent: if the triple already runs nothing is created. Refuses, with the reason, what cannot run; changes nothing then."""
     from hokma.exec import live_strategy
     from hokma.exec.live_strategy import LiveStrategyError
@@ -135,7 +134,7 @@ def turn_on(desk_id: Any, registry_id: Any, account_id: Any, *, symbol: Any = No
         _upsert(database, desk_id, registry_id, account_id, "running", by="owner")           # already running: the same loop, no second one; the row is made right
         return _one(database, desk_id, registry_id, account_id)
     try:
-        live_strategy.start(desk_id, registry_id, account_id, symbol or DEFAULT_SYMBOL, bar or DEFAULT_BAR, who="owner", db=database)
+        live_strategy.start(desk_id, registry_id, account_id, symbol, bar or DEFAULT_BAR, contracts=contracts, who="owner", db=database)          # no symbol or contracts: the defaults of the version, never NQ and 1
     except LiveStrategyError as exc:
         if exc.code == "already_running":                                                    # two clicks at once: the other one won, and it is the same loop
             return _one(database, desk_id, registry_id, account_id)
@@ -149,6 +148,22 @@ def turn_on(desk_id: Any, registry_id: Any, account_id: Any, *, symbol: Any = No
             live_strategy.stop(int(left["id"]), db=database)                                 # no switch row without its loop, and no loop without the owner's row
         raise
     return _one(database, desk_id, registry_id, account_id)
+
+
+def risk_of(desk_id: Any, registry_id: Any, account_id: Any, *, symbol: Any = None, contracts: Any = None, db: Database | None = None) -> dict[str, Any]:
+    """SPEC-050 R14: what one trade of this version risks with this symbol and these contracts, and the cap that applies. Read only: it writes nothing and sends nothing."""
+    from hokma.exec import live_strategy
+    from hokma.exec.live_strategy import LiveStrategyError
+
+    _ids(desk_id, registry_id, account_id)
+    database = _db(db)
+    with database.read() as u:
+        if u.session.one("SELECT id FROM desks WHERE id = :i", {"i": desk_id}) is None:
+            raise DeskError("not_found", 404)
+    try:
+        return live_strategy.risk_preview(database, desk_id, registry_id, account_id, symbol or None, contracts)
+    except LiveStrategyError as exc:
+        raise _refused(exc.code, exc.text) from None
 
 
 def _one(database: Database, desk_id: int, registry_id: str, account_id: int) -> dict[str, Any]:
@@ -269,10 +284,13 @@ def resume(db: Database | None = None) -> list[tuple[int, str, int, str]]:
                 with database.read() as u:                                                   # the same contract, bars and parameters the loop had, from its last row; the defaults only if it never had one
                     last = u.session.one("SELECT contract_id, bar, params_json FROM live_strategy_runs WHERE desk_id = :d AND strategy_id = :s AND account_id = :a ORDER BY id DESC",
                                          {"d": desk_id, "s": registry_id, "a": account_id})
-                live_strategy.start(desk_id, registry_id, account_id, DEFAULT_SYMBOL if last is None else last["contract_id"], DEFAULT_BAR if last is None else last["bar"],
+                live_strategy.start(desk_id, registry_id, account_id, None if last is None else last["contract_id"], DEFAULT_BAR if last is None else last["bar"],
                                     None if last is None else json.loads(last["params_json"] or "{}"), who="resume", db=database)
             elif why is None and int(engine["account_id"]) != account_id:
                 why = "the engine of that strategy runs on another account"
+            elif why is None:                                                                # R25 also for a run that already existed: its version may have been marked after it started
+                problem = live_strategy.fixed_size_problem(database, engine)
+                why = None if problem is None else f"fixed_size_version: {problem}"
         except LiveStrategyError as exc:
             why = f"{exc.code}: {exc.text}"
         except Exception as exc:                                                             # noqa: BLE001

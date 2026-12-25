@@ -46,7 +46,7 @@ def text_of(source: str) -> str:
 
 
 def store_version(*, rule_id: int, brief_id: int, request_version: int, registry_id: str, number: int, text: str, defs: tuple[contract.ParamDef, ...], report: dict[str, Any],
-                  caller: str, origin: tuple[int | None, str | None], db: Database | None = None) -> dict[str, Any]:
+                  caller: str, origin: tuple[int | None, str | None], db: Database | None = None, default_symbol: str | None = None, default_contracts: int | None = None) -> dict[str, Any]:
     """Save the version as a draft, then let the automatic review approve it and generate it, exactly like the verdict of a reviewer does for the code of the other flow."""
     from hokma.factory import user_rules
 
@@ -57,7 +57,8 @@ def store_version(*, rule_id: int, brief_id: int, request_version: int, registry
         version_id = s.insert("user_rule_versions", {
             "rule_id": rule_id, "version": number, "registry_id": registry_id, "request_version": request_version, "code_sha256": sha, "code_bytes": len(text.encode("utf-8")), "code_text": text,
             "cases_json": json.dumps({"flow": FLOW}), "manifest_json": manifest_of(defs), "check_json": "[]", "test_json": json.dumps({**report, "ok": True, "strategy_sha256": sha}, sort_keys=True),
-            "status": "draft", "brief_id": brief_id, "created_by": caller, "origin_desk_id": origin[0], "origin_desk_name": origin[1]})
+            "status": "draft", "brief_id": brief_id, "created_by": caller, "origin_desk_id": origin[0], "origin_desk_name": origin[1],
+            "default_symbol": default_symbol, "default_contracts": default_contracts})
         user_rules._event(s, version_id, None, "draft", "saved by the creator after the dry run", caller)
     with database.read() as u:
         row = user_rules._version_row(u.session, rule_version_id=version_id)

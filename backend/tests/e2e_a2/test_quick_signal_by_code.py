@@ -37,7 +37,7 @@ def test_quick_signal_goes_from_the_card_to_the_optimizer_and_is_found_again_by_
     assert folder == hokma_home() / got["folder"] / "versions" / "v1"
     dry = ok("strategy_code_save", {"bank_id": bank_id, "version": 1, "dry_run": True}, caller(CODER))
     assert dry["ok"] is True, dry
-    saved = ok("strategy_code_save", {"bank_id": bank_id, "version": 1}, caller(CODER))
+    saved = ok("strategy_code_save", {"bank_id": bank_id, "version": 1, "default_symbol": "MNQ", "default_contracts": 1}, caller(CODER))
     assert saved["saved"] and saved["registry_id"] == "u_str001_v1" and saved["str_code"] == "STR-001" and saved["file"] == got["folder"] + "/versions/v1/strategy.py"
     # the author does not give the verdict; another agent does
     assert failed("strategy_code_verdict", {"rule_version_id": saved["rule_version_id"], "verdict": "approved"}, caller(CODER))["error_code"] == "blocked"

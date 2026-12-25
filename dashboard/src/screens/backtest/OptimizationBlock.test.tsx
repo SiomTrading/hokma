@@ -79,6 +79,19 @@ describe("Block E: heat map (OPT-26)", () => {
     expect(screen.getByText(t("verdict.opt.warning", { warning: "many_trials" }), { exact: false })).toBeInTheDocument();
   });
 
+  it("the warnings of the fast pre-pass and of the two stage search are sentences, and any other warning keeps its code (SPEC-051 R22)", async () => {
+    const warnings = ["presweep_not_available:limit_entry", "two_stage:338/60/5000", "presweep_disagrees:0.31", "many_trials"];
+    mockApi({ "GET /api/verdict/optimizations/818/heatmap": { ...HEATMAP, warnings } });
+    renderWithApp(<OptimizationBlock optId={818} ideal={IDEAL} />);
+    await screen.findByRole("img");
+    const counts = document.querySelector(".bt-opt-counts") as HTMLElement;
+    expect(counts.textContent).toContain(t("verdict.notice.two_stage", { coarse: "338", fine: "60", total: "5000" }));
+    expect(counts.textContent).toContain(t("verdict.notice.presweep_disagrees", { value: "0.31" }));
+    expect(counts.textContent).toContain(t("verdict.notice.presweep_not_available_because", { reason: t("verdict.notice.presweep_reason.limit_entry") }));
+    expect(counts.textContent).toContain(t("verdict.opt.warning", { warning: "many_trials" }));
+    expect(counts.textContent).not.toContain("two_stage:");
+  });
+
   it("when there is no ideal result it says why, with the translated code", async () => {
     mockApi({ "GET /api/verdict/optimizations/818/heatmap": HEATMAP });
     renderWithApp(<OptimizationBlock optId={818} ideal={{ status: "not_found", params: null, plateau_size: null, run_id: null, reason: "plateau_fails_neighbors" }} />);

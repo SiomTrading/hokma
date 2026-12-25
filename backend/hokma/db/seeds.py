@@ -158,6 +158,39 @@ def seed_broker(session: Session) -> bool:
     return True
 
 
+def seed_no_trade_days(session: Session) -> int:
+    """SPEC-051 R34: the instruction "do not trade on Fridays" that a desk already had becomes the rule no_trade_days and the owner is told in Avisos. Idempotent:
+    once the instruction is gone there is nothing to convert, and a desk that already has the control keeps it (the days are only added). Returns the desks changed."""
+    import json
+    from types import SimpleNamespace
+
+    from hokma.broker import desk_rules
+    from hokma.i18n import t
+    from hokma.telegram.glue import enqueue
+
+    if not session.table_exists("desk_limits") or not session.table_exists("desks"):
+        return 0
+    changed = 0
+    linked = session.table_exists("telegram_link") and session.one("SELECT 1 AS x FROM telegram_link WHERE id = 1") is not None
+    for row in session.query("SELECT l.desk_id, l.config, d.name FROM desk_limits l JOIN desks d ON d.id = l.desk_id ORDER BY l.desk_id"):
+        try:
+            config = json.loads(row["config"] or "{}")
+        except ValueError:
+            continue
+        if not isinstance(config, dict) or not config.get("instructions"):
+            continue
+        converted, done = desk_rules.convert_instructions(config)
+        if not done:
+            continue
+        session.execute("UPDATE desk_limits SET config = :c WHERE desk_id = :d", {"c": json.dumps(converted, ensure_ascii=False), "d": row["desk_id"]})
+        changed += 1
+        if linked:
+            for item in done:
+                names = ", ".join(t(f"rules.no_trade_days.day.{d}") for d in item["days"])
+                enqueue(SimpleNamespace(session=session), t("rules.no_trade_days.converted", text=item["text"], desk=row["name"], days=names))
+    return changed
+
+
 def run_seeds(session: Session) -> None:
     seed_agents(session)
     from hokma.db.team_merge import merge_seat_agents
@@ -165,3 +198,4 @@ def run_seeds(session: Session) -> None:
     merge_seat_agents(session)                            # the desks of 1.2.5 and before had a copy of each seat agent: they use the shared one now (task 3427)
     seed_profile(session)
     seed_broker(session)
+    seed_no_trade_days(session)                           # the instruction "do not trade on Fridays" that a desk had becomes a rule that is applied (SPEC-051 R34)

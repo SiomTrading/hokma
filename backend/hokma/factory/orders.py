@@ -102,23 +102,35 @@ class Pct(_Unit):
             raise BadUnit(f"Pct needs a value below 100, got {self.value}")
 
 
-Unit = Price | Ticks | ATR | Pct
+@dataclass(frozen=True)
+class Usd(_Unit):
+    """USD of the whole position (not per contract). The distance in points is `usd / (multiplier x contracts)`, so it needs the contracts of the entry (SPEC-050, bug 1359)."""
+
+
+Unit = Price | Ticks | ATR | Pct | Usd
 
 
 def _as_unit(value: Any, label: str) -> Unit | None:
-    if value is None or isinstance(value, (Price, Ticks, ATR, Pct)):
+    if value is None or isinstance(value, (Price, Ticks, ATR, Pct, Usd)):
         return value
-    raise BadUnit(f"{label} needs an explicit unit (Price, Ticks, ATR or Pct), got {value!r}")
+    raise BadUnit(f"{label} needs an explicit unit (Price, Ticks, ATR, Pct or Usd), got {value!r}")
 
 
-def stop_units(unit: Unit, *, entry: Decimal, sheet: ContractSheet, atr: Decimal | None = None) -> Decimal:
-    """The distance from the entry price in price points. A number without a unit fails (V-13)."""
+def stop_units(unit: Unit, *, entry: Decimal, sheet: ContractSheet, atr: Decimal | None = None, qty: Decimal | int | None = None) -> Decimal:
+    """The distance from the entry price in price points. A number without a unit fails (V-13). A `Usd` needs `qty`, the contracts the sizer gave."""
     unit = _as_unit(unit, "a stop distance")
     if unit is None:
-        raise BadUnit("a stop distance needs an explicit unit (Price, Ticks, ATR or Pct)")
+        raise BadUnit("a stop distance needs an explicit unit (Price, Ticks, ATR, Pct or Usd)")
     entry = _dec(entry, "entry", BadUnit)
     if entry <= 0:
         raise BadUnit("the entry price must be above zero")
+    if isinstance(unit, Usd):
+        contracts = _dec(qty, "the contracts of a Usd distance", BadUnit) if qty is not None else Decimal(0)
+        if contracts <= 0:
+            raise BadUnit("a Usd distance needs the contracts of the entry above zero (a sizer that does not read the stop gives them)")
+        if sheet.multiplier is None or sheet.multiplier <= 0:
+            raise BadUnit(f"{sheet.contract_id} has no multiplier: a Usd distance cannot be converted")
+        return unit.value / (sheet.multiplier * contracts)
     if isinstance(unit, Price):
         return abs(entry - unit.value)
     if isinstance(unit, Ticks):
@@ -133,12 +145,12 @@ def stop_units(unit: Unit, *, entry: Decimal, sheet: ContractSheet, atr: Decimal
 
 
 def protective_price(unit: Unit, *, side: Side, kind: Literal["sl", "tp"], entry: Decimal, sheet: ContractSheet,
-                     atr: Decimal | None = None) -> Decimal:
+                     atr: Decimal | None = None, qty: Decimal | int | None = None) -> Decimal:
     """The price of a stop (sl) or target (tp) of an entry on `side`, on the tick grid, never on the wrong side of the entry."""
     if side not in ("buy", "sell"):
         raise BadOrder("side is buy or sell")
     long = side == "buy"
-    distance = stop_units(unit, entry=entry, sheet=sheet, atr=atr)
+    distance = stop_units(unit, entry=entry, sheet=sheet, atr=atr, qty=qty)
     below = (kind == "sl") == long
     price = unit.value if isinstance(unit, Price) else (entry - distance if below else entry + distance)
     if sheet.tick_size and sheet.tick_size > 0:

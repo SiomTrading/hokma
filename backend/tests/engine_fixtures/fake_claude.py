@@ -15,6 +15,7 @@ Behaviour is chosen by a tag in the user's text:
             [bgagent-slow] 1.5 s between the notice and the automatic turn. [bgagent-empty] an automatic turn with no text.
             [bgagent-late] 6 s between the notice and the automatic turn. [bgagent-nocont] the notice and no turn at all.
             [bgagent-fused] two notices and a single automatic turn for both.
+  [dup]     the answer and then a second, whole turn nobody asked for (bug 1358). [dupresult] a second `result`
   [child]   starts a command that hangs (a `git clone` waiting for a password) in its own session, holding the
             output pipes, then streams and ignores the interrupt: the case of task 3175
 Everything the process receives is appended to the file named by FAKE_CLAUDE_LOG (one JSON object per line).
@@ -275,6 +276,16 @@ def main():
             alive = True
         elif "[block]" in text:
             turn_block()
+            alive = True
+        elif "[dup]" in text:                              # bug 1358: a second whole turn nobody asked for follows the answer
+            turn_text()
+            say("late reply", init=True)
+            alive = True
+        elif "[dupresult]" in text:                        # bug 1358: a second `result` for the same message
+            turn_text()
+            extra = dict(load("text_turn")["lines"][-1])
+            extra["result"] = "STALE-DUP-RESULT"          # a text of its own, to tell which result a turn took
+            emit(extra)
             alive = True
         else:
             turn_text()

@@ -235,7 +235,7 @@ export function ThresholdsPanel({ line, current, verdict, ownerBlocked, onChange
     setRecomputing(true);
     setError(null);
     try {
-      onRecomputed(await verdictApi.recompute(verdict.verdict_id, "thresholds"));
+      onRecomputed(await verdictApi.recompute(verdict.verdict_id));
       setNote(null);
     } catch (cause) {
       setError(errorText(cause, t("verdict.error.generic")));

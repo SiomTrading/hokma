@@ -53,9 +53,6 @@ def verdict_shape(body):
         assert check["status"] in words("CheckStatus") and check["phase"] in words("PhaseId")
     for entry in body["excluded"]:
         same_shape("VerdictExclusion", entry)
-    for item in body["open_questions"]:
-        same_shape("OpenQuestion", item)
-        assert item["scope"] in ("strategy", "data")
     for item in body["suggestions"]:
         same_shape("Suggestion", item)
         assert item["status"] in words("CheckStatus")
@@ -82,7 +79,7 @@ def test_the_strategy_rows_are_the_ones_of_types(client, world, first):
 
 def test_the_verdict_and_every_record_inside_it_are_the_ones_of_types(client, first):
     verdict_shape(first)
-    assert first["checks"] and first["open_questions"] is not None
+    assert first["checks"] and "open_questions" not in first
 
 
 def test_taking_out_putting_back_and_recomputing_answer_with_the_same_shape(client, first):
@@ -94,10 +91,9 @@ def test_taking_out_putting_back_and_recomputing_answer_with_the_same_shape(clie
     back = client.post(f"/api/verdict/{out.json()['verdict_id']}/include", headers=OWNER, json={"keys": [red]})
     assert back.status_code == 200, back.text
     verdict_shape(back.json())
-    for cause in ("thresholds", "answers"):
-        again = client.post(f"/api/verdict/{back.json()['verdict_id']}/recompute", headers=OWNER, json={"cause": cause})
-        assert again.status_code == 200, again.text
-        verdict_shape(again.json())
+    again = client.post(f"/api/verdict/{back.json()['verdict_id']}/recompute", headers=OWNER)
+    assert again.status_code == 200, again.text
+    verdict_shape(again.json())
 
 
 def test_evaluate_and_its_job_are_the_ones_of_types(client, world, first):
@@ -129,12 +125,7 @@ def test_a_job_that_fails_carries_the_classified_error_the_screen_translates(cli
             assert f'"verdict.error.code.{code}"' in catalog, code
 
 
-def test_the_questions_the_limits_and_their_history_are_the_ones_of_types(client, first):
-    asked = get(client, "/api/verdict/cross/1/questions").json()
-    assert asked
-    for q in asked:
-        same_shape("QuestionState", q)
-        assert q["status"] in ("ask", "answered", "na", "auto") and (q["suggestion"] in (None, "yes", "no"))
+def test_the_limits_and_their_history_are_the_ones_of_types(client, first):
     now = get(client, "/api/verdict/thresholds/DT").json()
     same_shape("ThresholdSet", now)
     history = get(client, "/api/verdict/thresholds/DT/history").json()

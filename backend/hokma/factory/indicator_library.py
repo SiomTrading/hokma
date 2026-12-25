@@ -19,7 +19,7 @@ import pandas as pd
 
 from hokma.factory.strategy_errors import BadStrategy
 from hokma.factory.studies import _h3
-from hokma.quant import limits, registry
+from hokma.quant import helpers, limits, registry
 
 WARMUP_NOTES = ("latest value is undefined", "need at least")      # what H3 says when the bars are too few for the window: that is a warm-up
 
@@ -27,7 +27,8 @@ WARMUP_NOTES = ("latest value is undefined", "need at least")      # what H3 say
 def _call(name: str, frame: pd.DataFrame, column: str, **params: Any) -> np.ndarray:
     import hokma.quant.indicators  # noqa: F401  (importing the package registers the indicators)
 
-    result = registry.describe(f"indicators.{name}").fn(frame, last_n=None, **params)        # type: ignore[misc]
+    with helpers.no_input_hash():                                                            # the numbers are read, the hash of the inputs never: it costs a JSON render of every bar
+        result = registry.describe(f"indicators.{name}").fn(frame, last_n=None, **params)    # type: ignore[misc]
     if not result.ok:
         note = "; ".join(result.warnings)
         if any(w in note for w in WARMUP_NOTES):

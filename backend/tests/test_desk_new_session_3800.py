@@ -1,4 +1,4 @@
-"""SPEC-045 (task 3800, 1.8.24): the button "Nueva sesion" of the desk chat. The open conversation of the chief is archived (never deleted), a clean one is born
+"""SPEC-045 (task 3800, 1.8.24): the new session button of the desk chat. The open conversation of the chief is archived (never deleted), a clean one is born
 with the same chief, model and connection, the chat engine of the old one is stopped by its id, and nothing else moves: not the budget of the desk, not the live strategy."""
 import inspect
 

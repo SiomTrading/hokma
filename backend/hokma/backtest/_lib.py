@@ -482,6 +482,25 @@ class TpeSearch:
         self._open = trial
         return point
 
+    def ask_batch(self, count: int) -> list[dict[str, Any]]:
+        """`count` points before any answer (Optuna allows several asks before the tells). The answers go back together with `tell_batch`, in this order."""
+        if self._open is not None or getattr(self, "_batch", None):
+            raise RuntimeError("the last points were not answered with tell_batch")
+        points, trials = [], []
+        for _ in range(count):
+            points.append(self.ask())
+            trials.append(self._open)
+            self._open = None
+        self._batch = trials
+        return points
+
+    def tell_batch(self, values: Sequence[float]) -> None:
+        trials, self._batch = getattr(self, "_batch", None) or [], None
+        if len(values) != len(trials):
+            raise RuntimeError("tell_batch needs one value for each point of ask_batch")
+        for trial, value in zip(trials, values):
+            self._study.tell(trial, float(value))
+
     def tell(self, value: float) -> None:
         if self._open is None:
             raise RuntimeError("tell needs a point from ask")

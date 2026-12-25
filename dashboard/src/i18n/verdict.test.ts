@@ -11,10 +11,6 @@ const CHECKS = [
   "history_length", "costs_charged", "impact_modeled", "financing_and_borrow", "house_fill", "capacity", "validation_scheme", "multiple_testing",
   "chance_hurdle", "deflated_sharpe", "pbo", "parameter_neighbors", "regimes", "red_flags", "gross_and_net", "drawdown_analysis",
 ];
-const QUESTIONS = [
-  "point_in_time", "survivorship_free", "corporate_actions", "gaps_checked", "in_sample_tuning", "holdout_untouched", "impact_modeled",
-  "borrow_costs_modeled", "capacity_checked",
-];
 
 describe("verdict texts (SPEC-032)", () => {
   it("the 13 measures have the six fields in Spanish and English", () => {
@@ -39,13 +35,13 @@ describe("verdict texts (SPEC-032)", () => {
     }
   });
 
-  it("the 24 checks and the 9 questions have a text in both languages", () => {
+  it("the 24 checks have a text in both languages and no question has one", () => {
     for (const locale of ["es", "en"] as const) {
       for (const key of CHECKS) expect(verdict[locale][`verdict.check.${key}`], `${locale} ${key}`).toBeTruthy();
-      for (const key of QUESTIONS) expect(verdict[locale][`verdict.question.${key}`], `${locale} ${key}`).toBeTruthy();
     }
     expect(Object.keys(verdict.es).filter((k) => k.startsWith("verdict.check.")).length).toBe(24);
-    expect(Object.keys(verdict.es).filter((k) => k.startsWith("verdict.question.")).length).toBe(9);
+    expect(Object.keys(verdict.es).filter((k) => k.startsWith("verdict.question")).length).toBe(0);
+    expect(Object.keys(verdict.en).filter((k) => k.startsWith("verdict.question")).length).toBe(0);
   });
 
   it("is in the catalog and has no long dash", () => {

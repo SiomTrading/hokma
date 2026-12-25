@@ -28,7 +28,7 @@ CODE_RULE = {
     "capital_floor": "capital_floor", "consistency": "consistency", "funding_max_contracts": "size_contracts",
     "cooldown": "cooldown", "max_position_pct": "position_value", "symbol_not_allowed": "assets_only",
     "limit_max_contracts": "size_contracts", "limit_max_premium": "size_premium", "limit_max_margin": "size_margin",
-    "limit_max_weight": "size_weight",
+    "limit_max_weight": "size_weight", "no_trade_day": "no_trade_days",
 }
 
 
@@ -41,6 +41,7 @@ CONTROL_KEYS: dict[str, tuple[tuple[str, ...], ...]] = {
     "daily_loss": (("funding", "daily_loss_usd"), ("daily_loss_steps",)),
     "drawdown": (("funding", "trailing_drawdown_usd"), ("drawdown_steps",)),
     "cooldown": (("cooldown_seconds",),), "daily_loss_pct": (("max_daily_loss_pct",),),
+    "no_trade_days": (("no_trade_days",),),
     "drawdown_pct": (("max_drawdown_pct",),), "capital_floor": (("capital_floor_usd",),), "consistency": (("funding", "consistency_pct"),),
 }
 
@@ -137,6 +138,10 @@ def clean_modes(value: Any) -> dict[str, dict[str, Any]]:
 def entry_for(control_id: str, mode: Any, on_trip: Any, timeout_min: Any) -> dict[str, Any]:
     """The entry the owner's answers make, with the questions that must be answered: the mode always, `on_trip` for the controls that
     close the day in restriction. A notice takes the default wait when none is given. Raises ValueError with the question to ask."""
+    if control_id == "no_trade_days":
+        mode = "restriction" if mode is None else mode            # no question to ask: it is always a restriction
+    if control_id == "no_trade_days" and mode != "restriction":
+        raise ValueError("bad_mode: no_trade_days is always a restriction (it blocks new entries)")
     if mode not in MODES:
         raise ValueError("mode_required: ask the owner 'is it a restriction (it blocks) or only a notice (it asks you)?'")
     if mode == "restriction":

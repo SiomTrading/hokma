@@ -69,9 +69,9 @@ def test_pct_stops_at_a_hundred_like_the_real_one():
     assert user_api.Pct(99.99).to_data()["value"] == float(orders.Pct(99.99).value) == 99.99
 
 
-def test_the_units_are_the_four_the_real_module_has():
-    assert {"Price", "Ticks", "ATR", "Pct"} == {n for n in user_api.__all__ if n in ("Price", "Ticks", "ATR", "Pct")}
-    assert {c.__name__ for c in orders.Unit.__args__} == {"Price", "Ticks", "ATR", "Pct"}
+def test_the_units_are_the_five_the_real_module_has():
+    assert {"Price", "Ticks", "ATR", "Pct", "Usd"} == {n for n in user_api.__all__ if n in ("Price", "Ticks", "ATR", "Pct", "Usd")}
+    assert {c.__name__ for c in orders.Unit.__args__} == {"Price", "Ticks", "ATR", "Pct", "Usd"}
 
 
 # ---------------------------------------------------------------- Criterion

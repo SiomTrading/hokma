@@ -20,7 +20,7 @@ Long when the EMA(9) of the close crosses above the VWAP anchored at the regular
 ## Exit and stop
 Exit when the close is on the other side of the EMA(9). Stop at 2 ATR from the close of the signal bar, as a price.
 """
-ARGS = {"title": "EMA9 crosses VWAP RTH", "summary": "EMA of 9 crossing the VWAP of the regular session, exit by close against the EMA, ATR stop.", "spec": SPEC, "code": REFERENCE, "market": "NQ", "timeframe": "5m", "asset_type": "futures"}
+ARGS = {"title": "EMA9 crosses VWAP RTH", "summary": "EMA of 9 crossing the VWAP of the regular session, exit by close against the EMA, ATR stop.", "spec": SPEC, "code": REFERENCE, "market": "NQ", "timeframe": "5m", "asset_type": "futures", "default_symbol": "MNQ", "default_contracts": 1}
 
 
 def who(conversation=11):

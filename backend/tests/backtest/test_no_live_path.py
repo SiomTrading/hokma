@@ -133,8 +133,8 @@ def test_a_dynamic_import_of_a_name_is_accepted_only_where_the_file_guards_it():
 
 
 # ---- SPEC-032: the files of the verdict (OPT-32) -------------------------------------------------------------------------------------------
-# The factory directory above already holds thresholds, questions, the evidence bridge, the verdict and the library catalog; the tool file and the routes are not in it.
-VERDICT_FILES = ["factory/thresholds.py", "factory/questions.py", "factory/evidence_bridge.py", "factory/verdict.py", "factory/library_catalog.py",
+# The factory directory above already holds thresholds, the automatic evidence, the evidence bridge, the verdict and the library catalog; the tool file and the routes are not in it.
+VERDICT_FILES = ["factory/thresholds.py", "factory/auto_evidence.py", "factory/evidence_bridge.py", "factory/verdict.py", "factory/library_catalog.py",
                  "kit/verdict_tools.py", "verdict/__init__.py", "verdict/api.py", "verdict/service.py"]
 DESK_ALLOWED = {"factory/evidence_bridge.py": {"hokma.desks.swo.regime"}}                      # the one regime label that the bridge reads from a desk
 BARRED_AREAS = ("exec", "broker", "desks")

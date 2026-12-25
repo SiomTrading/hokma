@@ -20,6 +20,7 @@ from hokma.exec.guards.max_position import MaxPositionSizeGuard
 from hokma.exec.guards.monitor_guard import MonitorGuard
 from hokma.exec.guards.premium_selling import PremiumSellingGuard
 from hokma.exec.guards.stop import StopGuard
+from hokma.exec.guards.trading_days import TradingDaysGuard
 from hokma.exec.guards.whitelist import SymbolWhitelistGuard
 
 
@@ -42,6 +43,7 @@ ORDER: tuple[tuple[str, Callable[[], Guard]], ...] = (
     ("contract", ContractDisciplineGuard),
     ("whitelist", SymbolWhitelistGuard),
     ("event_window", EventWindowGuard),
+    ("trading_days", TradingDaysGuard),
     ("cooldown", CooldownGuard),
     ("max_position", MaxPositionSizeGuard),
     ("exposure", ExposureGuard),

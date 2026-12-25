@@ -48,7 +48,7 @@ def test_what_the_services_create_from_a_desk_says_the_desk_and_the_main_chat_sa
     made, is_error = run("strategy_brief_write", {"bank_id": bank_id, "slug": "from_desk", "title": "From the desk", "brief": BRIEF}, "strategy-creator", task)
     assert not is_error, made
     put_files("from_desk")
-    kept, is_error = run("strategy_code_save", {"rule_id": made["rule_id"]}, "strategy-coder", task)
+    kept, is_error = run("strategy_code_save", {"rule_id": made["rule_id"], "default_symbol": "MNQ", "default_contracts": 1}, "strategy-coder", task)
     assert not is_error and kept["saved"], kept
     with desks_db.read() as u:
         rule = u.session.one("SELECT origin_desk_id, origin_desk_name FROM user_rules WHERE kind = 'strategy'")

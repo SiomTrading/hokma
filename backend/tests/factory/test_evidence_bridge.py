@@ -64,8 +64,8 @@ class World:
         with self.db.read() as u:
             return u.session.query(sql, params)
 
-    def evidence(self, inputs, **answers):
-        return eb.build_evidence(inputs, thresholds=self.thresholds.values, answers=answers, services=self.services)
+    def evidence(self, inputs, **automatic):
+        return eb.build_evidence(inputs, thresholds=self.thresholds.values, automatic=automatic, services=self.services)
 
 
 @pytest.fixture(scope="module")
@@ -132,7 +132,7 @@ def test_build_evidence_fills_every_field_from_its_source_of_the_table_of_4_3(wo
     assert evidence.uses_regimes is False and evidence.regime_sharpes is None and wf["scheme"] == "anchored"
     assert evidence.neighbor_sharpes and set(evidence.neighbor_sharpes) <= {n.label for n in audit.parameter_neighbors({"fast": 5, "slow": 20}, 0.1)}
     assert (evidence.is_sharpe, evidence.oos_sharpe) == eb.sample_sharpes(inputs, services=world.services)
-    off = eb.build_evidence(inputs, thresholds={**world.thresholds.values, "edge_warns": False}, answers={}, services=world.services)
+    off = eb.build_evidence(inputs, thresholds={**world.thresholds.values, "edge_warns": False}, automatic={}, services=world.services)
     assert off.edge_of_space is None
     with pytest.raises(BridgeError) as caught:
         world.evidence(inputs, nonsense=True)

@@ -26,7 +26,7 @@ def test_quick_signal_with_limit_entry_partial_exit_and_breakeven_runs_to_done_b
     write_spec(got["folder"], "STR-001", bank_id, "Quick Signal Limit MNQ")
     ok("strategy_brief_write", {"bank_id": bank_id, "slug": "quick", "title": "Quick Signal Limit", "brief": {"summary": "Limit entry, two contracts, one out at 1R, the stop of the other at breakeven."}}, caller(RESEARCHER))
     put_files("quick", STRATEGY, TEST, version=1)
-    saved = ok("strategy_code_save", {"bank_id": bank_id, "version": 1}, caller(CODER))
+    saved = ok("strategy_code_save", {"bank_id": bank_id, "version": 1, "default_symbol": "MNQ", "default_contracts": 1}, caller(CODER))
     assert saved["registry_id"] == "u_str001_v1"
     ok("strategy_code_verdict", {"rule_version_id": saved["rule_version_id"], "verdict": "approved"}, caller(REVIEWER))
     series = [Bar(START + timedelta(minutes=i), D(str(o)), D(str(h)), D(str(l)), D(str(c)), D(100)) for i, (o, h, l, c) in enumerate(ROWS)]

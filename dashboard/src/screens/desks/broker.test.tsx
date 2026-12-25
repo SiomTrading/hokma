@@ -390,6 +390,18 @@ describe("accounts in the desk bar (SPEC-027)", () => {
   });
 });
 
+describe("add account from the desk bar (bug 1355)", () => {
+  it("renders the dialog outside the header, so the clipped bar cannot squash it", async () => {
+    stubApi({ desks: [], accounts: [] });
+    const mine = desk({ id: 3, capital: null, accounts: [] });
+    renderWithApp(<DeskBar desk={mine} desks={[mine]} order={[...DESK_TABS]} tab="terminal" tabKey="k" onTab={() => undefined} onOrder={() => undefined} onAddPanel={() => undefined} onRemovePanel={() => undefined} onPickDesk={() => undefined} />);
+    const bar = await screen.findByRole("banner");
+    await userEvent.click(within(bar).getByRole("button", { name: t("desks.card.add") }));
+    const dialog = await screen.findByRole("dialog");
+    expect(bar.contains(dialog)).toBe(false);
+  });
+});
+
 describe("accounts in the desk card (SPEC-027)", () => {
   const openFundCards = async () => {
     await userEvent.click(within(screen.getByRole("complementary", { name: t("nav.menu") })).getByRole("button", { name: /Mesas de dinero/ }));

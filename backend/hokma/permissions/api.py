@@ -120,6 +120,7 @@ class LiveOn(BaseModel):
     account_id: Any = None
     symbol: Any = None
     bar: Any = None
+    contracts: Any = None
 
 
 class TreeConversation(BaseModel):
@@ -514,7 +515,7 @@ def create_router(engine_getter=None) -> APIRouter:
         _owner(x_hokma_owner)
         from hokma.desks import strategy_live
 
-        return _desk_call(strategy_live.turn_on, desk_id=body.desk_id, registry_id=registry_id, account_id=body.account_id, symbol=body.symbol, bar=body.bar)
+        return _desk_call(strategy_live.turn_on, desk_id=body.desk_id, registry_id=registry_id, account_id=body.account_id, symbol=body.symbol, bar=body.bar, contracts=body.contracts)
 
     @router.post("/api/strategy-folders")
     def strategy_folder_create(body: FolderBody, x_hokma_token: str = Header(default=""), x_hokma_owner: str = Header(default=""), token: str = Query(default="")) -> dict:

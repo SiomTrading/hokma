@@ -14,6 +14,10 @@ from hokma.engines.envfilter import filtered_env
 from hokma.engines.base import EngineCaps, EngineContext, EngineError, EngineEvent
 from hokma.permissions import modes
 
+STALE_QUIET = 0.05        # seconds of silence on the pipe that mean "nothing is left from before" (bug 1358)
+STALE_OPEN_WAIT = 20.0    # an open turn of the CLI that nobody read gets this long to close before the process is dropped
+STALE_OWED_WAIT = 5.0     # the turn the CLI owes after the end of a background task gets this long to begin
+
 BASE_FLAGS = ["-p", "--output-format", "stream-json", "--input-format", "stream-json",
               "--include-partial-messages", "--verbose", "--permission-prompt-tool", "stdio"]
 
@@ -66,6 +70,7 @@ class ClaudeCodeSession:
         self._partial = partial          # false for scheduled runs: whole assistant messages, no deltas
         self.session_ref: str | None = ref
         self._interrupted = False
+        self._interrupt_seq = 0          # counts stops asked, to tell one asked while send() drained from an old flag
         # Bug 1257: the CLI goes on after its first `result` while an agent started in the background works. When the
         # agent ends it opens a turn of its own to tell the model, and that turn only exists on this pipe.
         self._bg: set[str] = set()       # background tasks of the main thread that have not ended
@@ -170,10 +175,77 @@ class ClaudeCodeSession:
             return out, True
         return out, False
 
+    async def _drain_stale(self) -> AsyncIterator[EngineEvent]:
+        """Bug 1358: reads and drops whatever the CLI wrote that no turn asked for (a second `result`, a turn it opened by
+        itself after the chat stopped waiting for it, a hook that made it answer twice). The CLI answers in order and a
+        `result` carries no id of the message it answers, so a line left on the pipe would be taken as the answer to the
+        next message: the chat would always be one turn behind. Called before every message is written.
+
+        Two different waits. A turn the CLI left OPEN is read to its `result`; the limit is silence (every line renews
+        it) and, when it runs out, OSError: the process is replaced. The turn the CLI OWES after the end of a background
+        task is only waited for `STALE_OWED_WAIT`; if it never begins, that is not a failure: it is logged and the
+        message goes on. Before the first wait it yields an `engine_notice` so the chat is not mute meanwhile."""
+        proc = self._proc
+        dropped = 0
+        open_turn = False
+        deadline = 0.0
+        told = False
+        while True:
+            waiting = open_turn or deadline > 0
+            if waiting and not told:
+                told = True
+                from hokma.i18n import t
+
+                yield {"type": "engine_notice", "message": t("chat.notice.engine_busy")}
+            wait = max(deadline - time.monotonic(), 0.001) if waiting else STALE_QUIET
+            try:
+                msg = await asyncio.wait_for(proc.read(), wait)
+            except asyncio.TimeoutError:
+                if open_turn:
+                    raise OSError("a turn of the CLI from before did not end; the process is replaced") from None
+                if waiting:
+                    from hokma.engine import errlog
+
+                    errlog.log("claude_code: the turn the CLI owed after a background task did not begin; the message goes on (bug 1358)")
+                break
+            if msg is None:
+                break                                          # closed: the write that follows reports it
+            dropped += 1
+            owed = self._track(msg)
+            kind = msg["type"]
+            if kind == "result":
+                open_turn, deadline = False, 0.0
+            elif kind == "system" and msg.get("subtype") == "init":
+                open_turn = True
+            elif kind in ("stream_event", "assistant", "user") and not open_turn:
+                open_turn = True
+            elif kind == "control_request":
+                await proc.write(stream.control_error(str(msg.get("request_id", "")), "stale"))
+            if open_turn:
+                deadline = time.monotonic() + STALE_OPEN_WAIT        # silence is the limit, not the first line
+            elif owed:
+                deadline = max(deadline, time.monotonic() + STALE_OWED_WAIT)   # the CLI owes a turn for that ending
+        if dropped:
+            from hokma.engine import errlog
+
+            errlog.log(f"claude_code: {dropped} line(s) left on the pipe by an earlier turn were dropped before the next message (bug 1358)")
+
     async def send(self, blocks: list[dict[str, Any]]) -> AsyncIterator[EngineEvent]:
         proc = self._proc
         seen = {"text": False}
+        seq = self._interrupt_seq
+        drained = False
         try:
+            async for event in self._drain_stale():
+                yield event
+            drained = True
+            stopped_while_draining = self._interrupt_seq != seq
+            # A stop the CLI honoured must not turn every later answer into "stopped" (bug 1358): cleared here, after the
+            # drain and right before the write, so a stop asked while the drain waited is still seen.
+            self._interrupted = False
+            if stopped_while_draining:
+                yield {"type": "done", "status": "stopped"}      # the message was never written
+                return
             await proc.write(stream.user_message(blocks))
             while True:
                 msg = await proc.read()
@@ -194,7 +266,7 @@ class ClaudeCodeSession:
                 yield {"type": "error", "code": "engine_exited",
                        "message": f"claude exited with code {proc.returncode}: {proc.stderr_tail()}".strip()}
         except OSError as exc:
-            if self._interrupted:
+            if (self._interrupted if drained else self._interrupt_seq != seq):
                 yield {"type": "done", "status": "stopped"}
             else:
                 yield {"type": "error", "code": "engine_exited",
@@ -282,6 +354,7 @@ class ClaudeCodeSession:
 
     async def interrupt(self) -> None:
         self._interrupted = True
+        self._interrupt_seq += 1
         if self._proc.alive:
             try:
                 await self._proc.write(stream.interrupt_request(f"stop-{uuid.uuid4().hex[:8]}"))

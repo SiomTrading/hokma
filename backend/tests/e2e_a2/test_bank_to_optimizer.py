@@ -80,7 +80,7 @@ def to_bank(db, env):
                  cases=CASES)
     written = ok("strategy_brief_write", {"bank_id": bank_id, "slug": SLUG, "title": "EMA cross as code", "brief": data}, caller(RESEARCHER))
     put_files(SLUG, STRATEGY, TEST)
-    saved = ok("strategy_code_save", {"rule_id": written["rule_id"]}, caller(CODER))
+    saved = ok("strategy_code_save", {"rule_id": written["rule_id"], "default_symbol": "MNQ", "default_contracts": 1}, caller(CODER))
     assert saved["saved"] is True and saved["tests"] == 4
     return {"bank_id": bank_id, "rule": written, "saved": saved}
 

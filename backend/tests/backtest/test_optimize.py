@@ -338,3 +338,72 @@ def test_without_fork_the_grid_runs_in_one_process_and_finishes_task_3435(monkey
         return bowl(p)
     result = optimize.search(support.spec(), space_ab(), method="grid", n_trials=9, objective="x", presweep=False, evaluate=evaluate, ledger=ledger, workers=4)
     assert len(calls) == 9 and len(result.trials) == 9
+
+
+# ---------------------------------------------------------------------------------------------------------------- SPEC-051 R8, R14 to R16
+def _bowl_xy(p):
+    return -((p["x"] - 63) ** 2) - ((p["y"] - 27) ** 2) / 2.0
+
+
+def test_r14_a_grid_of_400_points_or_fewer_runs_whole_and_a_bigger_one_in_two_stages():
+    whole = ParamSpace((Axis("x", "int", 1, 20), Axis("y", "int", 1, 20)))
+    assert optimize.two_stage_plan(whole, whole.combinations()) is None
+    big = ParamSpace((Axis("x", "int", 1, 100), Axis("y", "int", 1, 50)))
+    plan = optimize.two_stage_plan(big, big.combinations())
+    assert plan is not None and plan.total == 5000 and len(plan.coarse) <= optimize.COARSE_LIMIT
+    assert plan.step == 4 and len(plan.coarse) == 26 * 14                                   # step 3 leaves 35 by 18 = 630 points, step 4 leaves 26 by 14 = 364: the least step under 400
+    xs = {p["x"] for p in plan.coarse}
+    assert 1 in xs and 100 in xs and {p["y"] for p in plan.coarse} >= {1, 50}               # the first and the last value of every axis are always in
+    assert plan.max_fine == min(5000 - len(plan.coarse), optimize.FINE_SEEDS * (2 * plan.step + 1) ** 2)
+
+
+def test_r14_the_choice_axes_go_whole_in_the_coarse_stage():
+    space = ParamSpace((Axis("x", "int", 1, 200), Axis("mode", "choice", choices=("a", "b", "c"))))
+    plan = optimize.two_stage_plan(space, space.combinations())
+    assert plan is not None and {p["mode"] for p in plan.coarse} == {"a", "b", "c"} and len(plan.coarse) <= 400
+
+
+def test_r14_r15_r16_the_search_in_two_stages_finds_the_best_with_far_fewer_points_and_says_how_many():
+    space = ParamSpace((Axis("x", "int", 1, 100), Axis("y", "int", 1, 50)))
+    ledger = FakeLedger()
+    fast_calls = []
+
+    def fast(points):
+        fast_calls.append(len(points))
+        return [_bowl_xy(p) for p in points]
+
+    result = optimize.search(support.spec(strategy_id="alpha"), space, method="grid", n_trials=2000, objective="bowl", presweep=True, fast=fast, evaluate=_bowl_xy, ledger=ledger)
+    two = [w for w in result.warnings if w.startswith("two_stage:")]
+    assert len(two) == 1
+    coarse, fine, total = (int(v) for v in two[0].split(":")[1].split("/"))
+    assert total == 5000 and coarse <= 400 and 0 < fine <= 5 * 49 and fast_calls == [coarse, fine]
+    assert result.best.params == {"x": 63, "y": 27}                                          # the engine confirmed it, and the fine stage reached it
+    stage_one, stage_two = {tuple(sorted(t.params.items())) for t in result.trials[:coarse]}, {tuple(sorted(t.params.items())) for t in result.trials[coarse:coarse + fine]}
+    assert not stage_one & stage_two                                                          # no point is run twice
+    assert len(ledger.rows) == coarse + fine + len(result.trials) - coarse - fine             # every executed point is one row of the ledger
+
+
+def test_r15_the_budget_must_cover_the_coarse_stage_plus_the_most_of_the_fine_one():
+    space = ParamSpace((Axis("x", "int", 1, 100), Axis("y", "int", 1, 50)))
+    plan = optimize.two_stage_plan(space, space.combinations())
+    with pytest.raises(BudgetTooSmall):
+        optimize.search(support.spec(), space, method="grid", n_trials=plan.needed - 1, objective="x", presweep=False, evaluate=_bowl_xy, ledger=FakeLedger())
+    result = optimize.search(support.spec(), space, method="grid", n_trials=plan.needed, objective="x", presweep=False, evaluate=_bowl_xy, ledger=FakeLedger())
+    assert any(w.startswith("two_stage:") for w in result.warnings) and len(result.trials) <= plan.needed          # without the fast sweep the engine runs both stages
+
+
+def test_r16_the_edge_and_the_inert_axes_are_judged_on_the_points_of_both_stages():
+    space = ParamSpace((Axis("x", "int", 1, 100), Axis("y", "int", 1, 50), Axis("z", "int", 1, 3)))
+    result = optimize.search(support.spec(), space, method="grid", n_trials=8000, objective="x", presweep=False, evaluate=lambda p: -((p["x"] - 100) ** 2) - ((p["y"] - 25) ** 2) * 0.01, ledger=FakeLedger())
+    assert result.edge_of_space == ("x", "z") and "inert_axis:z" in result.warnings                # x is the edge of its range; z moves nothing and its first value wins the ties
+
+
+def test_r8_the_fast_sweep_that_orders_the_best_points_like_the_engine_says_nothing_and_one_that_does_not_warns():
+    space = ParamSpace((Axis("x", "int", 1, 40),))
+    agree = optimize.search(support.spec(), space, method="grid", n_trials=40, objective="x", presweep=True, fast=lambda pts: [-abs(p["x"] - 20) + 0.001 * p["x"] for p in pts],
+                            evaluate=lambda p: -abs(p["x"] - 20) * 2 + 0.002 * p["x"], ledger=FakeLedger(), top_k=10)
+    assert not any(w.startswith("presweep_disagrees") for w in agree.warnings)
+    wrong = optimize.search(support.spec(), space, method="grid", n_trials=40, objective="x", presweep=True, fast=lambda pts: [-abs(p["x"] - 20) for p in pts],
+                            evaluate=lambda p: abs(p["x"] - 20) * 1.0 if abs(p["x"] - 20) <= 5 else -100.0, ledger=FakeLedger(), top_k=10)
+    (note,) = [w for w in wrong.warnings if w.startswith("presweep_disagrees:")]
+    assert float(note.split(":")[1]) < 0.5

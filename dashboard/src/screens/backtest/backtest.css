@@ -34,7 +34,6 @@
 .bt-sentences { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 2px; }
 .bt-advisory, .bt-raw { font-size: 12px; color: var(--t3); }
 .bt-verdict-warning { color: var(--warn); }
-.bt-open-questions { display: flex; align-items: center; gap: 10px; margin: 0; }
 
 /* B */
 .bt-phase { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
@@ -112,13 +111,6 @@
 .bt-changes { margin: 0; padding-left: 18px; }
 .bt-owner-note { color: var(--warn); }
 
-/* Questions sheet */
-.bt-question { border: 1px solid var(--border); border-radius: var(--r-item); padding: 8px 12px; margin: 0 0 8px; display: flex; flex-direction: column; gap: 6px; }
-.bt-question legend { padding: 0 4px; color: var(--t1); }
-.bt-question-options { display: flex; flex-wrap: wrap; gap: 16px; }
-.bt-radio { display: inline-flex; align-items: center; gap: 4px; font: 500 13px Montserrat, sans-serif; cursor: pointer; }
-.bt-suggested { color: var(--acc); }
-.bt-answered ul { margin: 0; padding-left: 18px; }
 
 @media (max-width: 720px) {
   .bt-check { grid-template-columns: 24px 1fr; }

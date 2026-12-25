@@ -95,7 +95,7 @@ describe("Block B: the 24 checks (OPT-23)", () => {
     expect(calls[0]?.body).toEqual({ keys: ["holdout_untouched"] });
   });
 
-  it("without the owner confirmation Remove, Put back and Answer are disabled", () => {
+  it("without the owner confirmation Remove and Put back are disabled", () => {
     const verdict = makeVerdict({
       checks: makeChecks({ holdout_untouched: { status: "unknown", excluded: true }, survivorship_free: { status: "unknown" } }),
       excluded: [{ key: "holdout_untouched", reason: null, by: "owner", at: "2026-11-25T10:00:00Z" }],
@@ -115,23 +115,6 @@ describe("Block B: the 24 checks (OPT-23)", () => {
     await waitFor(() => expect(screen.getByRole("alert")).toBeInTheDocument());
     const { useOwnerBlockedForTest } = await import("./testOwner");
     expect(useOwnerBlockedForTest()).toBe(true);
-  });
-
-  it("a check that waits for a question has no Answer button: the question is asked in the chat (SPEC-049)", () => {
-    const verdict = makeVerdict({ checks: makeChecks({ survivorship_free: { status: "unknown" } }) });
-    renderWithApp(<ChecksBlock verdict={verdict} ownerBlocked={false} onVerdict={noop} />);
-    expect(screen.queryByRole("button", { name: /^Responder/ })).toBeNull();
-  });
-
-  it("a check the owner marked not applicable has no Put back button", () => {
-    const verdict = makeVerdict({
-      checks: makeChecks({ survivorship_free: { status: "unknown", excluded: true } }),
-      excluded: [{ key: "survivorship_free", reason: "owner_said_na", by: "system", at: "2026-11-25T10:00:00Z" }],
-    });
-    renderWithApp(<ChecksBlock verdict={verdict} ownerBlocked={false} onVerdict={noop} />);
-    const row = document.querySelector('[data-check="survivorship_free"]') as HTMLElement;
-    expect(within(row).getByText(t("verdict.row.excludedNa"))).toBeInTheDocument();
-    expect(within(row).queryByRole("button", { name: new RegExp(t("verdict.row.include")) })).toBeNull();
   });
 
   it("an owner call that goes through clears the read mode", async () => {
@@ -156,6 +139,19 @@ describe("A check the system took out because it does not apply", () => {
     expect(row.textContent).not.toContain("single_instrument");
     expect(within(row).getByText(t("verdict.status.na"))).toBeInTheDocument();
     expect(within(row).queryByText(/quitada por ti|removed by you/)).toBeNull();
+    expect(within(row).queryByRole("button", { name: new RegExp(t("verdict.row.include")) })).toBeNull();
+  });
+
+  it("a check the system cannot read shows as not evaluated, says it does not count and has no Put back button", () => {
+    const verdict = makeVerdict({
+      checks: makeChecks({ holdout_untouched: { status: "unknown", excluded: true } }),
+      excluded: [{ key: "holdout_untouched", reason: "not_evaluated:no_source", by: "system", at: "2026-11-25T10:00:00Z" }],
+    });
+    renderWithApp(<ChecksBlock verdict={verdict} ownerBlocked={false} onVerdict={noop} />);
+    const row = document.querySelector('[data-check="holdout_untouched"]') as HTMLElement;
+    expect(within(row).getByText(t("verdict.status.notEvaluated"))).toBeInTheDocument();
+    expect(within(row).getByText(t("verdict.row.excludedNoSource"))).toBeInTheDocument();
+    expect(row.textContent).not.toContain("no_source");
     expect(within(row).queryByRole("button", { name: new RegExp(t("verdict.row.include")) })).toBeNull();
   });
 });

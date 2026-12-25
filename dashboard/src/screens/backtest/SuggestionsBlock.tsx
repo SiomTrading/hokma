@@ -38,7 +38,6 @@ export function SuggestionsBlock({ suggestions }: { suggestions: Suggestion[] })
       ) : (
         <ol className="bt-suggestions">
           {suggestions.map((suggestion, index) => {
-            const forOwner = suggestion.action === "answer_question";
             const id = `${suggestion.check}-${suggestion.action}`;
             return (
               <li key={id} className="bt-suggestion" data-action={suggestion.action}>
@@ -46,21 +45,19 @@ export function SuggestionsBlock({ suggestions }: { suggestions: Suggestion[] })
                 <Pill tone={TONE[suggestion.status]}>{t(`verdict.status.${suggestion.status}`)}</Pill>
                 <div className="bt-sug-main">
                   <b>{name(suggestion.key)}</b>
-                  <span className="p">{forOwner ? t("verdict.sug.forOwner") : suggestion.text}</span>
+                  <span className="p">{suggestion.text}</span>
                 </div>
-                {forOwner ? null : (
-                  <Button
-                    size="sm"
-                    onClick={() =>
-                      void copy(buildCopyText(suggestion)).then((ok) => {
-                        if (ok) setCopied(id);
-                      })
-                    }
-                    aria-label={t("verdict.sug.copyLabel", { check: name(suggestion.key) })}
-                  >
-                    {copied === id ? t("verdict.sug.copied") : t("verdict.sug.copy")}
-                  </Button>
-                )}
+                <Button
+                  size="sm"
+                  onClick={() =>
+                    void copy(buildCopyText(suggestion)).then((ok) => {
+                      if (ok) setCopied(id);
+                    })
+                  }
+                  aria-label={t("verdict.sug.copyLabel", { check: name(suggestion.key) })}
+                >
+                  {copied === id ? t("verdict.sug.copied") : t("verdict.sug.copy")}
+                </Button>
               </li>
             );
           })}

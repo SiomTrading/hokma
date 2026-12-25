@@ -35,6 +35,8 @@ LIMIT_KEYS = ("max_order_pct", "max_daily_loss_pct", "assets_only", "options_all
               # SPEC-018 (H2): the limits that the filter of hokma.exec applies by code
               "max_position_pct", "cooldown_seconds", "max_drawdown_pct", "capital_floor_usd", "funding", "max_premium_usd",
               "max_margin_pct", "max_weight_pct", "event_windows", "guards",
+              # SPEC-051 (B): the days of the week with no new entries (New York time, see hokma.exec.trading_days)
+              "no_trade_days",
               # SPEC-020 (H4): exposure caps per symbol and per sector, and the sector of each root
               "max_symbol_pct", "max_sector_pct", "sectors",
               # SPEC-037-A1: the least distance (percent of the price) between a protective stop an agent places alone and the price
@@ -119,6 +121,10 @@ def validate_limits(changes: Any, current: Mapping[str, Any] | None = None) -> d
             merged[key] = thresholds.clean_steps(value)
         elif key == "event_windows":
             merged[key] = _validate_windows(value)
+        elif key == "no_trade_days":
+            from hokma.exec import trading_days
+
+            merged[key] = trading_days.clean_days(value)
         elif key == "guards":
             from hokma.exec.guards import registry
 
@@ -291,6 +297,8 @@ def loosened_limits(before: Mapping[str, Any] | None, after: Mapping[str, Any] |
                             or w.get("minutes_after", 0) < window.get("minutes_after", 0) for w in match):
             out.append("event_windows")
             break
+    if set(old.get("no_trade_days") or ()) - set(new.get("no_trade_days") or ()):
+        out.append("no_trade_days")          # a day taken out of the list, or the rule removed, lets the desk open again
     from hokma.exec.guards import registry
 
     def effective(limits: Mapping[str, Any]) -> set[str]:

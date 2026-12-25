@@ -111,7 +111,7 @@ def test_a_verdict_that_does_not_exist_is_no_data_and_one_of_another_version_is_
 def test_optimizer_verdict_answers_the_contract_of_9_2_and_writes_the_agent_as_the_actor(world):
     answer = ok("optimizer_verdict", {"strategy_id": "cross", "version": 1}, caller(CREATOR))
     assert answer["advisory"] is True and answer["verdict"] in ("go", "review", "needs_evidence", "no_go") and len(answer["sentences"]) == 3 and len(answer["checks"]) == 24
-    assert set(answer) >= {"verdict_id", "strategy_id", "strategy_version", "line", "verdict", "audit_verdict", "advisory", "sentences", "checks", "excluded", "open_questions",
+    assert set(answer) >= {"verdict_id", "strategy_id", "strategy_version", "line", "verdict", "audit_verdict", "advisory", "sentences", "checks", "excluded",
                            "suggestions", "ideal", "thresholds", "runs", "created_at", "notices", "evaluating"}
     assert answer["runs"]["run"] and answer["runs"]["walkforward"] and answer["runs"]["optimize"] and answer["runs"]["montecarlo"] is None
     assert answer["thresholds"] == {"line": "DT", "version": th.current("DT", db=world.db).version} and "plateau_mean" in answer["ideal"]

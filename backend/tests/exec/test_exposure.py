@@ -99,7 +99,7 @@ def test_it_is_off_without_limits_and_never_blocks_a_closing_order():
 def test_it_is_registered_as_one_more_layer_and_the_guards_of_h2_keep_their_order():
     names = registry.known_types()
     assert "exposure" in names and names.index("exposure") == names.index("max_position") + 1
-    h2 = ("contract", "whitelist", "event_window", "cooldown", "max_position", "monitor", "live_loss", "account", "limits", "premium_selling", "stop", "broker_rules")
+    h2 = ("contract", "whitelist", "event_window", "trading_days", "cooldown", "max_position", "monitor", "live_loss", "account", "limits", "premium_selling", "stop", "broker_rules")
     assert tuple(n for n in names if n != "exposure") == h2
     assert [g.name for g in registry.build({"guards": ["whitelist"]})] == ["contract", "whitelist", "monitor", "live_loss", "premium_selling", "stop", "broker_rules"]      # a desk list leaves it out
     assert "exposure" in [g.name for g in registry.build({})]

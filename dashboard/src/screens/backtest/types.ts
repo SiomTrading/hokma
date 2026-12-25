@@ -7,9 +7,7 @@
  * - POST /api/verdict/{strategy_id}/{version}/evaluate   queues verdict.evaluate (EvaluateResponse).
  * - GET  /api/verdict/jobs/{job_id}                      the state of that evaluation: progress and, when it failed, the classified error (JobStatus).
  * - POST /api/verdict/{verdict_id}/exclude | include     body {keys, reason?} (owner).
- * - POST /api/verdict/{verdict_id}/recompute             body {cause: "thresholds" | "answers"} (owner).
- * - GET  /api/verdict/{strategy_id}/{version}/questions  questions.states (QuestionState[]).
- * - POST /api/verdict/{strategy_id}/{version}/answers    body {answers: [{key, value, note?}]} (owner).
+ * - POST /api/verdict/{verdict_id}/recompute             no body: the verdict again with the limits of now (owner).
  * - GET  /api/verdict/thresholds/{line} and /history     ThresholdSet and ThresholdSet[].
  * - PUT  /api/verdict/thresholds/{line}                  body {values, reason?} (owner).
  * - POST /api/verdict/thresholds/{line}/restore/{set_id} and /copy-from/{source} (owner): a new ThresholdSet.
@@ -43,7 +41,6 @@ export type VerdictState = "go" | "review" | "needs_evidence" | "no_go";
 export type CheckStatus = "pass" | "warn" | "fail" | "unknown" | "na";
 export type PhaseId = "data_integrity" | "specification" | "execution" | "statistics" | "overfitting" | "reporting";
 export type LineId = "DT" | "SWC" | "SWO" | "LP" | "RF";
-export type AnswerValue = "yes" | "no" | "na";
 
 export const PHASES: readonly PhaseId[] = ["data_integrity", "specification", "execution", "statistics", "overfitting", "reporting"];
 export const VERDICT_STATES: readonly VerdictState[] = ["go", "review", "needs_evidence", "no_go"];
@@ -62,12 +59,6 @@ export interface VerdictExclusion {
   reason: string | null;
   by: string;
   at: string;
-}
-
-export interface OpenQuestion {
-  key: string;
-  scope: "strategy" | "data";
-  subject: string;
 }
 
 export interface Suggestion {
@@ -106,7 +97,6 @@ export interface Verdict {
   sentences: string[];
   checks: VerdictCheck[];
   excluded: VerdictExclusion[];
-  open_questions: OpenQuestion[];
   suggestions: Suggestion[];
   ideal: Ideal;
   thresholds: { line: LineId; version: number };
@@ -302,21 +292,6 @@ export interface HeatmapResponse {
   layout?: { cell: number; left: number; top: number; gap: number; bottom: number };
 }
 
-export interface QuestionState {
-  key: string;
-  subject: string;
-  status: "ask" | "answered" | "na" | "auto";
-  suggestion: "yes" | "no" | null;
-  suggestion_reason: string | null;
-  answer: AnswerValue | null;
-  answered_at: string | null;
-  answer_id: number | null;
-  note?: string | null;
-  /** When status is "na": a message key, verdict.na.{reason}. */
-  na_reason?: string | null;
-  scope?: "strategy" | "data";
-}
-
 export type MeasureValue = number | boolean;
 
 export interface ThresholdSet {
@@ -330,12 +305,6 @@ export interface ThresholdSet {
   restored_from?: number | null;
   /** True when a save, restore or copy wrote nothing because the set was already the current one: the current set comes back. */
   unchanged?: boolean;
-}
-
-export interface AnswerInput {
-  key: string;
-  value: AnswerValue;
-  note?: string;
 }
 
 /** SPEC-064 A1: one parameter of a strategy written in pandas (PARAMS) as an axis of the grid, with the value it has when nobody changes it. */

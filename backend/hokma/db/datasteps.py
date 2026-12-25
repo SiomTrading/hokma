@@ -192,4 +192,35 @@ def orders_default_on(session) -> list[Path]:
     return []
 
 
-STEPS: dict[int, Callable[[object], list[Path]]] = {8: move_documents_to_student_library, 25: desk_capital_optional, 27: assets_list_to_notice, 44: desks_with_analysis, 45: desks_drop_mode, 47: orders_default_on}
+def user_rule_defaults(session) -> list[Path]:
+    """Version 52 (1.8.28, bug 1359, SPEC-050 R24): every version that exists gets its default symbol and contracts. A version whose code fixes the contracts or the value of a point at
+    module level (CONTRACTS, MULTIPLIER...) is marked `fixed_size_in_code` and takes what the code declares (the contracts of the constant; the root of the symbol, or of the
+    multiplier: 2 is MNQ, 20 is NQ); the other versions take the symbol and the contracts of their last finished backtest (1 contract when it has none). A symbol that nothing says stays empty.
+    Idempotent: only the versions with no default symbol and no mark are looked at, so a default the owner or the creator chose later is never overwritten."""
+    import json
+
+    from hokma.factory.usercode import static_check
+
+    for row in session.query("SELECT id, registry_id, code_text FROM user_rule_versions WHERE default_symbol IS NULL AND default_contracts IS NULL AND fixed_size_in_code = 0 ORDER BY id"):
+        declared = static_check.declared_size(row["code_text"])
+        symbol, contracts = declared["symbol"], declared["contracts"]
+        last = session.one("SELECT spec_json FROM backtest_runs WHERE strategy_id = :r AND status IN ('done', 'degraded') ORDER BY id DESC LIMIT 1", {"r": row["registry_id"]})
+        if last is not None:
+            try:
+                spec = json.loads(last["spec_json"])
+                first = str((spec.get("instruments") or [""])[0])
+                parts = first.split(":")
+                root = parts[1] if len(parts) >= 2 and parts[0] in ("CONT", "FUT") else ""
+                ran = (spec.get("params") or {}).get("sizer_n")
+                if symbol is None and root.isalnum():
+                    symbol = root.upper()
+                if contracts is None and isinstance(ran, int) and not isinstance(ran, bool) and ran >= 1:
+                    contracts = ran
+            except (ValueError, AttributeError, TypeError):
+                pass                                                   # a run with a spec that cannot be read says nothing: the version keeps no default
+        session.execute("UPDATE user_rule_versions SET default_symbol = :s, default_contracts = :c, fixed_size_in_code = :f WHERE id = :i",
+                        {"s": symbol, "c": contracts if contracts is not None else 1, "f": 1 if declared["names"] else 0, "i": row["id"]})
+    return []
+
+
+STEPS: dict[int, Callable[[object], list[Path]]] = {8: move_documents_to_student_library, 25: desk_capital_optional, 27: assets_list_to_notice, 44: desks_with_analysis, 45: desks_drop_mode, 47: orders_default_on, 52: user_rule_defaults}

@@ -92,8 +92,8 @@ async def test_notify_owner_queues_for_the_linked_chat_and_the_sender_delivers(e
     await linked(env)
     out, err = hokma_tools.call("notify_owner", {"text": "  look at the report "}, Caller({"HOKMA_AGENT": "joel"}))
     assert not err and json.loads(out)["sent"] is False and json.loads(out)["queued"] is True   # only queued
-    assert [r["text"] for r in rows(env.db)] == ["look at the report"]
-    assert await env.glue.flush() == 1 and env.app.bot.sent[-1]["text"] == "look at the report"
+    assert [r["text"] for r in rows(env.db)] == ["[agent joel] asks:\nlook at the report"]      # bug 1360: an agent asks, with its origin
+    assert await env.glue.flush() == 1 and env.app.bot.sent[-1]["text"] == "[agent joel] asks:\nlook at the report"
     assert hokma_tools.call("notify_owner", {"text": "  "}, Caller({"HOKMA_AGENT": "joel"}))[1] is True
 
 

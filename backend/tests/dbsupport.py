@@ -118,6 +118,11 @@ def take_back_the_migrations_after_0033(path):
         con.execute("ALTER TABLE telegram_outbox DROP COLUMN kind")                  # 0046 (1.7.2) adds it: the way back to 33 starts without it
     except sqlite3.OperationalError:
         pass
+    for column in ("questions_thread_id", "questions_group_id"):                      # 0051 (1.8.28) adds them to telegram_link; 0052 only touches user_rule_versions, dropped above
+        try:
+            con.execute(f"ALTER TABLE telegram_link DROP COLUMN {column}")
+        except sqlite3.OperationalError:
+            pass
     con.execute("DELETE FROM schema_version WHERE version > 33")
     con.commit()
     con.close()

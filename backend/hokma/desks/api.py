@@ -133,8 +133,9 @@ class ConnectionChoice(BaseModel):
 
 class RunOn(BaseModel):
     account_id: Any = None
-    symbol: Any = None                  # default NQ
+    symbol: Any = None                  # default: the default symbol of the version
     bar: Any = None                     # default 5m
+    contracts: Any = None               # default: the default contracts of the version
 
 
 class NewAnalysis(BaseModel):
@@ -238,7 +239,13 @@ def list_runs(desk_id: int) -> dict:
 @router.post("/api/desks/{desk_id}/strategy-versions/{registry_id}/run")
 def run_on(desk_id: int, registry_id: str, body: RunOn) -> dict:
     """Turn the version on in live on an account of the desk. Idempotent. It sends nothing by itself: the engine decides at each closed bar and every order goes through exec.submit."""
-    return strategy_runs.turn_on(desk_id, registry_id, body.account_id, symbol=body.symbol, bar=body.bar)
+    return strategy_runs.turn_on(desk_id, registry_id, body.account_id, symbol=body.symbol, bar=body.bar, contracts=body.contracts)
+
+
+@router.get("/api/desks/{desk_id}/strategy-versions/{registry_id}/risk")
+def run_risk(desk_id: int, registry_id: str, account_id: int = Query(...), symbol: str | None = Query(None), contracts: int | None = Query(None)) -> dict:
+    """SPEC-050 R14: the risk of one trade for a symbol and some contracts and the cap that applies, so the screen can say it before turning on. Read only."""
+    return strategy_runs.risk_of(desk_id, registry_id, account_id, symbol=symbol, contracts=contracts)
 
 
 @router.delete("/api/desks/{desk_id}/strategy-versions/{registry_id}/run")

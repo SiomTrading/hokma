@@ -7,7 +7,6 @@ import type {
   RunTrades,
   TrialsResponse,
   MonteCarloData,
-  QuestionState,
   RunSummary,
   StrategyRow,
   ThresholdSet,
@@ -79,12 +78,10 @@ export function makeVerdict(overrides: Partial<Verdict> = {}): Verdict {
       regimes: { status: "na", note: "the strategy does not use market regimes" },
     }),
     excluded: [],
-    open_questions: [{ key: "survivorship_free", scope: "data", subject: "CME:NQ" }],
     suggestions: [
       { check: 10, key: "costs_charged", status: "fail", action: "reduce_turnover", text: "Trade less or with a wider target.", params: { pct: 0.41, max: 0.33 } },
       { check: 19, key: "pbo", status: "fail", action: "reduce_overfit", text: "Fewer parameters or shorter ranges; more history.", params: { pbo: 0.58, limit: 0.5 } },
       { check: 20, key: "parameter_neighbors", status: "warn", action: "widen_range", text: "Widen the range of slow beyond 400.", params: { params: "slow", value: 400 } },
-      { check: 2, key: "survivorship_free", status: "unknown", action: "answer_question", text: "Answer the question on the screen.", params: { question: "survivorship_free" } },
     ],
     ideal: { status: "found", params: { fast: 12, slow: 160 }, plateau_size: 14, plateau_mean: 1.18, run_id: 845, reason: null },
     thresholds: { line: "DT", version: 4 },
@@ -252,13 +249,6 @@ export const THRESHOLD_HISTORY: ThresholdSet[] = [
   THRESHOLDS_V4,
 ];
 
-export const QUESTIONS: QuestionState[] = [
-  { key: "survivorship_free", subject: "CME:NQ", status: "ask", suggestion: null, suggestion_reason: null, answer: null, answered_at: null, answer_id: null, scope: "data" },
-  { key: "gaps_checked", subject: "CME:NQ", status: "ask", suggestion: "yes", suggestion_reason: "questions.reason.gaps", answer: null, answered_at: null, answer_id: null, scope: "data" },
-  { key: "holdout_untouched", subject: "ema_cross_nq@3", status: "ask", suggestion: null, suggestion_reason: null, answer: null, answered_at: null, answer_id: null, scope: "strategy" },
-  { key: "point_in_time", subject: "CME:NQ", status: "answered", suggestion: "yes", suggestion_reason: null, answer: "yes", answered_at: "2026-11-20T10:00:00Z", answer_id: 5, scope: "data" },
-];
-
 export function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 }
@@ -290,7 +280,6 @@ export function backtestRoutes(extra: Record<string, unknown> = {}): Record<stri
     "GET /api/verdict/strategies": STRATEGIES,
     "GET /api/verdict/strategies/ema_cross_nq/params": AXES,
     "GET /api/verdict/ema_cross_nq/3": makeVerdict(),
-    "GET /api/verdict/ema_cross_nq/3/questions": [],      // the questions the creator asks in the chat (SPEC-049); a test that wants them passes QUESTIONS
     "GET /api/verdict/thresholds/DT": THRESHOLDS_V4,
     "GET /api/verdict/fee-tables": FEE_TABLES,
     "GET /api/verdict/data-sources": DATA_SOURCES,

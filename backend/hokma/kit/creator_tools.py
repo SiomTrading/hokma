@@ -31,7 +31,7 @@ ASSET_TYPES = ("futures", "options", "stocks", "etf", "forex", "crypto", "other"
               "fixed table of 10 sessions and checks, in this order: that it has the format and loads, that it RUNS (default parameters and every parameter at its min and at its max), "
               "that it DECIDES (at least one entry), that it is DETERMINISTIC and that it does NOT LOOK AT THE FUTURE (30 to 50 random cuts plus every change of session). Each problem has its rule, its line or "
               "field and the exact change. df has open, high, low, close, volume, session_id (the Globex session that starts at 18:00 New York) and is_rth (9:30 to 16:00 New York). The answer is a DataFrame "
-              "with entry_long, entry_short, exit_long, exit_short and stop (a price fixed on the bar of the signal), and optionally target and limit_price. The signal is made at the close and the order goes at "
+              "with entry_long, entry_short, exit_long, exit_short and stop (a price fixed on the bar of the signal), and optionally target, limit_price, stop_usd and target_usd (USD of the whole position: the engine turns them into points with the real symbol and contracts; the strategy never writes contracts or the multiplier). The signal is made at the close and the order goes at "
               "the next open.", {
     "code": _s("The text of the strategy."), "spec": _s("The spec in text (optional here, required by strategy_create)."), "timeframe": _s("The bar of the sample, such as 1m, 5m or 15m (default 5m): it is a parameter of the run, not of the strategy.")},
               ["code"])
@@ -52,14 +52,18 @@ def strategy_dry_run(u, c, a: dict) -> str:
     "spec": _s("The spec in text (markdown): what it trades, entry, exit, stop, session, parameters and what it must not do."), "code": _s("The text of the strategy: PARAMS and generate_signals(df, params)."),
     "line": _s("RF, DT, SWC, SWO or LP (default DT).", enum=list(LINES)), "market": _s("The market, such as NQ."), "timeframe": _s("The bar the dry run used, such as 5m (default 5m)."),
     "asset_type": _s("What the strategy trades. Required for a new strategy; with bank_id it is the one the strategy has.", enum=list(ASSET_TYPES)),
-    "bank_id": _i("Save the next version of this strategy of the bank instead of a new one.")}, ["title", "summary", "spec", "code"], writes=True)
+    "bank_id": _i("Save the next version of this strategy of the bank instead of a new one."),
+    "default_symbol": _s("The futures root the owner chose, such as MNQ: the symbol the strategy is turned on with. Never written in the code."),
+    "default_contracts": _i("The contracts the owner chose, a whole number from 1: the size the strategy is turned on with. Never written in the code.")},
+              ["title", "summary", "spec", "code", "default_symbol", "default_contracts"], writes=True)
 @_guarded
 def strategy_create(u, c, a: dict) -> str:
     from hokma.factory import creation
     from hokma.kit.source_tools import _caller, own_desk
 
     return _dump(creation.create(title=a["title"], summary=a["summary"], spec=a["spec"], code=a["code"], caller=_caller(c), origin=own_desk(c), conversation_id=getattr(c, "conversation_id", None),
-                                 line=a.get("line"), market=a.get("market"), timeframe=a.get("timeframe"), bank_id=a.get("bank_id"), asset_type=a.get("asset_type")))
+                                 line=a.get("line"), market=a.get("market"), timeframe=a.get("timeframe"), bank_id=a.get("bank_id"), asset_type=a.get("asset_type"),
+                                 default_symbol=a.get("default_symbol"), default_contracts=a.get("default_contracts")))
 
 
 TOOLS = TOOLSET.tools

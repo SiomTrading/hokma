@@ -49,7 +49,7 @@ function Row({ version, onChanged }: { version: LiveVersion; onChanged: () => vo
               runs={version.runs.filter((r) => r.desk_id === desk.desk_id)}
               linked={desk.linked}
               onChanged={onChanged}
-              turnOn={(account) => strategyLiveApi.on(version.registry_id, desk.desk_id, account.id)}
+              turnOn={(account, size) => strategyLiveApi.on(version.registry_id, desk.desk_id, account.id, size)}
             />
           </ul>
         </>

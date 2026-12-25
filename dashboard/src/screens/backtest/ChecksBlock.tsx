@@ -15,7 +15,7 @@ interface Props {
   onVerdict: (verdict: Verdict) => void;
 }
 
-/** B: the 24 checks grouped by the six phases of audit.PHASES, with Remove and Put back. The questions that wait for an answer are asked in the chat. */
+/** B: the 24 checks grouped by the six phases of audit.PHASES, with Remove and Put back. A check the system cannot read shows as not evaluated and does not count. */
 export function ChecksBlock({ verdict, ownerBlocked, onVerdict }: Props) {
   const { t, locale } = useI18n();
   const [removing, setRemoving] = useState<string | null>(null);
@@ -72,26 +72,25 @@ export function ChecksBlock({ verdict, ownerBlocked, onVerdict }: Props) {
               {items.map((check) => {
                 const exclusion = check.excluded ? exclusionOf(check.key) : undefined;
                 const excluded = check.excluded || exclusion !== undefined;
-                // What the system took out because it does not apply cannot be put back from the screen (the route refuses it): the answer of the question decides.
+                // What the system took out (it does not apply, or it has no source to be read) cannot be put back from the screen: the route refuses it.
                 const automatic = exclusion?.by === "system";
+                const noSource = automatic && exclusion?.reason?.startsWith("not_evaluated") === true;
                 return (
                   <li key={check.key} className="bt-check" data-status={excluded ? "excluded" : check.status} data-check={check.key}>
                     <span className="bt-check-no" aria-label={t("verdict.row.number", { n: check.number })}>
                       {check.number}
                     </span>
                     <Pill tone={excluded ? "default" : TONE[check.status]}>
-                      {excluded ? (automatic ? t("verdict.status.na") : t("verdict.status.excluded")) : t(`verdict.status.${check.status}`)}
+                      {excluded ? (noSource ? t("verdict.status.notEvaluated") : automatic ? t("verdict.status.na") : t("verdict.status.excluded")) : t(`verdict.status.${check.status}`)}
                     </Pill>
                     <div className="bt-check-main">
                       <span className={excluded ? "bt-check-name bt-struck" : "bt-check-name"}>{name(check)}</span>
                       <span className={excluded ? "p bt-struck" : "p"}>{statusText(check)}</span>
                       {excluded ? (
                         <span className="p bt-excluded-info">
-                          {exclusion?.reason === "owner_said_na"
-                            ? t("verdict.row.excludedNa")
-                            : automatic
-                              ? t("verdict.row.excludedAuto")
-                              : [
+                          {automatic
+                            ? t(noSource ? "verdict.row.excludedNoSource" : "verdict.row.excludedAuto")
+                            : [
                                 t("verdict.row.excludedOn", { date: exclusion ? formatDate(exclusion.at, locale) : "" }),
                                 exclusion?.reason ? t("verdict.row.excludedReason", { reason: exclusion.reason }) : "",
                               ]

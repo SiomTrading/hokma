@@ -1,10 +1,10 @@
 import { api } from "@/api";
 
 export type ControlId =
-  | "size_premium" | "size_contracts" | "size_margin" | "size_weight" | "position_value" | "daily_loss" | "drawdown" | "cooldown" | "events"
+  | "size_premium" | "size_contracts" | "size_margin" | "size_weight" | "position_value" | "daily_loss" | "drawdown" | "cooldown" | "events" | "no_trade_days"
   | "daily_loss_pct" | "drawdown_pct" | "capital_floor" | "consistency" | "assets_only";
 export type RuleSource = "chat" | "hand" | "suggested" | "existing";
-export type RuleUnit = "usd" | "pct" | "contracts" | "minutes" | "assets";
+export type RuleUnit = "usd" | "pct" | "contracts" | "minutes" | "assets" | "days";
 /** SPEC-026: a restriction blocks; a notice only asks the owner and the order waits for his answer. */
 export type RuleMode = "restriction" | "notice";
 /** What happens when a loss limit is reached: only block entries, also close the open positions, or also sell what is held long. */
@@ -13,12 +13,16 @@ export type OnTrip = "block_entries" | "block_and_flatten" | "block_and_flatten_
 export type RuleScope = "desk" | "account" | "desk_account";
 export interface ModeAnswers { mode: RuleMode; on_trip?: OnTrip; timeout_min?: number }
 
+/** The days of the week of the control no_trade_days, in week order. */
+export const WEEK_DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
+export type WeekDay = (typeof WEEK_DAYS)[number];
+
 /** One rule of a desk: a control the guards apply or an instruction the chief reads. */
 export interface Rule {
   id: string;
   kind: "control" | "instruction";
   control_id?: ControlId;
-  value?: number | boolean;
+  value?: number | boolean | string[];
   unit?: RuleUnit;
   /** Word of the event name, only for the "events" control. */
   match?: string | null;
@@ -61,12 +65,12 @@ export interface Proposal {
   id: string;
   kind: "control" | "instruction";
   control_id?: ControlId;
-  /** Control proposals: the value, unit and word of the event come from what the server SAVED, never from `text`. */
-  value?: number;
+  /** Control proposals: the value, unit and word of the event come from what the server SAVED, never from `text`. For no_trade_days a list of days (mon..sun). */
+  value?: number | string[];
   unit?: RuleUnit | null;
   match?: string | null;
   /** The value the desk has now for that control (null when it has none). */
-  current?: number | null;
+  current?: number | string[] | null;
   /** True: approving it raises or takes off a control the desk already has, so it needs a second, explicit confirmation. */
   loosens?: boolean;
   text: string;
@@ -102,7 +106,7 @@ export interface RulesView {
 export interface NewRule {
   kind: "control" | "instruction";
   control_id?: ControlId;
-  value?: number;
+  value?: number | string[];
   match?: string;
   text?: string;
   source: "hand" | "suggested";
@@ -119,7 +123,7 @@ const base = (deskId: number) => `/api/desks/${deskId}/rules`;
 export const rulesApi = {
   get: (deskId: number) => api.get<RulesView>(base(deskId)),
   add: (deskId: number, rule: NewRule) => api.post<RulesView>(base(deskId), rule),
-  editControl: (deskId: number, ruleId: string, value: number, answers?: ModeAnswers) =>
+  editControl: (deskId: number, ruleId: string, value: number | string[], answers?: ModeAnswers) =>
     api.put<RulesView>(`${base(deskId)}/${encodeURIComponent(ruleId)}`, { value, ...answers }),
   /** Only the mode changes (also for the list of assets, whose list is edited in Configuration). */
   editMode: (deskId: number, ruleId: string, answers: ModeAnswers) => api.put<RulesView>(`${base(deskId)}/${encodeURIComponent(ruleId)}`, { ...answers }),

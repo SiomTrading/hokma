@@ -10,7 +10,7 @@ beforeEach(() => setLocale("es"));
 
 describe("Block A: verdict with three sentences (OPT-22)", () => {
   it.each(VERDICT_STATES.map((state) => [state]))("%s has its own color variant and always says Suggestion", (state) => {
-    renderWithApp(<VerdictBlock verdict={makeVerdict({ verdict: state, audit_verdict: state, open_questions: [] })} noWalkForward={false} />);
+    renderWithApp(<VerdictBlock verdict={makeVerdict({ verdict: state, audit_verdict: state })} noWalkForward={false} />);
     const box = screen.getByRole("status");
     expect(box).toHaveAttribute("data-variant", state);
     expect(box.textContent).toContain("Sugerencia");
@@ -40,23 +40,9 @@ describe("Block A: verdict with three sentences (OPT-22)", () => {
     expect(screen.getByText(t("verdict.screen.noWalkForward"))).toBeInTheDocument();
   });
 
-  it("counts the open questions and has no button: they are answered in the chat (SPEC-049)", () => {
+  it("never shows a count of questions: the optimizer asks the owner nothing", () => {
     renderWithApp(<VerdictBlock verdict={makeVerdict()} noWalkForward={false} />);
-    expect(screen.getByText(t("verdict.questions.open.one"))).toBeInTheDocument();
+    expect(document.querySelector(".bt-open-questions")).toBeNull();
     expect(screen.queryByRole("button", { name: /responder/i })).toBeNull();
-  });
-
-  it("says how many are open when there are several", () => {
-    const questions = [
-      { key: "survivorship_free", scope: "data" as const, subject: "CME:NQ" },
-      { key: "gaps_checked", scope: "data" as const, subject: "CME:NQ" },
-    ];
-    renderWithApp(<VerdictBlock verdict={makeVerdict({ open_questions: questions })} noWalkForward={false} />);
-    expect(screen.getByText(t("verdict.questions.open.many", { n: 2 }))).toBeInTheDocument();
-  });
-
-  it("hides the question line when nothing is open", () => {
-    renderWithApp(<VerdictBlock verdict={makeVerdict({ open_questions: [] })} noWalkForward={false} />);
-    expect(screen.queryByText(t("verdict.questions.open.one"))).toBeNull();
   });
 });

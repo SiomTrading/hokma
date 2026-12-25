@@ -312,6 +312,17 @@ def test_a_run_that_cannot_run_is_refused_with_its_reason_and_nothing_is_saved(d
     assert live_strategy.list_runs(db=db_) == []
 
 
+def test_a_version_that_fixes_its_size_in_its_code_only_starts_with_its_own_symbol_and_contracts(desk, monkeypatch):          # SPEC-050 R25, case C6
+    from hokma.factory import user_rules
+
+    fixed = {"default_symbol": "MNQ", "default_contracts": 4, "fixed_size_in_code": True}
+    monkeypatch.setattr(user_rules, "version_defaults", lambda registry_id, db=None: fixed if registry_id == "ema_vwap_cross" else {"default_symbol": None, "default_contracts": None, "fixed_size_in_code": False})
+    with pytest.raises(LiveStrategyError) as refused:
+        live_strategy.start(desk.r.desk_id, "ema_vwap_cross", desk.local, "NQ", "5m", db=desk.nt.db)
+    assert refused.value.code == "fixed_size_version" and "fixes 4 contracts of MNQ in its code" in str(refused.value) and "create the next version with the creator" in str(refused.value)
+    assert live_strategy.list_runs(db=desk.nt.db) == []
+
+
 def test_the_same_strategy_cannot_run_twice_in_a_desk(desk):
     _arm(desk)
     with pytest.raises(LiveStrategyError) as twice:
@@ -321,14 +332,17 @@ def test_the_same_strategy_cannot_run_twice_in_a_desk(desk):
 
 # ----------------------------------------------------------------------------------------------------------- the chat tools
 
-def test_the_chat_puts_a_strategy_live_and_stops_it_and_a_desk_agent_cannot(desk, monkeypatch):
+def test_the_chat_puts_a_strategy_live_and_stops_it_and_an_agent_outside_a_desk_cannot(desk, monkeypatch):
+    from hokma.kit import hokma_tools
+
     monkeypatch.setattr("hokma.db.get_database", lambda *a, **k: desk.nt.db)
+    monkeypatch.setattr(hokma_tools, "_own_desk_id", lambda c: None)                           # the agent works outside a desk
     levels.set_level(desk.r.desk_id, 1, who=desk.r.owner, db=desk.nt.db)
-    chat, agent = SimpleNamespace(agent=None, main_chat=True), SimpleNamespace(agent="desk-chief", main_chat=False)
+    chat, agent = SimpleNamespace(agent=None, main_chat=True), SimpleNamespace(agent="desk-chief", main_chat=False, desk_chat=True)
     a = {"desk_id": desk.r.desk_id, "strategy_id": "ema_vwap_cross", "account_id": desk.local, "symbol": "FUT:NQ:2026-12", "bar": "5m"}
     with pytest.raises(Exception) as blocked:
         live_strategy_tools.live_strategy_start(None, agent, a)
-    assert "main chat" in str(blocked.value)
+    assert "Outside a desk" in str(blocked.value)
     started = json.loads(live_strategy_tools.live_strategy_start(None, chat, a))
     assert started["status"] == "running" and started["strategy_id"] == "ema_vwap_cross"
     listed = json.loads(live_strategy_tools.live_strategy_list(None, agent, {"desk_id": desk.r.desk_id}))
@@ -410,3 +424,85 @@ def test_a_stop_that_arrives_while_the_bar_is_worked_on_stops_the_order(desk):
 
     live_strategy.tick(desk.nt.db, now=_at(stamp), loader=load)
     assert not _commands(desk.addon)
+
+
+def test_the_boss_of_a_desk_puts_live_and_stops_in_its_own_desk_and_not_in_another_bug_1357(desk, monkeypatch):
+    from hokma.kit import hokma_tools
+
+    monkeypatch.setattr("hokma.db.get_database", lambda *a, **k: desk.nt.db)
+    levels.set_level(desk.r.desk_id, 1, who=desk.r.owner, db=desk.nt.db)
+    boss, outside = SimpleNamespace(agent="desk-chief", main_chat=False, desk_chat=True), SimpleNamespace(agent="helper", main_chat=False, desk_chat=False)
+    own = {"value": desk.r.desk_id}
+    monkeypatch.setattr(hokma_tools, "_own_desk_id", lambda c: own["value"] if c is boss else None)
+    a = {"desk_id": desk.r.desk_id, "strategy_id": "ema_vwap_cross", "account_id": desk.local, "symbol": "FUT:NQ:2026-12", "bar": "5m"}
+    with pytest.raises(Exception) as other_desk:                                              # a desk that is not the one of the chat
+        live_strategy_tools.live_strategy_start(None, boss, {**a, "desk_id": desk.r.desk_id + 1})
+    assert "not the desk of this chat" in str(other_desk.value)
+    with pytest.raises(Exception) as no_desk:                                                 # an agent outside a desk
+        live_strategy_tools.live_strategy_start(None, outside, a)
+    assert "Outside a desk" in str(no_desk.value)
+    with pytest.raises(Exception) as other_account:                                           # an account that is not in its desk
+        live_strategy_tools.live_strategy_start(None, boss, {**a, "account_id": desk.local + 999})
+    assert "account_not_in_desk" in str(other_account.value)
+    started = json.loads(live_strategy_tools.live_strategy_start(None, boss, a))
+    assert started["status"] == "running" and started["desk_id"] == desk.r.desk_id
+    assert started["started_by"] == f"agent:desk-chief@desk{desk.r.desk_id}"                  # the real agent and desk, never "owner"
+    task_agent = SimpleNamespace(agent="desk-chief", main_chat=False, desk_chat=False)        # an agent with a task in the desk is not the seat of the chat
+    monkeypatch.setattr(hokma_tools, "_own_desk_id", lambda c: desk.r.desk_id)
+    with pytest.raises(Exception) as task_blocked:
+        live_strategy_tools.live_strategy_start(None, task_agent, {**a, "strategy_id": "other"})
+    assert "Outside a desk" in str(task_blocked.value)
+    with pytest.raises(Exception) as task_stop:
+        live_strategy_tools.live_strategy_stop(None, task_agent, {"run_id": started["run_id"]})
+    assert "Outside a desk" in str(task_stop.value)
+    monkeypatch.setattr(hokma_tools, "_own_desk_id", lambda c: own["value"] if c is boss else None)
+    with pytest.raises(Exception):                                                            # stops nothing of another desk
+        own["value"] = desk.r.desk_id + 1
+        live_strategy_tools.live_strategy_stop(None, boss, {"run_id": started["run_id"]})
+    own["value"] = desk.r.desk_id
+    done = json.loads(live_strategy_tools.live_strategy_stop(None, boss, {"strategy_id": "ema_vwap_cross"}))
+    assert done["status"] == "stopped"
+
+
+# ---------------------------------------------------------------------------------------------------- SPEC-051 part B: days without openings (task 3873)
+
+def _no_trade(desk, days):
+    service.set_limits(desk.r.desk_id, {"no_trade_days": days}, db=desk.nt.db)
+
+
+def test_a_signal_on_a_day_without_openings_sends_nothing_says_why_and_the_run_goes_on(desk):            # D1
+    frame, stamp = _first_cross("buy")                                                                        # a Tuesday in New York
+    cut = frame[frame.index <= stamp]
+    _no_trade(desk, ["tue"])
+    run = _arm(desk)
+    assert live_strategy.tick(desk.nt.db, now=_at(stamp), loader=_loader(cut)) == [(run["run_id"], "not_sent")]
+    after = live_strategy.get(run["run_id"], db=desk.nt.db)
+    assert not _commands(desk.addon) and after["status"] == "running" and "entry_blocked: no_trade_day tue (America/New_York)" in after["last_event"]
+
+
+def test_the_same_signal_on_another_day_goes_out_and_so_does_it_when_the_day_is_not_listed(desk):          # D3
+    frame, stamp = _first_cross("buy")
+    cut = frame[frame.index <= stamp]
+    desk.r.board.feed(NQ, bid=str(cut["close"].iloc[-1] - 0.25), ask=str(cut["close"].iloc[-1]), last=str(cut["close"].iloc[-1]))
+    _no_trade(desk, ["fri"])
+    run = _arm(desk)
+    assert live_strategy.tick(desk.nt.db, now=_at(stamp), loader=_loader(cut)) == [(run["run_id"], "sent")]
+    assert wait_for(lambda: _commands(desk.addon))
+
+
+def test_in_a_reversal_on_a_blocked_day_only_the_close_leaves_and_a_plain_entry_does_not():                # D5, D6
+    from hokma.contracts import identity
+    from hokma.factory.orders import OrderIntent, Size, SizeType
+
+    sheet = identity.resolve(NQ)
+    row = {"desk_id": 1, "strategy_id": "ema_vwap_cross", "bar": "5m"}
+    when = datetime(2026, 12, 11, 15, 5, tzinfo=timezone.utc)                                               # a Friday, 10:05 in New York
+    kwargs = dict(row=row, line="DT", sheet=sheet, price=Decimal(21000), equity=Decimal(100000), atr=None, bar_at=when, working=False)
+    reversal = lambda day: live_strategy.proposals_of([OrderIntent(NQ, "buy", Size(SizeType.CONTRACTS, Decimal(2)))], held=Decimal(-1), no_trade_day=day, **kwargs)
+    assert len(reversal(None)[0]) == 2 and reversal(None)[1] == []
+    kept, notes = reversal("fri")
+    assert len(kept) == 1 and kept[0].legs[0].qty == 1 and notes == ["entry_blocked: no_trade_day fri (America/New_York)"]            # only the close of the short leaves
+    plain = lambda day: live_strategy.proposals_of([OrderIntent(NQ, "buy", Size(SizeType.CONTRACTS, Decimal(1)))], held=Decimal(0), no_trade_day=day, **kwargs)
+    assert len(plain(None)[0]) == 1 and plain("fri")[0] == []
+    exit_ = lambda day: live_strategy.proposals_of([OrderIntent(NQ, "sell", Size(SizeType.CONTRACTS, Decimal(1)), reduce_only=True)], held=Decimal(1), no_trade_day=day, **kwargs)
+    assert len(exit_("fri")[0]) == 1 and exit_("fri")[1] == []                                                                              # the strategy's own exit always leaves

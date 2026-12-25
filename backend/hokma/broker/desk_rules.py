@@ -22,6 +22,7 @@ from typing import Any
 from hokma.broker import rule_modes, rules, service
 from hokma.broker.service import BrokerError, Who
 from hokma.db import Database
+from hokma.exec import trading_days
 from hokma.exec.guards import registry
 
 SOURCES = ("chat", "hand", "suggested")
@@ -54,6 +55,7 @@ CONTROLS: tuple[Control, ...] = (
     Control("drawdown", "account", ("funding", "trailing_drawdown_usd"), "usd"),
     Control("cooldown", "cooldown", ("cooldown_seconds",), "minutes", scale=60),
     Control("events", "event_window", ("event_windows",), "minutes"),
+    Control("no_trade_days", "trading_days", ("no_trade_days",), "days"),
     # read by the account guard but older than this tab: shown when a desk has them, not offered
     Control("daily_loss_pct", "account", ("max_daily_loss_pct",), "pct", picker=False),
     Control("drawdown_pct", "account", ("max_drawdown_pct",), "pct", picker=False),
@@ -277,6 +279,11 @@ def _mutate(desk_id: int, fn: Callable[[dict[str, Any]], dict[str, Any]], db: Da
 
 
 def _stored(control: Control, value: Any) -> Any:
+    if control.unit == "days":
+        try:
+            return trading_days.clean_days(value)
+        except ValueError as exc:
+            raise _bad(str(exc)) from exc
     if isinstance(value, bool) or not isinstance(value, (int, float)) or isinstance(value, float) and not math.isfinite(value):
         raise _bad(f"{control.id} needs a number")
     if control.scale != 1:
@@ -480,12 +487,22 @@ def _number(text: str) -> float | None:
 
 
 EVENT_WORDS = ("FOMC", "CPI", "NFP", "PCE", "PPI", "GDP")
+DAY_WORDS = (("mon", "lunes|monday"), ("tue", "martes|tuesday"), ("wed", "miercoles|wednesday"), ("thu", "jueves|thursday"),
+             ("fri", "viernes|friday"), ("sat", "sabado|saturday"), ("sun", "domingo|sunday"))
+NO_TRADE_PHRASE = re.compile(r"no operar|no opere|no operen|sin operar|no abrir|no trade|don'?t trade|do not trade|no trading")
+
+
+def _days_named(low: str) -> list[str]:
+    return [d for d, words in DAY_WORDS if re.search(rf"\b(?:{words})s?\b", low)]
 
 
 def classify(text: str, line: str | None) -> dict[str, Any] | None:
     """The control a sentence names, or None when it is only an instruction. Deliberately narrow: a sentence that does not clearly
     name a control of the catalog, with its number, is an instruction the chief reads, not a control that blocks."""
     low = _plain(text)
+    if NO_TRADE_PHRASE.search(low) and (days := _days_named(low)) and len(days) < 7:        # SPEC-051 R31: the one control that has no number
+        control = BY_ID["no_trade_days"]
+        return {"control_id": control.id, "value": days, "match": None} if _fits(control, line) else None
     n = _number(low)
     if n is None:
         return None
@@ -515,6 +532,33 @@ def classify(text: str, line: str | None) -> dict[str, Any] | None:
     return {"control_id": control.id, "value": int(n) if float(n).is_integer() else n, "match": found[1]}
 
 
+def convert_instructions(config: Mapping[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """SPEC-051 R34: the instructions of a desk that say "do not trade on these days" become the control no_trade_days (a restriction), because the owner already
+    approved that text when it was saved as an instruction and only its enforcement was missing. The instruction leaves the list and the rule keeps its source.
+    Idempotent: the days are added to the control the desk already has, and a config with no such instruction comes back as it was. Returns (config, [{text, days}])."""
+    out = dict(config)
+    done: list[dict[str, Any]] = []
+    keep: list[Any] = []
+    days: set[str] = set(out.get(trading_days.KEY) or ())
+    source = None
+    for item in config.get("instructions") or []:
+        found = classify(item.get("text", ""), None) if isinstance(item, Mapping) else None
+        if found is None or found["control_id"] != "no_trade_days":
+            keep.append(item)
+            continue
+        days.update(found["value"])
+        source = source or (item.get("source") if item.get("source") in SOURCES else "hand")
+        done.append({"text": item["text"], "days": found["value"]})
+    if not done:
+        return out, []
+    out["instructions"] = keep or None
+    out[trading_days.KEY] = [d for d in trading_days.DAYS if d in days]
+    out["rule_sources"] = {**(config.get("rule_sources") or {}), "no_trade_days": (config.get("rule_sources") or {}).get("no_trade_days", source)}
+    out["rule_modes"] = {**(config.get("rule_modes") or {}), "no_trade_days": {"mode": "restriction"}}
+    out = {k: v for k, v in with_guards(out).items() if v is not None}
+    return out, done
+
+
 def propose(desk_id: int, text: Any, *, control_id: str | None = None, value: Any = None, match: str | None = None,
             mode: Any = None, on_trip: Any = None, timeout_min: Any = None, account_id: int | None = None, only_desk: bool = False,
             db: Database | None = None) -> dict[str, Any]:
@@ -537,6 +581,8 @@ def propose(desk_id: int, text: Any, *, control_id: str | None = None, value: An
             raise _bad("unknown rule for this desk: " + str(control_id)[:40])
         _apply_control({}, control_id, value, match, "chat", mode=mode, on_trip=on_trip, timeout_min=timeout_min)      # checked now, so the approval cannot fail later
         found = classify(clean, line)
+        if control_id == "no_trade_days" and isinstance(value, (list, tuple)) and all(isinstance(x, str) for x in value):
+            value = [d for d in trading_days.DAYS if d in value] if len(set(value)) == len(value) else value
         agrees = (found is not None and found["control_id"] == control_id and found["value"] == value
                   and (found["match"] or "").casefold() == (match or "").strip().casefold())
         if not agrees:

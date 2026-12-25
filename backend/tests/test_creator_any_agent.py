@@ -31,7 +31,7 @@ def test_the_main_session_and_any_subagent_carry_the_flow_and_nobody_approves_th
     made = ok("strategy_brief_write", args, caller("hokma"))
     path = put_files(SLUG) / "strategy.py"
     assert gate("Write", {"file_path": str(path)}, "general-purpose") == 0 and gate("Write", {"file_path": str(path)}, None) == 0          # a requirement exists
-    saved = ok("strategy_code_save", {"rule_id": made["rule_id"]}, caller("general-purpose"))          # any subagent saves the code
+    saved = ok("strategy_code_save", {"rule_id": made["rule_id"], "default_symbol": "MNQ", "default_contracts": 1}, caller("general-purpose"))          # any subagent saves the code
     assert saved["saved"] is True
     version = {"rule_version_id": saved["rule_version_id"], "verdict": "approved"}
     assert failed("strategy_code_verdict", version, caller("general-purpose"))["error_code"] == "blocked"          # the author never approves

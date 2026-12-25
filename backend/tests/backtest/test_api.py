@@ -18,6 +18,7 @@ from hokma import backtest
 from hokma.backtest import _lib, engine, queue, trials, walkforward
 from hokma.backtest.optimize import Axis, Constraint, ParamSpace
 from hokma.backtest.runner import Services
+from hokma.factory.registry import Entry
 
 BACKEND = Path(__file__).resolve().parents[2]
 
@@ -129,8 +130,8 @@ def test_a_point_that_fails_is_one_failed_row_and_a_repeated_point_is_not_a_new_
         pytest.skip("the search library is not available on this machine: the TPE search answers search_unavailable")
     bars = api.series(300)
     small = ParamSpace((Axis("fast", "int", 6, 8), Axis("slow", "int", 20, 20)))              # 3 points; fast 7 raises inside the strategy
-    result = backtest.optimize(api.spec_of(bars), small, method="tpe", n_trials=12, objective="mtm_pnl", presweep=False, services=api.services(bars, db, tmp_path))
-    assert len(result.trials) == count(db) == 3 and result.cache_hits >= 9               # 12 proposals, 3 different points, 9 answered from the cache
+    result = backtest.optimize(api.spec_of(bars), small, method="tpe", n_trials=40, objective="mtm_pnl", presweep=False, services=api.services(bars, db, tmp_path))
+    assert len(result.trials) == count(db) == 3 and result.cache_hits >= 30               # 40 proposals (in batches of 8), 3 different points, the rest answered from the cache
     failed = trials.failed("cross", db=db)
     assert [f.params["fast"] for f in failed] == [7] and "fast 7" in failed[0].error and [t.status for t in result.trials].count("failed") == 1
 
@@ -150,15 +151,16 @@ def test_with_the_presweep_the_fast_points_and_the_confirmed_ones_are_rows_each_
 
 
 @requires_engine
-def test_a_strategy_with_stops_has_no_presweep_and_a_sharpe_objective_has_none_either(db, tmp_path):
+def test_a_strategy_with_stops_has_the_presweep_and_a_sharpe_objective_has_none(db, tmp_path):
     bars = api.series(300)
     one = ParamSpace((Axis("fast", "int", 3, 4), Axis("slow", "int", 20, 20)))
     stops = backtest.optimize(api.spec_of(bars, strategy_id="cross_stop"), one, method="grid", n_trials=2, objective="mtm_pnl", presweep=True,
                               services=api.services(bars, db, tmp_path))
-    assert not stops.presweep and "presweep_not_available" in stops.warnings and {t.source for t in stops.trials} == {"engine"}
+    assert stops.presweep and "presweep_top_k:2" in stops.warnings and {t.source for t in stops.trials} == {"fast", "engine"}      # SPEC-051 R5: stops and targets have the fast sweep
+    assert stops.best.source == "engine"                                                                                       # R7: the official result is the engine's
     sharpe = backtest.optimize(api.spec_of(bars), one, method="grid", n_trials=2, objective="sharpe", presweep=True, services=api.services(bars, db, tmp_path))
-    assert not sharpe.presweep and "presweep_not_available" in sharpe.warnings
-    assert count(db, "cross_stop") == 2 and count(db) == 2
+    assert not sharpe.presweep and "presweep_not_available:sharpe_objective" in sharpe.warnings
+    assert count(db, "cross_stop") == 4 and count(db) == 2                                                                         # two swept and two confirmed; the Sharpe run did two engine points
 
 
 @requires_engine
@@ -305,3 +307,35 @@ def test_status_is_the_state_of_a_job(db):
     assert engine.status()["available"] in (True, False) and set(engine.status()) == {"available", "code", "engine_version", "analyzer_hook"}
     with pytest.raises(queue.QueueError):
         backtest.status(job + 100, db=db)
+
+
+
+@requires_engine
+def test_c2_c11_a_strategy_with_stops_is_swept_fast_and_the_official_best_is_the_engines(db, tmp_path):
+    bars = api.series(400)
+    result = backtest.optimize(api.spec_of(bars, strategy_id="cross_stop"), space(), method="grid", n_trials=9, objective="net_pnl", presweep=True, services=api.services(bars, db, tmp_path))
+    assert result.presweep and "presweep_top_k:9" in result.warnings and result.best.source == "engine"
+    assert [t.source for t in result.trials].count("fast") == 9 == [t.source for t in result.trials].count("engine")
+    assert count(db, "cross_stop") == len(result.trials) == result.n_trials == 18                         # each point once in its stage
+    engine_best = max((t for t in result.trials if t.source == "engine"), key=lambda t: t.objective)
+    assert result.best is engine_best                                                                      # R7: nothing of the fast sweep is a result
+
+
+@requires_engine
+def test_c3_a_strategy_that_moves_its_stop_has_no_presweep_and_says_why(db, tmp_path):
+    from hokma.factory.orders import OrderIntent, Size, SizeType
+
+    class Trails(api.CrossWithStop):
+        def on_bar(self, ctx):
+            out = super().on_bar(ctx)
+            held = ctx.position is not None and ctx.position.qty != 0
+            if held and ctx.index % 5 == 0:
+                out = [OrderIntent(NQ, "sell", Size(SizeType.CONTRACTS, 1), "stop", None, ctx.series("close").last, reduce_only=True, tag="trail")]
+            return out
+    bars = api.series(300)
+    registry = api.registry()
+    registry.add(Entry("trails", "strategy", Trails, "DT", "", {"fast": 5, "slow": 20}, "test"))
+    one = ParamSpace((Axis("fast", "int", 3, 4), Axis("slow", "int", 20, 20)))
+    result = backtest.optimize(api.spec_of(bars, strategy_id="trails"), one, method="grid", n_trials=2, objective="net_pnl", presweep=True,
+                               services=Services(db=db, registry=registry, source=source_of({NQ: bars}), curve_dir=tmp_path))
+    assert not result.presweep and "presweep_not_available:trailing_stop" in result.warnings and {t.source for t in result.trials} == {"engine"}

@@ -1,5 +1,6 @@
 """Task 3435 (1.8.8): the grid in processes without fork (spawn), the progress of each run, the log without secrets and the axes that move nothing."""
 import multiprocessing
+import os
 import threading
 import time
 
@@ -252,3 +253,72 @@ def test_the_progress_route_gives_the_run_the_state_and_how_the_last_grid_ended(
     api._finish_search("zeta", "run-z", "done", optimization_id=77, best={"a": 1})
     ended = api.search_progress("zeta", None)
     assert ended["running"] is False and ended["last"]["optimization_id"] == 77 and ended["last"]["status"] == "done" and ended["last"]["run_id"] == "run-z"
+
+
+
+# ---- SPEC-051 (bug 1356): processes by cores and memory, batches of the TPE, the refinement and the confirmation in parallel -------------------------------------------
+def _search(method, workers, fast=None, hi=6, n=40, evaluate=bowl, top_k=20):
+    return optimize.search(support.spec(strategy_id="alpha"), space(hi), method=method, n_trials=n, objective="x", presweep=fast is not None, fast=fast, evaluate=evaluate, ledger=FakeLedger(),
+                           workers=workers, top_k=top_k)
+
+
+def test_c5_the_processes_are_the_cores_but_one_and_the_env_still_rules(monkeypatch):
+    monkeypatch.delenv("HOKMA_GRID_WORKERS", raising=False)
+    monkeypatch.setattr(gridpool, "start_method", lambda: "fork")
+    monkeypatch.setattr(os, "cpu_count", lambda: 16)
+    assert optimize.grid_workers() == 15 and optimize.grid_workers(10_000) == 15                         # no top of 4; memory is plenty for a short series
+    monkeypatch.setenv("HOKMA_GRID_WORKERS", "2")
+    assert optimize.grid_workers() == 2 and optimize.grid_workers(10_000_000) == 2
+    monkeypatch.setattr(os, "cpu_count", lambda: 1)
+    monkeypatch.delenv("HOKMA_GRID_WORKERS")
+    assert optimize.grid_workers() == 1
+
+
+def test_c6_the_memory_that_is_free_limits_the_processes_and_leaves_no_memory_warning(monkeypatch):
+    monkeypatch.delenv("HOKMA_GRID_WORKERS", raising=False)
+    monkeypatch.setattr(gridpool, "start_method", lambda: "fork")
+    monkeypatch.setattr(os, "cpu_count", lambda: 16)
+    bars = 1_000_000                                                                                       # 170 MB for each copy of the bars, the parent holds one too
+    monkeypatch.setattr(optimize, "_memory_limit_mb", lambda: 700)                                         # room for 4 copies: the parent and 3 processes
+    workers = optimize.grid_workers(bars)
+    assert workers == 3 and optimize.memory_warning(bars, workers) == ()
+    monkeypatch.setattr(optimize, "_memory_limit_mb", lambda: 10)                                          # not even two copies: one process, as before
+    assert optimize.grid_workers(bars) == 1
+
+
+def test_c7_the_tpe_gives_the_same_points_and_the_same_best_with_one_process_and_with_eight():
+    pytest.importorskip("optuna")
+    one, many = _search("tpe", 1), _search("tpe", 8)
+    assert key(one) == key(many) and one.best.params == many.best.params and len(one.trials) <= 40
+    assert optimize.TPE_BATCH == 8 and one.n_trials == many.n_trials
+
+
+def test_the_tpe_with_the_fast_sweep_scores_each_batch_in_one_call_and_confirms_the_best_in_parallel():
+    pytest.importorskip("optuna")
+    seen = []
+
+    def fast(points):
+        seen.append(len(points))
+        return [bowl(p) for p in points]
+    one, many = _search("tpe", 1, fast=fast, top_k=5), _search("tpe", 4, fast=fast, top_k=5)
+    assert max(seen) <= optimize.TPE_BATCH and len(seen) >= 2
+    assert key(one) == key(many) and one.best.source == "engine" and many.best.source == "engine"
+    assert sum(t.source == "engine" for t in many.trials) == 5                                              # R7 and R10: the top 5 of the fast stage, each one run by the engine once
+
+
+@pytest.mark.parametrize("method", ["grid", "refine"])
+def test_the_refinement_and_the_grid_are_the_same_with_one_process_and_with_many(method):
+    one, many = _search(method, 1, hi=9, n=81), _search(method, 4, hi=9, n=81)
+    assert key(one) == key(many) and one.best.params == many.best.params == {"a": 2, "b": 3}
+    assert not multiprocessing.active_children()
+
+
+def test_c10_a_stop_in_the_middle_of_a_parallel_tpe_ends_the_pool_and_keeps_what_was_done():
+    pytest.importorskip("optuna")
+    ledger, slow = FakeLedger(), gridpool.bowl_score(2.0, 3.0, pause=0.3)
+    stopper = _stop_later("alpha", 1.5)
+    with pytest.raises(SearchCancelled):
+        optimize.search(support.spec(strategy_id="alpha"), space(10), method="tpe", n_trials=80, objective="x", presweep=False, evaluate=slow, ledger=ledger, workers=3)
+    stopper.join()
+    done = [tuple(sorted(row[3].items())) for row in ledger.rows]
+    assert 0 < len(done) < 80 and len(done) == len(set(done)) and not multiprocessing.active_children()      # what was done is in the book, none twice

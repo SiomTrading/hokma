@@ -1426,6 +1426,21 @@ def docs_search(u, c: Caller, a: dict) -> str:
     return _dump({"found": True, "results": [h.public() for h in hits]})
 
 
+def _question_origin(u, c: Caller | None) -> str:
+    """"Desk X / agent Y": where a question for the owner comes from (bug 1360). Either part is left out when it is not known."""
+    from hokma.i18n import t
+
+    parts = []
+    if c is not None:
+        project_id = _active_project(u, c)
+        desk = u.desks.by_project(project_id) if project_id is not None else None
+        if desk is not None:
+            parts.append(t("telegram.origin_desk", name=desk.name))
+        if c.agent:
+            parts.append(t("telegram.origin_agent", name=c.agent))
+    return " / ".join(parts) or "Hokma"
+
+
 def notify_owner(u, c: Caller, a: dict) -> str:
     from hokma.i18n import t
     from hokma.telegram.glue import enqueue
@@ -1435,7 +1450,15 @@ def notify_owner(u, c: Caller, a: dict) -> str:
     text = (a["text"] or "").strip()
     if not text:
         raise ValueError("text is empty")
-    enqueue(u, text)
+    # Bug 1360: an agent asks, so the default is the topic where the owner can answer. The system notices (c is None) stay in Avisos.
+    topic = (a.get("topic") or ("avisos" if c is None else "preguntas_rapidas")).strip()
+    if topic not in ("avisos", "preguntas_rapidas"):
+        raise ValueError("topic must be avisos or preguntas_rapidas")
+    if topic == "preguntas_rapidas":
+        text = f"{t('telegram.question_from', origin=_question_origin(u, c))}\n{text}"
+        enqueue(u, text, topic=topic)
+    else:
+        enqueue(u, text)
     # Only queued: the sender delivers it when Telegram accepts it, so this cannot say it was sent (bug 1127).
     return _dump({"sent": False, "queued": True,
                   "message": "queued for the owner's linked Telegram chat; it is delivered as soon as Telegram accepts it"})
@@ -1820,7 +1843,8 @@ TOOLS: dict[str, tuple[str, dict[str, Any], list[str], Handler, bool]] = {
                           "in text. If it is a control of the catalog, also give control_id and value: size_premium (USD of premium), "
                           "size_contracts, size_margin (percent), size_weight (percent), position_value (percent), daily_loss (USD), "
                           "drawdown (USD), cooldown (minutes between orders), events (minutes around an event; also give match, a word "
-                          "of the event name like FOMC). Without control_id it is classified, and a sentence that is not clearly a "
+                          "of the event name like FOMC), no_trade_days (days of the week with no new entries, New York time; value is a list like [\"fri\"] and it is "
+                          "always a restriction: do not ask restriction or notice for it). Without control_id it is classified, and a sentence that is not clearly a "
                           "control is saved as an instruction that you read in desk_show under limits.instructions and no order is "
                           "blocked by it. You can never raise or remove a rule. A control is NEVER proposed without asking the owner first: "
                           "'is it a restriction (it blocks) or only a notice (it asks you)?' and give his answer in mode. For daily_loss "
@@ -1833,10 +1857,11 @@ TOOLS: dict[str, tuple[str, dict[str, Any], list[str], Handler, bool]] = {
         "text": _s("The rule in the words of the owner, up to 500 characters."),
         "control_id": _s("Catalog control, if the rule is one.", enum=[
             "size_premium", "size_contracts", "size_margin", "size_weight", "position_value", "daily_loss", "drawdown", "cooldown",
-            "events"]),
-        "value": _n("Value of the control in its unit (USD, contracts, percent or minutes)."),
+            "events", "no_trade_days"]),
+        "value": {"type": ["number", "array"], "items": {"type": "string", "enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]},
+                  "description": "Value of the control in its unit (USD, contracts, percent or minutes); for no_trade_days a list of days like [\"fri\"]."},
         "match": _s("Word of the event name, only for events (FOMC, CPI, NFP...)."),
-        "mode": _s("The answer of the owner: restriction or notice. Required for a control.", enum=["restriction", "notice"]),
+        "mode": _s("The answer of the owner: restriction or notice. Required for a control, except no_trade_days (always restriction).", enum=["restriction", "notice"]),
         "on_trip": _s("What happens when a loss limit is reached, only for daily_loss and drawdown in restriction.",
                       enum=["block_entries", "block_and_flatten", "block_and_flatten_all"]),
         "timeout_min": _i("Minutes a notice waits for the owner, 1 to 1440; 30 if he gives none."),
@@ -2060,9 +2085,12 @@ TOOLS: dict[str, tuple[str, dict[str, Any], list[str], Handler, bool]] = {
                   "conversation or task; without a project only the Library is listed.", {
         "project_id": _i("Project; default: the current one.")}, [], docs_list, False),
     "notify_owner": ("Send a short message to the owner's phone through the Telegram chat linked to Hokma. Use it to "
-                     "tell the owner something that needs attention or a result they asked to hear about. It only "
-                     "reaches that chat; if Telegram is not connected it says so and nothing is sent.", {
-        "text": _s("The message, plain text.")}, ["text"], notify_owner, True),
+                     "tell the owner something that needs attention, a result they asked to hear about, or a question. It only "
+                     "reaches that chat; if Telegram is not connected it says so and nothing is sent. `topic`: preguntas_rapidas "
+                     "(default) when you wait for an answer: it goes to the topic Quick questions, where the owner can answer; avisos "
+                     "only to inform, where the owner cannot answer.", {
+        "text": _s("The message, plain text."),
+        "topic": _s("avisos = only inform; preguntas_rapidas = you wait for an answer (default).")}, ["text"], notify_owner, True),
     "gmail_search": ("Search the owner's Gmail (Gmail search syntax: from:, subject:, newer_than:2d, is:unread...; empty "
                      "query = the latest mails) and list sender, subject, date and id, newest first. Read only. " + MAIL_RULE,
                      {"query": _s("Gmail search text."), "limit": _i("Mails to list, 1 to 20 (default 10).")},
@@ -2119,7 +2147,7 @@ NO_UNIT |= set(_desk_chief_tools.TOOLS)
 TOOLS.update(_backtest_tools.TOOLS)
 TOOLS.update(_factory_tools.TOOLS)
 NO_UNIT |= set(_backtest_tools.TOOLS) | set(_factory_tools.TOOLS)
-# Verdict of the optimizer (SPEC-032, B14): read the verdict, the limits of the audit and the shared library, ask for an indicator. No tool takes a check out, edits a limit or answers a question.
+# Verdict of the optimizer (SPEC-032, B14): read the verdict, the limits of the audit and the shared library, ask for an indicator. No tool takes a check out or edits a limit.
 TOOLS.update(_verdict_tools.TOOLS)
 NO_UNIT |= set(_verdict_tools.TOOLS)
 # Strategy creator (SPEC-030, A1): sources and the bank of strategies. They read and save sources and sheets and reach nothing that moves money.

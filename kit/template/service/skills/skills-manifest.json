@@ -123,8 +123,8 @@
    "version": "1.0.0"
   },
   "strategy-code-contract": {
-   "digest": "4ec517e6eb1c8cdb7e25f793f6a2b67db65611108442207a2c9b975e2a0f230c",
-   "version": "1.0.0"
+   "digest": "0ec40fb3178720d3e7e5e1b53c4ee2630bb8cdfb426671bccf9164c1e0bae5c0",
+   "version": "1.1.0"
   },
   "strategy-code-review": {
    "digest": "36a346557aa61bef070df136397c151d6fd0edf5c611b2f220e85dc9fddcd0ac",

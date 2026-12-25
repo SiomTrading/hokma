@@ -1,13 +1,13 @@
 """The verdict of the optimizer: a suggestion about a version of a strategy, never a gate (SPEC-032: 4.4, 5.2, 5.5, 5.6, 5.7, 8 and 9.2).
 
-`evaluate` joins what the other modules give: the limits of the line (`thresholds`), the questions to the owner (`questions`), the facts of H4 (`evidence_bridge`)
-and the 24 checks (`audit`). Its result is one row of `strategy_verdicts`, which accepts inserts only: taking a check out, putting it back and recalculating are
+`evaluate` joins what the other modules give: the limits of the line (`thresholds`), what the system reads by itself (`auto_evidence`), the facts of H4
+(`evidence_bridge`) and the 24 checks (`audit`). Its result is one row of `strategy_verdicts`, which accepts inserts only: taking a check out, putting it back and recalculating are
 new rows that point at the one they come from (`parent_id`). The audit verdict (`audit_verdict`) is the one of the audit before the owner took anything out and
 never changes; `verdict` is the same rule (`audit.verdict_for`) over the checks that are left.
 
 Taking a check out or putting it back (`exclude`, `include`) runs nothing: it reads the report of the parent and applies `verdict_for` to what is left.
-`recompute` reuses the evidence that was saved; it runs the engine only for the neighbors of a new spread. Checks that do not apply (a question that the owner
-answered "does not apply", or that the rules of `questions` say does not apply to this strategy) enter as exclusions made by `system`, with their reason.
+`recompute` reuses the evidence that was saved; it runs the engine only for the neighbors of a new spread. The checks that need a fact the system cannot read
+(`auto_evidence`) enter as exclusions made by `system`, with their reason: they never hold the verdict.
 
 The three sentences, the changes suggested to the creator and the table of section 8 are data: each sentence is a message key with parameters and each change an
 `action` code, rendered from `catalog/es.json` and `catalog/en.json` in the language of the reader. No number is written by an agent. The ideal result is the
@@ -30,12 +30,11 @@ from typing import Any, Literal
 from hokma import i18n
 from hokma.db import Database, get_database
 from hokma.db.timeutil import from_db_time
-from hokma.factory import audit, evidence_bridge, questions, thresholds
-from hokma.factory.questions import QuestionState
+from hokma.factory import audit, auto_evidence, evidence_bridge, thresholds
 
 SEVERITY = ("fail", "unknown", "warn", "pass", "na")
 VERDICTS = ("go", "review", "needs_evidence", "no_go")
-CAUSES = ("evaluate", "exclude", "include", "thresholds", "answers")
+CAUSES = ("evaluate", "exclude", "include", "thresholds")
 SYSTEM = "system"
 MAX_REASON = 500
 IDEAL_REASONS = ("plateau_fails_neighbors", "walk_forward_fails", "no_optimization", "plateaus_unavailable")
@@ -45,8 +44,6 @@ _PERCENT = re.compile(r"(\d+(?:\.\d+)?%)")
 _NUMBER = re.compile(r"(\d+(?:\.\d+)?)")
 CHECK_BY_KEY = {c.key: c for c in audit.CHECKLIST}
 KEY_OF_CHECK = {c.number: c.key for c in audit.CHECKLIST}
-QUESTION_OF_CHECK = {q.check: q.key for q in questions.QUESTIONS}
-CHECK_OF_QUESTION = {q.key: KEY_OF_CHECK[q.check] for q in questions.QUESTIONS}
 
 
 class VerdictError(ValueError):
@@ -67,9 +64,7 @@ class ActionRule:
     action: str                  # the stable code that SPEC-030 reads; its text is `verdict.action.{action}` in the catalogs
 
 
-QUESTION_CHECKS = (1, 2, 3, 5, 7, 8, 11, 12, 14)
 ACTION_TABLE: tuple[ActionRule, ...] = (
-    ActionRule(QUESTION_CHECKS, ("unknown",), None, "answer_question"),
     ActionRule((1,), ("fail",), None, "use_point_in_time_data"),
     ActionRule((2,), ("fail",), None, "include_delisted"),
     ActionRule((3,), ("fail",), None, "apply_corporate_actions"),
@@ -149,7 +144,6 @@ class Verdict:
     excluded: tuple[Exclusion, ...]
     sentences: tuple[Mapping[str, Any], Mapping[str, Any], Mapping[str, Any]]      # {"key": ..., "params": {...}}
     suggestions: tuple[Suggestion, ...]
-    questions: tuple[QuestionState, ...]
     ideal: Ideal
     thresholds: thresholds.ThresholdSet
     run_id: int
@@ -174,7 +168,6 @@ class Verdict:
             "checks": [{"number": i.number, "key": i.key, "phase": phase[i.key], "status": i.status, "note": i.note, "excluded": i.key in gone}
                        for i in self.report.items],
             "excluded": [{"key": e.key, "reason": e.reason, "by": e.by, "at": _iso(e.at)} for e in self.excluded],
-            "open_questions": [{"key": q.key, "scope": q.scope, "subject": q.subject} for q in self.questions if q.status == "ask"],
             "suggestions": [{"check": s.check, "key": s.key, "status": s.status, "action": s.action, "text": render_suggestion(s, language),
                              "params": dict(s.params)} for s in self.suggestions],
             "ideal": {"status": self.ideal.status, "params": None if self.ideal.params is None else dict(self.ideal.params),
@@ -244,18 +237,6 @@ def _report_from(body: Mapping[str, Any]) -> audit.AuditReport:
     return audit.AuditReport(phases, body["verdict"], body.get("oos_to_is"))
 
 
-def _state_dict(state: QuestionState) -> dict[str, Any]:
-    body = dataclasses.asdict(state)
-    body["answered_at"] = None if state.answered_at is None else _iso(state.answered_at)
-    return body
-
-
-def _state_from(body: Mapping[str, Any]) -> QuestionState:
-    data = dict(body)
-    data["answered_at"] = None if data.get("answered_at") is None else _when(data["answered_at"])
-    return QuestionState(**data)
-
-
 def _exclusion_dict(e: Exclusion) -> dict[str, Any]:
     return {"key": e.key, "reason": e.reason, "by": e.by, "at": _iso(e.at)}
 
@@ -287,8 +268,6 @@ def _params_text(params: Mapping[str, Any] | None) -> str:
 def _suggestion_params(rule: ActionRule, item: audit.CheckResult, evidence: audit.AuditEvidence, values: Mapping[str, Any], ideal: Ideal,
                        optimization: Any) -> dict[str, Any]:
     action, note = rule.action, item.note
-    if action == "answer_question":
-        return {"question": QUESTION_OF_CHECK[item.number]}
     if action == "reduce_turnover":
         return {"pct": _first_percent(note, "costs take"), "max": _first_percent(note, "limit is")}
     if action == "beat_chance":
@@ -348,8 +327,8 @@ def _plain(value: Any, language: str) -> Any:
 
 
 def render_suggestion(suggestion: Suggestion, language: str = "en") -> str:
-    """The text of a suggested change in `language`. The name of a question is its text in the catalog; every other parameter is a number or a name."""
-    params = {k: (_say(f"verdict.question.{v}", language) if k == "question" else _plain(v, language)) for k, v in suggestion.params.items()}
+    """The text of a suggested change in `language`; every parameter is a number or a name."""
+    params = {k: _plain(v, language) for k, v in suggestion.params.items()}
     return _say(suggestion.message, language, **params)
 
 
@@ -394,8 +373,8 @@ def _strongest(report: audit.AuditReport, gone: set[str], evidence: audit.AuditE
     return max(found, key=lambda f: f[0])[1] if found else {"key": "verdict.sentence.strongest.none", "params": {}}
 
 
-def build_sentences(report: audit.AuditReport, gone: set[str], verdict: str, states: Sequence[QuestionState], suggestions: Sequence[Suggestion],
-                    evidence: audit.AuditEvidence, values: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+def build_sentences(report: audit.AuditReport, gone: set[str], verdict: str, suggestions: Sequence[Suggestion], evidence: audit.AuditEvidence,
+                    values: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     """What it suggests, what is most solid, and the next step. `suggestions` are the ones of the checks that are still in; the order of gravity is fail, unknown,
     warn and then the number of the check."""
     live = [i for i in report.items if i.key not in gone]
@@ -406,16 +385,12 @@ def build_sentences(report: audit.AuditReport, gone: set[str], verdict: str, sta
     if verdict == "go":
         first = {"key": "verdict.sentence.go", "params": {"n": sum(1 for i in live if i.status != "na")}}
     elif verdict == "needs_evidence":
-        asked = sum(1 for s in states if s.status == "ask" and CHECK_OF_QUESTION[s.key] not in gone)
-        first = ({"key": "verdict.sentence.needs_evidence", "params": {"q": asked, "k": len(of_kind)}} if asked
-                 else {"key": "verdict.sentence.needs_evidence_other", "params": {"k": len(of_kind), "check": main}})
+        first = {"key": "verdict.sentence.needs_evidence", "params": {"k": len(of_kind), "check": main}}
     else:
         first = {"key": f"verdict.sentence.{verdict}", "params": {"k": len(of_kind), "check": main}}
     ordered = sorted((s for s in suggestions if s.key not in gone), key=lambda s: (SEVERITY.index(s.status), s.check))
     if verdict == "go" or not ordered:
         third: dict[str, Any] = {"key": "verdict.sentence.next_go", "params": {}}
-    elif ordered[0].action == "answer_question":
-        third = {"key": "verdict.sentence.next_answer", "params": {}}
     else:
         third = {"key": "verdict.sentence.next", "params": {"action": ordered[0].action, "check": ordered[0].check}}
     return first, _strongest(report, gone, evidence, values), third
@@ -520,20 +495,20 @@ def _verdict(row: Mapping[str, Any], db: Database) -> Verdict:
         int(row["id"]), row["strategy_id"], int(row["strategy_version"]), row["line"], row["verdict"], row["audit_verdict"], _report_from(report_body), gone,
         tuple(json.loads(row["sentences_json"])),                                                                                 # type: ignore[arg-type]
         tuple(Suggestion(s["check"], s["key"], s["status"], s["action"], s["message"], s["params"]) for s in json.loads(row["suggestions_json"])
-              if s["key"] not in hidden), tuple(_state_from(q) for q in context.get("questions", [])),
+              if s["key"] not in hidden),
         Ideal(ideal["status"], ideal.get("params"), ideal.get("plateau_size"), ideal.get("plateau_mean"), ideal.get("run_id"), ideal.get("reason")),
         _threshold_set(db, row["line"], row["thresholds_id"]), int(row["run_id"]), row["walkforward_id"], row["optimize_id"], row["montecarlo_id"],
         _when(row["created_at"]), tuple(context.get("notes", [])), row["cause"], row["parent_id"], row["actor"])
 
 
-def _inputs_hash(identity: Mapping[str, Any], evidence: audit.AuditEvidence, answer_ids: Sequence[int], owner_exclusions: Sequence[Exclusion]) -> str:
-    """The same saved facts, limits, answers and exclusions give the same hash: it names the input of a verdict, not the moment it was made."""
-    body = {**identity, "answer_ids": sorted(answer_ids), "excluded": sorted([e.key, e.reason, e.by] for e in owner_exclusions), "evidence": _evidence_dict(evidence)}
+def _inputs_hash(identity: Mapping[str, Any], evidence: audit.AuditEvidence, owner_exclusions: Sequence[Exclusion]) -> str:
+    """The same saved facts, limits and exclusions give the same hash: it names the input of a verdict, not the moment it was made."""
+    body = {**identity, "excluded": sorted([e.key, e.reason, e.by] for e in owner_exclusions), "evidence": _evidence_dict(evidence)}
     return hashlib.sha256(_json(body).encode("utf-8")).hexdigest()
 
 
 def _insert(db: Database, *, strategy_id: str, version: int, line: str, parent_id: int | None, cause: str, run_ids: Mapping[str, int | None], thresholds_id: int,
-            answer_ids: Sequence[int], excluded: Sequence[Exclusion], evidence: audit.AuditEvidence, report: audit.AuditReport, context: Mapping[str, Any],
+            excluded: Sequence[Exclusion], evidence: audit.AuditEvidence, report: audit.AuditReport, context: Mapping[str, Any],
             sentences: Sequence[Mapping[str, Any]], suggestions: Sequence[Suggestion], ideal: Ideal, inputs_hash: str, actor: str) -> Verdict:
     gone = {e.key for e in excluded}
     final = audit.verdict_for(i.status for i in report.items if i.key not in gone)
@@ -541,7 +516,7 @@ def _insert(db: Database, *, strategy_id: str, version: int, line: str, parent_i
         new_id = u.session.insert("strategy_verdicts", {
             "strategy_id": strategy_id, "strategy_version": version, "line": line, "parent_id": parent_id, "cause": cause, "run_id": run_ids["run"],
             "walkforward_id": run_ids["walkforward"], "optimize_id": run_ids["optimize"], "montecarlo_id": run_ids["montecarlo"], "thresholds_id": thresholds_id,
-            "answer_ids_json": _json(sorted(answer_ids)), "excluded_json": _json([_exclusion_dict(e) for e in excluded]), "evidence_json": _json(_evidence_dict(evidence)),
+            "excluded_json": _json([_exclusion_dict(e) for e in excluded]), "evidence_json": _json(_evidence_dict(evidence)),
             "audit_verdict": report.verdict, "verdict": final, "report_json": _json({**report.to_dict(), "context": dict(context)}),
             "sentences_json": _json(list(sentences)), "suggestions_json": _json([dataclasses.asdict(s) for s in suggestions]),
             "ideal_json": _json(dataclasses.asdict(ideal)), "inputs_hash": inputs_hash, "actor": actor})
@@ -549,25 +524,18 @@ def _insert(db: Database, *, strategy_id: str, version: int, line: str, parent_i
     return _verdict(row, db)                                                                                                   # type: ignore[arg-type]
 
 
-def _system_exclusions(states: Sequence[QuestionState], report: audit.AuditReport, now: datetime) -> list[Exclusion]:
-    """The checks that do not apply: a question that the rules say does not apply to this strategy, or that the owner answered "does not apply". They are taken
-    out only when the check is not already green or not applicable by itself."""
+def _system_exclusions(auto: auto_evidence.Automatic, report: audit.AuditReport, now: datetime) -> list[Exclusion]:
+    """The checks that need a fact the system cannot read (`auto_evidence`) and have no evidence from anywhere else: they are taken out of the verdict so that none
+    of them holds it. The survivorship of a single contract does not apply; the rest have no source."""
     status = {i.key: i.status for i in report.items}
     out: list[Exclusion] = []
-    for question in questions.QUESTIONS:
-        mine = [s for s in states if s.key == question.key]
-        key = CHECK_OF_QUESTION[question.key]
-        if not mine or status.get(key) in (None, "pass", "na"):
+    for number in auto_evidence.FIELD_OF_CHECK:
+        key = KEY_OF_CHECK[number]
+        if status.get(key) != "unknown":
             continue
-        if all(s.status == "na" for s in mine):
-            out.append(Exclusion(key, f"not_applicable:{mine[0].na_reason}", SYSTEM, now))
-        elif all(s.status in ("answered", "na") and (s.status == "na" or s.answer == "na") for s in mine):
-            out.append(Exclusion(key, "owner_said_na", SYSTEM, now))
+        reason = "not_applicable:single_instrument" if key == "survivorship_free" and auto.single_instrument else "not_evaluated:no_source"
+        out.append(Exclusion(key, reason, SYSTEM, now))
     return out
-
-
-def _answer_ids(states: Sequence[QuestionState]) -> list[int]:
-    return sorted({s.answer_id for s in states if s.answer_id is not None})
 
 
 def _oos_total(inputs: evidence_bridge.BridgeInputs) -> float | None:
@@ -576,8 +544,8 @@ def _oos_total(inputs: evidence_bridge.BridgeInputs) -> float | None:
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) else None
 
 
-def _context(states: Sequence[QuestionState], notes: Sequence[str], oos_total: float | None) -> dict[str, Any]:
-    return {"questions": [_state_dict(s) for s in states], "notes": list(notes), "oos_total": oos_total}
+def _context(notes: Sequence[str], oos_total: float | None) -> dict[str, Any]:
+    return {"notes": list(notes), "oos_total": oos_total}
 
 
 # ---- evaluate -----------------------------------------------------------------------------------------------------------------------
@@ -598,11 +566,11 @@ def get(verdict_id: int, *, db: Database | None = None) -> Verdict:
 
 
 def evaluate(strategy_id: str, version: int, *, actor: str, services: Any = None) -> Verdict:
-    """The verdict of a version of a strategy, from its saved run, walk forward, optimization and Monte Carlo, the limits of its line and the answers of the owner.
+    """The verdict of a version of a strategy, from its saved run, walk forward, optimization and Monte Carlo, the limits of its line and what the system reads by itself.
 
     Everything that runs the engine happens first (the neighbors of the parameters, the ideal point and its neighbors), so the evidence bundle that follows counts
     every trial and an evaluation made again over the same saved facts gives the same input hash and the same verdict. The exclusions in force in the last verdict
-    of the version are kept; the ones that come from answers are made again from the answers. Errors keep their module's code: `no_spec`, `no_run`,
+    of the version that the owner made are kept; the ones of the system are made again. Errors keep their module's code: `no_spec`, `no_run`,
     `no_thresholds` (the line has no limits), `bad_input`."""
     actor = _actor(actor)
     services = evidence_bridge.resolve_services(services)
@@ -611,11 +579,11 @@ def evaluate(strategy_id: str, version: int, *, actor: str, services: Any = None
     light = evidence_bridge.gather(strategy_id, version, services=services, bundle=False)
     values = current.values
     config = thresholds.to_config(values)
-    states = questions.states(strategy_id, version, services=services)
+    auto = auto_evidence.read(strategy_id, version, services=services)
     evidence_bridge.neighbor_sharpes(light, spread=float(values["neighbor_spread"]), services=services)
     stage = _ideal_stage1(light, values, config, services)
     inputs = evidence_bridge.gather(strategy_id, version, services=services)
-    evidence = evidence_bridge.build_evidence(inputs, thresholds=values, answers=questions.evidence_fields(states), services=services)
+    evidence = evidence_bridge.build_evidence(inputs, thresholds=values, automatic=auto.fields, services=services)
     from hokma.backtest import walkforward
 
     result = walkforward.load_result(db, inputs.run_id, curve_dir=services.curves())
@@ -624,18 +592,18 @@ def evaluate(strategy_id: str, version: int, *, actor: str, services: Any = None
     before = latest(strategy_id, version, db=db)
     now = datetime.now(timezone.utc)
     owner = [e for e in (() if before is None else before.excluded) if e.by != SYSTEM]
-    excluded = owner + _system_exclusions(states, report, now)
+    excluded = owner + _system_exclusions(auto, report, now)
     gone = {e.key for e in excluded}
     suggestions = build_suggestions(report, evidence, values, ideal, inputs.optimization)
     final = audit.verdict_for(i.status for i in report.items if i.key not in gone)
-    sentences = build_sentences(report, gone, final, states, suggestions, evidence, values)
+    sentences = build_sentences(report, gone, final, suggestions, evidence, values)
     identity = {"strategy_id": strategy_id, "version": version, "run_id": inputs.run_id, "walkforward_id": inputs.walkforward_id, "optimize_id": inputs.optimize_id,
                 "montecarlo_id": inputs.montecarlo_id, "thresholds_id": current.id}
     return _insert(db, strategy_id=strategy_id, version=version, line=inputs.line, parent_id=None, cause="evaluate",
                    run_ids={"run": inputs.run_id, "walkforward": inputs.walkforward_id, "optimize": inputs.optimize_id, "montecarlo": inputs.montecarlo_id},
-                   thresholds_id=current.id, answer_ids=_answer_ids(states), excluded=excluded, evidence=evidence, report=report,
-                   context=_context(states, inputs.notes, _oos_total(inputs)), sentences=sentences, suggestions=suggestions, ideal=ideal,
-                   inputs_hash=_inputs_hash(identity, evidence, _answer_ids(states), owner), actor=actor)
+                   thresholds_id=current.id, excluded=excluded, evidence=evidence, report=report,
+                   context=_context(inputs.notes, _oos_total(inputs)), sentences=sentences, suggestions=suggestions, ideal=ideal,
+                   inputs_hash=_inputs_hash(identity, evidence, owner), actor=actor)
 
 
 # ---- exclude, include and recompute -------------------------------------------------------------------------------------------------
@@ -645,20 +613,19 @@ def _child(db: Database, row: Mapping[str, Any], cause: str, actor: str, exclude
     report_body = json.loads(row["report_json"])
     report, evidence = _report_from(report_body), _evidence_from(json.loads(row["evidence_json"]))
     context = report_body.get("context") or {}
-    states = [_state_from(q) for q in context.get("questions", [])]
     values = _threshold_set(db, row["line"], row["thresholds_id"]).values
     suggestions = [Suggestion(s["check"], s["key"], s["status"], s["action"], s["message"], s["params"]) for s in json.loads(row["suggestions_json"])]
     gone = {e.key for e in excluded}
     final = audit.verdict_for(i.status for i in report.items if i.key not in gone)
-    sentences = build_sentences(report, gone, final, states, suggestions, evidence, values)
+    sentences = build_sentences(report, gone, final, suggestions, evidence, values)
     owner = [e for e in excluded if e.by != SYSTEM]
     identity = {"strategy_id": row["strategy_id"], "version": int(row["strategy_version"]), "run_id": int(row["run_id"]), "walkforward_id": row["walkforward_id"],
                 "optimize_id": row["optimize_id"], "montecarlo_id": row["montecarlo_id"], "thresholds_id": int(row["thresholds_id"])}
     return _insert(db, strategy_id=row["strategy_id"], version=int(row["strategy_version"]), line=row["line"], parent_id=int(row["id"]), cause=cause,
                    run_ids={"run": int(row["run_id"]), "walkforward": row["walkforward_id"], "optimize": row["optimize_id"], "montecarlo": row["montecarlo_id"]},
-                   thresholds_id=int(row["thresholds_id"]), answer_ids=json.loads(row["answer_ids_json"]), excluded=excluded, evidence=evidence, report=report,
-                   context=context, sentences=sentences, suggestions=suggestions, ideal=Ideal(**json.loads(row["ideal_json"])),
-                   inputs_hash=_inputs_hash(identity, evidence, json.loads(row["answer_ids_json"]), owner), actor=actor)
+                   thresholds_id=int(row["thresholds_id"]), excluded=excluded, evidence=evidence, report=report,
+                   context=_context(context.get("notes", []), context.get("oos_total")), sentences=sentences, suggestions=suggestions, ideal=Ideal(**json.loads(row["ideal_json"])),
+                   inputs_hash=_inputs_hash(identity, evidence, owner), actor=actor)
 
 
 def exclude(verdict_id: int, keys: Sequence[str], *, reason: str | None, actor: str, db: Database | None = None) -> Verdict:
@@ -677,8 +644,8 @@ def exclude(verdict_id: int, keys: Sequence[str], *, reason: str | None, actor: 
 
 
 def include(verdict_id: int, keys: Sequence[str], *, actor: str, db: Database | None = None) -> Verdict:
-    """Put checks back. Nothing runs. A check that the system took out because it does not apply cannot be put back from here: change the answer. A check that is
-    not out is `bad_input`."""
+    """Put checks back. Nothing runs. A check that the system took out (it needs a fact the system cannot read, or does not apply) cannot be put back from here. A check
+    that is not out is `bad_input`."""
     actor, keys = _actor(actor), _keys(keys)
     database = db or get_database()
     row = _row(database, verdict_id)
@@ -689,7 +656,7 @@ def include(verdict_id: int, keys: Sequence[str], *, actor: str, db: Database | 
         raise VerdictError("bad_input", f"these checks are not out of the verdict: {', '.join(missing)}")
     automatic = [k for k in keys if by_key[k].by == SYSTEM]
     if automatic:
-        raise VerdictError("bad_input", f"{', '.join(automatic)} do not apply to this strategy: change the answer of the question instead")
+        raise VerdictError("bad_input", f"{', '.join(automatic)} were taken out by the system: they have no evidence to be put back")
     return _child(database, row, "include", actor, [e for e in current if e.key not in keys])
 
 
@@ -706,12 +673,10 @@ def _inputs_of(row: Mapping[str, Any], evidence: audit.AuditEvidence, services: 
                                         row["montecarlo_id"], bool(evidence.uses_regimes), None, optimization, ())
 
 
-def recompute(verdict_id: int, *, cause: Literal["thresholds", "answers"], actor: str, services: Any = None) -> Verdict:
-    """The verdict again with the limits of the line now (`thresholds`) or the answers of the owner now (`answers`), over the evidence that was saved: the audit runs
-    again and no backtest does, except that a new neighbor spread runs the neighbors that the ledger does not have (it can take a while) and the ideal point is
-    judged again with the new limits. The exclusions of the parent stay. When nothing changed the parent comes back."""
-    if cause not in ("thresholds", "answers"):
-        raise VerdictError("bad_input", "cause is thresholds or answers")
+def recompute(verdict_id: int, *, actor: str, services: Any = None) -> Verdict:
+    """The verdict again with the limits of the line now, over the evidence that was saved: the audit runs again and no backtest does, except that a new neighbor
+    spread runs the neighbors that the ledger does not have (it can take a while) and the ideal point is judged again with the new limits. The exclusions of the
+    parent stay. When the limits did not change the parent comes back."""
     actor = _actor(actor)
     services = evidence_bridge.resolve_services(services)
     db = services.database()
@@ -722,50 +687,31 @@ def recompute(verdict_id: int, *, cause: Literal["thresholds", "answers"], actor
     old = _threshold_set(db, row["line"], row["thresholds_id"])
     inputs = _inputs_of(row, evidence, services)
     excluded = [_exclusion_from(e) for e in json.loads(row["excluded_json"])]
-    states = [_state_from(q) for q in context.get("questions", [])]
-    notes = list(context.get("notes", []))
-    answer_ids = json.loads(row["answer_ids_json"])
-    ideal = Ideal(**json.loads(row["ideal_json"]))
-    current = old
-    pending: Ideal | _Pending | None = None
-    if cause == "thresholds":
-        current = thresholds.current(row["line"], db=db)
-        if current.id == old.id:
-            return _verdict(row, db)
-        values = current.values
-        config = thresholds.to_config(values)
-        if values["neighbor_spread"] != old.values["neighbor_spread"]:
-            evidence = dataclasses.replace(evidence, neighbor_sharpes=evidence_bridge.neighbor_sharpes(inputs, spread=float(values["neighbor_spread"]),
-                                                                                                      services=services) or None)
-        edge = None if inputs.optimization is None or not values["edge_warns"] else tuple(inputs.optimization.edge_of_space)
-        evidence = dataclasses.replace(evidence, edge_of_space=edge)
-        pending = _ideal_stage1(inputs, values, config, services)
-    else:
-        values, config = old.values, thresholds.to_config(old.values)
-        states = questions.states(row["strategy_id"], int(row["strategy_version"]), services=services)
-        fields = questions.evidence_fields(states)
-        evidence = dataclasses.replace(evidence, **{name: fields[name] for name in evidence_bridge.ANSWER_FIELDS})
-        answer_ids = _answer_ids(states)
-        if answer_ids == json.loads(row["answer_ids_json"]) and [_state_dict(s) for s in states] == context.get("questions"):
-            return _verdict(row, db)
+    current = thresholds.current(row["line"], db=db)
+    if current.id == old.id:
+        return _verdict(row, db)
+    values = current.values
+    config = thresholds.to_config(values)
+    if values["neighbor_spread"] != old.values["neighbor_spread"]:
+        evidence = dataclasses.replace(evidence, neighbor_sharpes=evidence_bridge.neighbor_sharpes(inputs, spread=float(values["neighbor_spread"]),
+                                                                                                  services=services) or None)
+    edge = None if inputs.optimization is None or not values["edge_warns"] else tuple(inputs.optimization.edge_of_space)
+    evidence = dataclasses.replace(evidence, edge_of_space=edge)
+    pending = _ideal_stage1(inputs, values, config, services)
     from hokma.backtest import walkforward
 
     result = walkforward.load_result(db, int(row["run_id"]), curve_dir=services.curves())
     report = audit.audit(result, evidence_bridge.base_spec(inputs, services=services), evidence, config)
     oos_total = context.get("oos_total")
-    if pending is not None:
-        ideal = _ideal_stage2(pending, report, oos_total, values)
-    now = datetime.now(timezone.utc)
-    if cause == "answers":
-        excluded = [e for e in excluded if e.by != SYSTEM] + _system_exclusions(states, report, now)
+    ideal = _ideal_stage2(pending, report, oos_total, values)
     gone = {e.key for e in excluded}
     suggestions = build_suggestions(report, evidence, values, ideal, inputs.optimization)
     final = audit.verdict_for(i.status for i in report.items if i.key not in gone)
-    sentences = build_sentences(report, gone, final, states, suggestions, evidence, values)
+    sentences = build_sentences(report, gone, final, suggestions, evidence, values)
     identity = {"strategy_id": row["strategy_id"], "version": int(row["strategy_version"]), "run_id": int(row["run_id"]), "walkforward_id": row["walkforward_id"],
                 "optimize_id": row["optimize_id"], "montecarlo_id": row["montecarlo_id"], "thresholds_id": current.id}
-    return _insert(db, strategy_id=row["strategy_id"], version=int(row["strategy_version"]), line=row["line"], parent_id=int(row["id"]), cause=cause,
+    return _insert(db, strategy_id=row["strategy_id"], version=int(row["strategy_version"]), line=row["line"], parent_id=int(row["id"]), cause="thresholds",
                    run_ids={"run": int(row["run_id"]), "walkforward": row["walkforward_id"], "optimize": row["optimize_id"], "montecarlo": row["montecarlo_id"]},
-                   thresholds_id=current.id, answer_ids=answer_ids, excluded=excluded, evidence=evidence, report=report,
-                   context=_context(states, notes, oos_total), sentences=sentences, suggestions=suggestions, ideal=ideal,
-                   inputs_hash=_inputs_hash(identity, evidence, answer_ids, [e for e in excluded if e.by != SYSTEM]), actor=actor)
+                   thresholds_id=current.id, excluded=excluded, evidence=evidence, report=report,
+                   context=_context(context.get("notes", []), oos_total), sentences=sentences, suggestions=suggestions, ideal=ideal,
+                   inputs_hash=_inputs_hash(identity, evidence, [e for e in excluded if e.by != SYSTEM]), actor=actor)

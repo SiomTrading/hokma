@@ -20,7 +20,7 @@ from hokma.backtest import optimize, results, surface, walkforward
 from hokma.core import session
 from hokma.factory import audit
 from hokma.factory import evidence_bridge as eb
-from hokma.factory import library_catalog, questions
+from hokma.factory import library_catalog
 from hokma.factory import thresholds as th
 from hokma.kit import backtest_tools
 from hokma.quant.metrics import montecarlo
@@ -124,8 +124,7 @@ def test_every_route_needs_the_token(client):
 OWNER_CALLS = [
     ("post", "/api/verdict/1/exclude", {"keys": ["pbo"]}),
     ("post", "/api/verdict/1/include", {"keys": ["pbo"]}),
-    ("post", "/api/verdict/1/recompute", {"cause": "answers"}),
-    ("post", "/api/verdict/cross/1/answers", {"answers": [{"key": "survivorship_free", "value": "yes"}]}),
+    ("post", "/api/verdict/1/recompute", None),
     ("put", "/api/verdict/thresholds/DT", {"values": {}}),
     ("post", "/api/verdict/thresholds/DT/restore/1", None),
     ("post", "/api/verdict/thresholds/LP/copy-from/SWC", None),
@@ -140,11 +139,11 @@ OWNER_CALLS = [
 
 @pytest.mark.parametrize("method, path, body", OWNER_CALLS)
 def test_a_route_that_writes_needs_the_confirmation_of_the_owner(client, world, method, path, body):
-    before = (count(world, "strategy_verdicts"), count(world, "audit_answers"), count(world, "audit_threshold_sets"), count(world, "backtest_runs"))
+    before = (count(world, "strategy_verdicts"), count(world, "audit_threshold_sets"), count(world, "backtest_runs"))
     for headers in (TOKEN, {**TOKEN, "X-Hokma-Owner": ""}, {**TOKEN, "X-Hokma-Owner": "f" * 32}, {**TOKEN, "X-Hokma-Owner": "not a nonce"}):
         answer = getattr(client, method)(path, headers=headers, **({} if body is None else {"json": body}))
         error(answer, 403, "owner_confirmation_required")
-    assert (count(world, "strategy_verdicts"), count(world, "audit_answers"), count(world, "audit_threshold_sets"), count(world, "backtest_runs")) == before
+    assert (count(world, "strategy_verdicts"), count(world, "audit_threshold_sets"), count(world, "backtest_runs")) == before
 
 
 # ---- the lists -------------------------------------------------------------------------------------------------------------------------------
@@ -290,44 +289,19 @@ def test_a_check_that_does_not_exist_or_is_not_out_is_bad_input(client):
     latest = get(client, "/api/verdict/cross/1").json()
     error(client.post(f"/api/verdict/{latest['verdict_id']}/exclude", headers=OWNER, json={"keys": ["nothing"]}), 400, "bad_input")
     error(client.post(f"/api/verdict/{latest['verdict_id']}/include", headers=OWNER, json={"keys": ["pbo"]}), 400, "bad_input")
-    error(client.post(f"/api/verdict/{latest['verdict_id']}/recompute", headers=OWNER, json={"cause": "whim"}), 400, "bad_input")
     error(client.post("/api/verdict/999999/exclude", headers=OWNER, json={"keys": ["pbo"]}), 404, "no_verdict")
     assert client.post(f"/api/verdict/{latest['verdict_id']}/exclude", headers=OWNER, json={"keys": []}).status_code == 422
 
 
-# ---- the questions ----------------------------------------------------------------------------------------------------------------------------------------
+# ---- no questions -----------------------------------------------------------------------------------------------------------------------------------------
 
-def test_the_questions_are_listed_even_when_the_bars_cannot_be_read(client, world, monkeypatch):
-    from hokma.backtest.runner import StageError
-
-    def no_bars(spec):
-        raise StageError("data", "no_data", "no contract of NQ has bars in this period")
-
-    monkeypatch.setattr(backtest_tools, "services", lambda: type("NoBars", (), {"database": world.services.database, "curves": world.services.curves, "load": staticmethod(no_bars)})())
-    answer = get(client, "/api/verdict/cross/1/questions")
-    assert answer.status_code == 200, answer.text
-    listed = {q["key"]: q for q in answer.json()}
-    assert listed["gaps_checked"]["status"] == "ask" and listed["gaps_checked"]["suggestion"] is None
-
-
-def test_the_questions_are_read_and_the_answers_are_new_rows_that_the_next_verdict_uses(client, world):
-    asked = get(client, "/api/verdict/cross/1/questions").json()
-    required, _ = interface("QuestionState")
-    assert [q["key"] for q in asked] == [s.key for s in questions.states("cross", 1, services=world.services)] and all(set(required) <= set(q) for q in asked)
-    open_one = next(q for q in asked if q["status"] == "ask")
-    before = count(world, "audit_answers")
-    wrong = client.post("/api/verdict/cross/1/answers", headers=OWNER, json={"answers": [{"key": open_one["key"], "value": "yes"}, {"key": "nothing", "value": "yes"}]})
-    error(wrong, 400, "bad_input")
-    assert count(world, "audit_answers") == before                                                   # nothing was written: every answer is checked first
-    saved = client.post("/api/verdict/cross/1/answers", headers=OWNER, json={"answers": [{"key": open_one["key"], "value": "yes", "note": "checked by hand"}]})
-    assert saved.status_code == 200 and saved.json()["saved"] == 1 and count(world, "audit_answers") > before
-    now = {q["key"]: q for q in saved.json()["questions"]}
-    assert now[open_one["key"]]["status"] == "answered" and now[open_one["key"]]["answer"] == "yes" and now[open_one["key"]]["answer_id"]
-    assert get(client, "/api/verdict/cross/1/questions").json() == saved.json()["questions"]
-    latest = get(client, "/api/verdict/cross/1").json()
-    recomputed = client.post(f"/api/verdict/{latest['verdict_id']}/recompute", headers=OWNER, json={"cause": "answers"})
-    assert recomputed.status_code == 200 and open_one["key"] not in {q["key"] for q in recomputed.json()["open_questions"] if q["subject"] == open_one["subject"]}
-    error(get(client, "/api/verdict/nothing/1/questions"), 404, "no_spec")
+def test_the_optimizer_has_no_route_to_ask_or_answer_a_question(client, world):
+    assert get(client, "/api/verdict/cross/1/questions").status_code == 404
+    assert client.post("/api/verdict/cross/1/answers", headers=OWNER, json={"answers": [{"key": "survivorship_free", "value": "yes"}]}).status_code in (404, 405)
+    body = get(client, "/api/verdict/cross/1").json()
+    assert "open_questions" not in body and not any(c["status"] == "unknown" and not c["excluded"] and c["key"] in
+                                                        ("point_in_time", "survivorship_free", "corporate_actions", "data_gaps", "in_sample_tuning", "holdout_untouched",
+                                                         "impact_modeled", "financing_and_borrow", "capacity") for c in body["checks"])
 
 
 # ---- the limits of the audit -----------------------------------------------------------------------------------------------------------------------------
@@ -369,7 +343,7 @@ def test_new_limits_change_the_verdict_only_when_the_owner_asks_for_the_recalcul
     before = get(client, "/api/verdict/cross/1").json()
     current = th.current("DT", db=world.db)
     assert before["thresholds"]["version"] < current.version                                         # saving the limits did not touch the verdict
-    again = client.post(f"/api/verdict/{before['verdict_id']}/recompute", headers=OWNER, json={"cause": "thresholds"})
+    again = client.post(f"/api/verdict/{before['verdict_id']}/recompute", headers=OWNER)
     assert again.status_code == 200, again.text
     assert again.json()["thresholds"] == {"line": "DT", "version": current.version} and again.json()["verdict_id"] != before["verdict_id"]
 

@@ -2,7 +2,7 @@
 
 `gather` finds the latest saved run, walk forward, optimization and Monte Carlo of a version of a strategy (the same search as
 `walkforward._latest`) and the evidence bundle of H1 that `walkforward.evidence` builds from them. `build_evidence` fills `AuditEvidence` from the
-bundle, the answers of the owner and the limits of the line. Nothing here calculates a statistic: Sharpe, PBO, DSR, the cost in units of Sharpe and
+bundle, what `auto_evidence` reads and the limits of the line. Nothing here calculates a statistic: Sharpe, PBO, DSR, the cost in units of Sharpe and
 the regime label come from `hokma.quant`, `hokma.backtest.walkforward` and `hokma.desks.swo.regime`; what this file adds is the choice of which saved
 series goes to which function (the walk forward of the house is read again with the same function that wrote it, to get its per bar series).
 
@@ -31,7 +31,7 @@ from hokma.backtest import trials
 from hokma.desks.swo.regime import derive_regime
 from hokma.factory import audit
 from hokma.factory import spec as factory_spec
-from hokma.factory.questions import QUESTIONS
+from hokma.factory.auto_evidence import FIELDS as AUTOMATIC_FIELDS
 from hokma.factory.researcher import ResearchError
 from hokma.quant import metrics
 from hokma.quant.errors import BadInput
@@ -45,7 +45,6 @@ if TYPE_CHECKING:
 
 REGIME_FILTERS = ("regime_adx", "regime_vol")
 VALIDATION = {"walk_forward": "walk_forward", "expanding": "walk_forward", "cpcv": "cpcv"}      # walkforward.SCHEMES values -> audit.VALIDATION_SCHEMES
-ANSWER_FIELDS = tuple(q.evidence_field for q in QUESTIONS)
 _CODED = re.compile(r"^[a-z][a-z0-9_]*(:|$)")
 _FINISHED = ("done", "account_blown")
 NEIGHBOR_PROGRESS: ContextVar[Callable[[int, int], None] | None] = ContextVar("hokma_neighbor_progress", default=None)
@@ -453,17 +452,17 @@ def regime_sharpes(inputs: BridgeInputs, *, services: Any = None) -> dict[str, f
 
 # ---- the evidence -------------------------------------------------------------------------------------------------------------------
 
-def build_evidence(inputs: BridgeInputs, *, thresholds: Mapping[str, Any], answers: Mapping[str, bool | None], services: Any = None) -> audit.AuditEvidence:
+def build_evidence(inputs: BridgeInputs, *, thresholds: Mapping[str, Any], automatic: Mapping[str, bool | None], services: Any = None) -> audit.AuditEvidence:
     """The `AuditEvidence` of a version: the fill table of 4.3. What is missing stays None and the audit reads it as unknown. `thresholds` are the values of
-    the set of the line (the neighbor spread and the border switch are read here) and `answers` the fields of `questions.evidence_fields`. `bad_input` when the
+    the set of the line (the neighbor spread and the border switch are read here) and `automatic` the fields of `auto_evidence.read`. `bad_input` when the
     ledger holds no trial of the strategy."""
     from hokma.backtest import walkforward
 
     services = resolve_services(services)
     db = services.database()
-    unknown = sorted(set(answers) - set(ANSWER_FIELDS))
+    unknown = sorted(set(automatic) - set(AUTOMATIC_FIELDS))
     if unknown:
-        raise BridgeError("bad_input", f"unknown answer fields: {', '.join(unknown)}")
+        raise BridgeError("bad_input", f"unknown automatic fields: {', '.join(unknown)}")
     spread = thresholds.get("neighbor_spread")
     if isinstance(spread, bool) or not isinstance(spread, (int, float)):
         raise BridgeError("bad_input", "the thresholds hold no neighbor_spread")
@@ -481,7 +480,7 @@ def build_evidence(inputs: BridgeInputs, *, thresholds: Mapping[str, Any], answe
         scheme = VALIDATION.get(walkforward.SCHEMES.get(saved, "")) if saved is not None else None
     edge = None if inputs.optimization is None or not thresholds.get("edge_warns") else tuple(inputs.optimization.edge_of_space)
     return audit.AuditEvidence(
-        n_trials=trials.count(inputs.strategy_id, db=db), **{name: answers.get(name) for name in ANSWER_FIELDS},
+        n_trials=trials.count(inputs.strategy_id, db=db), **{name: automatic.get(name) for name in AUTOMATIC_FIELDS},
         leak_checked=None if bundle is None else bundle.leakage_free, validation_scheme=scheme,
         multiple_testing_applied=True if bundle is not None and bundle.dsr is not None else None,
         dsr=None if bundle is None else bundle.dsr, pbo=None if bundle is None else bundle.pbo, is_sharpe=sample_in, oos_sharpe=sample_out,

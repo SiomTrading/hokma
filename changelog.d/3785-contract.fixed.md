@@ -1,1 +1,0 @@
-Fixed: a futures contract whose month the root does not list (for example MNQ 01-27: the indices list only March, June, September and December) is refused with its reason before it reaches NinjaTrader. A bare root such as MNQ is worked out as the front contract (on 14 December 2026, MNQ 03-27) or the contract the account already holds (task 3785)

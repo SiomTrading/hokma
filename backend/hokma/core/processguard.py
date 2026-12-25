@@ -49,6 +49,7 @@ ENTRY_POINTS = {
     "scripts.vec_load_smoke": (OWNER_CLI,),            # the developer's scripts of this repository
     "scripts.r1_probe": (OWNER_CLI,),
     "scripts.measure_providers": (OWNER_CLI,),
+    "scripts.bench_optimize_1356": (OWNER_CLI,),
 }
 _PACKAGE = Path(__file__).resolve().parents[1]         # the folder of the package `hokma`
 # A program run by path is told by its exact file, never by a name an agent could copy into its own folder.
@@ -56,7 +57,7 @@ _PROGRAMS = {
     str(_PACKAGE / "kit" / "trash_mcp.py"): "hokma.kit.trash_mcp",
     str(_PACKAGE / "core" / "nativeprobe.py"): "hokma.core.nativeprobe",
     **{str(_PACKAGE.parents[1] / "scripts" / f"{name}.py"): f"scripts.{name}"
-       for name in ("vec_load_smoke", "r1_probe", "measure_providers")},
+       for name in ("vec_load_smoke", "r1_probe", "measure_providers", "bench_optimize_1356")},
 }
 
 

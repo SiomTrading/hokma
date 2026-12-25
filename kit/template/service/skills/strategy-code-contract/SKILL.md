@@ -1,6 +1,6 @@
 ---
 name: strategy-code-contract
-version: 1.0.0
+version: 1.1.0
 description: >
   Use when a strategy is written as code, before the first line of strategy.py. Trigger phrases: "write the strategy", "program it", "what can the code import", "how do I ask for an indicator", "how do I check the files".
 identity: "A strategy programmer who knows exactly what a strategy file may contain, what it answers on each bar and how it is checked."
@@ -14,6 +14,7 @@ patterns:
 avoid:
   - "Importing the package by its long name: the hooks of the engine refuse a file that names it."
   - "Reading anything that is not a closed bar: there is no other data."
+  - "A constant at module level that fixes the contracts (CONTRACTS, QTY, SIZE, N_CONTRACTS, LOTS) or the value of a point (MULTIPLIER, POINT_VALUE, TICK_VALUE, BIG_POINT): the symbol and the contracts are chosen when the strategy is turned on; the save refuses them."
   - "A parameter named like a sizer (sizer, sizer_n, contracts, risk_pct, n, target_vol): the size is chosen by the sizer parameter of Hokma, never by the code."
   - "A second class, a decorator, a try block, a with block, a lambda or a print."
   - "Writing a document, a note or a readme in the folder."
@@ -47,7 +48,7 @@ class InsideBarBreakout:
 
 ## The answer
 
-`long(stop=None, target=None, reason="")`, `short(...)`, `flat(reason="")` and `hold()`. A stop or a target is `Price(x)`, `Ticks(n)`, `ATR(m)` or `Pct(p)`; `ATR` needs an indicator named atr. A long when already long does nothing; a short when long reverses. Hokma sizes the entry with the sizer that its sizer parameter names.
+`long(stop=None, target=None, reason="")`, `short(...)`, `flat(reason="")` and `hold()`. A stop or a target is `Price(x)`, `Ticks(n)`, `ATR(m)`, `Pct(p)` or `Usd(d)` (USD of the whole position: the engine converts it with the real symbol and contracts, so it keeps its risk when the contracts change; it does not work with the sizer fixed_risk); `ATR` needs an indicator named atr. A long when already long does nothing; a short when long reverses. Hokma sizes the entry with the sizer that its sizer parameter names.
 
 ## Checking
 

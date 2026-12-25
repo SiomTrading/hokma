@@ -293,7 +293,7 @@ def test_suggestions_are_by_line_none_is_active_and_a_dismissed_one_stays_hidden
     shown = desk_rules.view(desk["id"], desks_db)
     ids = [s["id"] for s in shown["suggested"]]
     assert ids == ["s_size_premium", "s_daily_loss", "s_events"] + [f"s_i{n}" for n in range(1, 7)] and shown["active"] == []
-    assert {c["id"] for c in shown["catalog"]} == {"size_premium", "position_value", "daily_loss", "drawdown", "cooldown", "events"}
+    assert {c["id"] for c in shown["catalog"]} == {"size_premium", "position_value", "daily_loss", "drawdown", "cooldown", "events", "no_trade_days"}
     desk_rules.dismiss(desk["id"], "s_daily_loss", OWNER, desks_db)
     desk_rules.set_control(desk["id"], "size_premium", 500, OWNER, source="suggested", mode="restriction", db=desks_db)
     desk_rules.add_instruction(desk["id"], "Look at the open interest", OWNER, source="suggested", suggested_id="s_i1", db=desks_db)

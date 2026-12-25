@@ -47,7 +47,11 @@ METHODS = ("grid", "tpe", "refine")
 OBJECTIVES = ("net_pnl", "mtm_pnl", "sharpe")
 MANY_TRIALS = 300                              # B-28: above this many configurations the warning `many_trials` is raised
 DEFAULT_TOP_K = 20
+TPE_BATCH = 8                                  # SPEC-051 R11: the TPE asks this many points before it is told any answer. Fixed, never the number of cores: the same seed gives the same points on any machine
 REFINE_STEPS = 50
+COARSE_LIMIT = 400                             # SPEC-051 R14: a grid with more valid points than this is searched in two stages
+FINE_SEEDS = 5                                 # the best points of the coarse stage that the fine stage opens up
+MIN_RANK_CORRELATION = 0.5                     # SPEC-051 R8: under this the fast sweep and the engine disagree on the order of the best points
 MAX_AXES = 16
 MAX_OBJECTIVE_NAME = 40
 UNLEARNABLE = -1e12                            # what the sampler is told about a point that is invalid or failed: far below any objective
@@ -249,6 +253,8 @@ class ParamSpace:
             raise BadSpace("the space is empty: it needs at least one parameter")
         if len(set(names)) != len(names) or len(names) > MAX_AXES:
             raise BadSpace(f"a parameter appears twice or there are more than {MAX_AXES}")
+        if {"sizer", "sizer_n"} & set(names):
+            raise BadSpace("bad_grid: the contracts are fixed for a whole optimization")           # SPEC-050 R22: the contracts are chosen when the strategy is turned on, never searched
         for c in self.constraints:
             if c.left not in names or (isinstance(c.right, str) and c.right not in names):
                 raise BadSpace(f"constraint {c.left} {c.op} {c.right}: it names a parameter that is not in the space")
@@ -404,14 +410,75 @@ def _evaluate_point(score: Score, point: Mapping[str, Any]) -> tuple[float | Non
     return value, run_id, error
 
 
-def grid_workers() -> int:
-    """How many points of a grid run at once: `HOKMA_GRID_WORKERS`, else the cores that are left after one (at most 4); 1 where processes cannot be started at all."""
+def grid_workers(n_bars: int | None = None) -> int:
+    """How many points run at once: `HOKMA_GRID_WORKERS` when it is set, else every core but one that the memory allows (SPEC-051 R9: no fixed top). With `n_bars` the processes are the most that
+    keep `memory_estimate_mb` under the memory that the machine has free (`_memory_limit_mb`), at least 1; without it only the cores count. 1 where processes cannot be started at all."""
     if gridpool.start_method() is None:
         return 1
     raw = os.environ.get("HOKMA_GRID_WORKERS", "").strip()
     if raw.isdigit() and int(raw) >= 1:
         return int(raw)
-    return max(1, min(4, (os.cpu_count() or 2) - 1))
+    cores = max(1, (os.cpu_count() or 2) - 1)
+    if n_bars is None:
+        return cores
+    room = _memory_limit_mb()
+    while cores > 1 and memory_estimate_mb(n_bars, cores) > room:
+        cores -= 1
+    return cores
+
+
+@dataclass(frozen=True)
+class TwoStage:
+    """The plan of a grid of more than `COARSE_LIMIT` points (SPEC-051 R14): the coarse points of stage 1, the step `step` of the sampling, the most that stage 2 can add and the points of the whole grid."""
+    step: int
+    coarse: tuple[dict[str, Any], ...]
+    max_fine: int
+    total: int
+
+    @property
+    def needed(self) -> int:
+        return len(self.coarse) + self.max_fine
+
+
+def _axis_index(space: ParamSpace) -> dict[str, dict[Any, int]]:
+    return {a.name: {v: i for i, v in enumerate(a.values)} for a in space.axes}
+
+
+def two_stage_plan(space: ParamSpace, points: Sequence[dict[str, Any]]) -> TwoStage | None:
+    """None when the grid has `COARSE_LIMIT` valid points or fewer (it runs whole, as always). Otherwise stage 1: every numeric axis sampled each `s` values, the first and the last always in, `s` the least
+    whole number that leaves the valid points at `COARSE_LIMIT` or fewer; the axes of choices go whole. A grid with no numeric axis has nothing to sample and runs whole."""
+    if len(points) <= COARSE_LIMIT:
+        return None
+    numeric = [a for a in space.axes if a.kind != "choice" and len(a.values) > 1]
+    if not numeric:
+        return None
+    index = _axis_index(space)
+    longest = max(len(a.values) for a in numeric)
+    for step in range(1, longest + 1):
+        keep = {a.name: set(range(0, len(a.values), step)) | {len(a.values) - 1} for a in numeric}
+        coarse = tuple(p for p in points if all(index[name][p[name]] in kept for name, kept in keep.items()))
+        if len(coarse) <= COARSE_LIMIT or step == longest:
+            break
+    box = 1
+    for a in numeric:
+        box *= min(len(a.values), 2 * step + 1)
+    return TwoStage(step, coarse, max(0, min(len(points) - len(coarse), FINE_SEEDS * box)), len(points))
+
+
+def fine_points(space: ParamSpace, points: Sequence[dict[str, Any]], seeds: Sequence[Mapping[str, Any]], step: int, done: set[tuple[Any, ...]]) -> list[dict[str, Any]]:
+    """Stage 2 (SPEC-051 R14): around each seed, every point whose numeric values are within `step` positions of the seed's on the original grid and whose choices are the seed's. In the order of the seeds
+    (the best first), then of the grid; a point already tried, or found by an earlier seed, is not repeated."""
+    index = _axis_index(space)
+    seen, out = set(done), []
+    for seed in seeds:
+        for p in points:
+            key = space.key(p)
+            if key in seen:
+                continue
+            if all(p[a.name] == seed[a.name] if a.kind == "choice" else abs(index[a.name][p[a.name]] - index[a.name][seed[a.name]]) <= step for a in space.axes):
+                seen.add(key)
+                out.append(p)
+    return out
 
 
 class _Book:
@@ -472,6 +539,32 @@ class _Book:
         for p in todo[done:]:
             self.run(p, score)
 
+    def run_batch(self, points: Sequence[Mapping[str, Any]], score: Score, workers: int, recipe: gridpool.Recipe | None = None, *,
+                  fast: Callable[[Sequence[Mapping[str, Any]]], Sequence[float | None]] | None = None) -> list[Trial]:
+        """A batch of points scored together (SPEC-051 R11, R12): the new ones run at once through `run_many` (or in ONE call of `fast` when this book is the fast stage, with no processes), and
+        the trials come back in the order of `points`, a repeat answered from the cache. The ledger gets each new point once, in the order of the batch, so the result does not depend on the processes."""
+        new: list[Mapping[str, Any]] = []
+        seen: set[tuple[Any, ...]] = set()
+        for p in points:
+            key = self.space.key(p)
+            if key not in self.cache and key not in seen:
+                seen.add(key)
+                new.append(p)
+        if new and fast is not None:
+            scores = dict(zip((self.space.key(p) for p in new), fast(new)))
+            self.run_many(new, lambda p: scores[self.space.key(p)], 1, None)
+        elif new:
+            self.run_many(new, score, workers, recipe)
+        out: list[Trial] = []
+        for p in points:
+            key = self.space.key(p)
+            if key in seen:
+                seen.discard(key)                           # the first time a new point shows up is its run; any later one is a repeat
+            else:
+                self.hits += 1
+            out.append(self.cache[key])
+        return out
+
     def _record(self, point: dict[str, Any], key: tuple[Any, ...], value: float | None, run_id: int | None, error: str | None) -> Trial:
         trial = Trial(point, "failed" if error else "done", value, run_id, self.source, error)
         if run_id is None:                                  # an evaluation that names its run came through `runner.run`, which already recorded this trial
@@ -524,26 +617,31 @@ class OptimizationResult:
 # --------------------------------------------------------------------------------------------------------------
 # The three searches
 # --------------------------------------------------------------------------------------------------------------
-def _tpe(space: ParamSpace, book: _Book, score: Score, n_trials: int, seed: int) -> int:
-    """TPE with a seed: `n_trials` proposals. A repeated point is a cache hit that still counts as a proposal. Returns the points that the
+def _tpe(space: ParamSpace, book: _Book, score: Score, n_trials: int, seed: int, workers: int = 1, recipe: gridpool.Recipe | None = None, *,
+         fast: Callable[[Sequence[Mapping[str, Any]]], Sequence[float | None]] | None = None) -> int:
+    """TPE with a seed: `n_trials` proposals, asked in batches of `TPE_BATCH` and run together (SPEC-051 R11: in processes, or in one call of the fast sweep). A repeated point is a cache hit that
+    still counts as a proposal. The sampler is told the answers of a batch in the order it asked them, so the points are the same with one process and with many. Returns the points that the
     constraints rejected before running (the sampler is told they are bad so it learns to avoid them)."""
     axes = [_lib.SearchAxis(a.name, a.kind, a.low, a.values[-1] if a.kind != "choice" else None, a.step, a.choices) for a in space.axes]   # the last value of a lattice may be below high
     search = _lib.TpeSearch(axes, seed)
     proposals = attempts = rejected = 0
     while proposals < n_trials and attempts < 20 * n_trials:
-        attempts += 1
-        point = search.ask()
-        if not space.valid(point):
-            rejected += 1
-            search.tell(UNLEARNABLE)
-            continue
-        trial = book.run(point, score)
-        proposals += 1
-        search.tell(UNLEARNABLE if trial.objective is None else trial.objective)
+        asked = search.ask_batch(min(TPE_BATCH, n_trials - proposals))
+        attempts += len(asked)
+        valid = [p for p in asked if space.valid(p)]
+        rejected += len(asked) - len(valid)
+        trials = iter(book.run_batch(valid, score, workers, recipe, fast=fast))
+        proposals += len(valid)
+        search.tell_batch([_value_of(next(trials)) if space.valid(p) else UNLEARNABLE for p in asked])
     return rejected
 
 
-def _refine(space: ParamSpace, book: _Book, score: Score, n_trials: int, steps: int) -> None:
+def _value_of(trial: Trial) -> float:
+    return UNLEARNABLE if trial.objective is None else trial.objective
+
+
+def _refine(space: ParamSpace, book: _Book, score: Score, n_trials: int, steps: int, workers: int = 1, recipe: gridpool.Recipe | None = None, *,
+            fast: Callable[[Sequence[Mapping[str, Any]]], Sequence[float | None]] | None = None) -> None:
     """A coarse grid, then moves around the best point: each step tries the neighbours one stride away along each axis, moves to the best one
     if it improves and halves the stride when none does. It stops at stride one with no improvement, at `steps` or at `n_trials` points."""
     limits.check_param("refine_steps", steps)
@@ -567,17 +665,29 @@ def _refine(space: ParamSpace, book: _Book, score: Score, n_trials: int, steps: 
     def point(idx: Sequence[int]) -> dict[str, Any]:
         return {a.name: a.values[idx[i]] for i, a in enumerate(axes)}
 
-    def evaluate(idx: tuple[int, ...]) -> Trial | None:
-        p = point(idx)
-        if not space.valid(p):
-            return None
-        if book.known(p) is None and len(book.trials) >= n_trials:
-            return None
-        at[space.key(p)] = idx
-        return book.run(p, score)
+    def evaluate_all(indexes: Sequence[tuple[int, ...]]) -> list[Trial | None]:
+        """The trials of these points, in this order, run together (SPEC-051 R12). A point that is not valid, or that the budget leaves out, is None; the budget leaves points out in the
+        order of the list, as one by one would have done."""
+        chosen: list[tuple[int, ...]] = []
+        seen: set[tuple[Any, ...]] = set()
+        room = n_trials - len(book.trials)
+        for idx in indexes:
+            p = point(idx)
+            if not space.valid(p):
+                continue
+            key = space.key(p)
+            if book.known(p) is None and key not in seen:
+                if room <= 0:
+                    continue
+                room -= 1
+            seen.add(key)
+            chosen.append(idx)
+        for idx in chosen:
+            at[space.key(point(idx))] = idx
+        got = dict(zip((space.key(point(i)) for i in chosen), book.run_batch([point(i) for i in chosen], score, workers, recipe, fast=fast))) if chosen else {}
+        return [got.get(space.key(point(i))) if space.valid(point(i)) else None for i in indexes]
 
-    for idx in itertools.product(*marks):
-        evaluate(idx)
+    evaluate_all(list(itertools.product(*marks)))
     best = book.best()
     if best is None:
         return
@@ -585,14 +695,14 @@ def _refine(space: ParamSpace, book: _Book, score: Score, n_trials: int, steps: 
     stride = max([max(1, (sizes[i] - 1) // (per - 1 if per > 1 else 2)) for i in numeric], default=1)
     for _ in range(steps):
         found: tuple[tuple[int, ...], float] | None = None
+        neighbours: list[tuple[int, ...]] = []
         for i, a in enumerate(axes):
             moves = [j for j in range(sizes[i]) if j != here[i]] if a.kind == "choice" else \
                 sorted({min(max(here[i] + d, 0), sizes[i] - 1) for d in (-stride, stride)} - {here[i]})
-            for j in moves:
-                idx = here[:i] + (j,) + here[i + 1:]
-                trial = evaluate(idx)
-                if trial is not None and trial.objective is not None and trial.objective > (found[1] if found else value):
-                    found = (idx, trial.objective)
+            neighbours += [here[:i] + (j,) + here[i + 1:] for j in moves]
+        for idx, trial in zip(neighbours, evaluate_all(neighbours)):                  # the same order as one by one: the first of the equal ones wins
+            if trial is not None and trial.objective is not None and trial.objective > (found[1] if found else value):
+                found = (idx, trial.objective)
         if found is not None:
             here, value = found
         elif stride == 1:
@@ -619,7 +729,8 @@ def inert_axes(space: ParamSpace, trials: Sequence[Trial]) -> tuple[str, ...]:
 
 def search(spec: BacktestSpec, space: ParamSpace, *, method: Literal["grid", "tpe", "refine"], n_trials: int, objective: str, evaluate: Score,
            presweep: bool = True, fast: Callable[[Sequence[Mapping[str, Any]]], Sequence[float | None]] | None = None,
-           hypothesis_id: str | None = None, ledger: Ledger | None = None, top_k: int = DEFAULT_TOP_K, steps: int = REFINE_STEPS, workers: int = 1, recipe: gridpool.Recipe | None = None) -> OptimizationResult:
+           hypothesis_id: str | None = None, ledger: Ledger | None = None, top_k: int = DEFAULT_TOP_K, steps: int = REFINE_STEPS, workers: int = 1, recipe: gridpool.Recipe | None = None,
+           presweep_reason: str | None = None) -> OptimizationResult:
     """Search `space` for the best `objective` (maximized). `evaluate(params)` is one engine run; `fast(points)` is the pre-sweep, one score per
     point. With the pre-sweep, the search runs on the fast scores and the `top_k` best points are confirmed with `evaluate`. A grid needs
     `n_trials` of at least its number of valid points: a grid is never cut short without saying so."""
@@ -634,7 +745,10 @@ def search(spec: BacktestSpec, space: ParamSpace, *, method: Literal["grid", "tp
     ledger = resolve_ledger(ledger)
     hypothesis = hypothesis_id or spec.strategy_id
     points = space.combinations() if method == "grid" else None
-    if points is not None and len(points) > n:
+    stage = two_stage_plan(space, points) if points is not None else None
+    if stage is not None and stage.needed > n:
+        raise BudgetTooSmall(f"budget_too_small: the two stage search of {len(points)} valid points needs {stage.needed} (the coarse stage of {len(stage.coarse)} and up to {stage.max_fine} of the fine one) and n_trials is {n}")
+    if points is not None and stage is None and len(points) > n:
         raise BudgetTooSmall(f"budget_too_small: the grid has {len(points)} valid points and n_trials is {n}")
     use_fast = bool(presweep and fast is not None)
     from hokma.backtest import runlog
@@ -643,42 +757,79 @@ def search(spec: BacktestSpec, space: ParamSpace, *, method: Literal["grid", "tp
     with _LIVE_LOCK:
         opened = _LIVE.get(run_key)
         if opened is not None and opened["strategy"] == spec.strategy_id:       # opened when the request arrived: it keeps its start time and a stop that was already asked
-            opened.update(done=0, total=len(points) if points is not None else n)
+            opened.update(done=0, total=(stage.needed if stage is not None else len(points)) if points is not None else n)
         else:
-            _LIVE[run_key] = {"id": run_key, "strategy": spec.strategy_id, "done": 0, "total": len(points) if points is not None else n, "started": time.monotonic(), "cancel": False}
+            _LIVE[run_key] = {"id": run_key, "strategy": spec.strategy_id, "done": 0, "total": (stage.needed if stage is not None else len(points)) if points is not None else n, "started": time.monotonic(), "cancel": False}
     key_token = _RUN_KEY.set(run_key)
 
-    total_points = len(points) if points is not None else n
+    total_points = (stage.needed if stage is not None else len(points)) if points is not None else n
     procs = max(1, workers) if gridpool.usable(gridpool.start_method(), recipe) else 1
-    runlog.add(*_t("backtest.log.optimization_start", method=method, strategy=spec.strategy_id, points=total_points, objective=objective, procs=procs))
+    runlog.add(*_t("backtest.log.optimization_start", method=method, strategy=spec.strategy_id, points=total_points, objective=objective, procs=procs, cores=os.cpu_count() or 1))
     try:
         return _search(spec, space, method=method, n=n, objective=objective, evaluate=evaluate, presweep=presweep, fast=fast, hypothesis=hypothesis, ledger=ledger,
-                       top_k=top_k, steps=steps, points=points, use_fast=use_fast, workers=workers, recipe=recipe)
+                       top_k=top_k, steps=steps, points=points, use_fast=use_fast, workers=workers, recipe=recipe, presweep_reason=presweep_reason, stage=stage)
     finally:
         _RUN_KEY.reset(key_token)
         with _LIVE_LOCK:
             _LIVE.pop(run_key, None)
 
 
+def _score_stage(space: ParamSpace, book: _Book, points: Sequence[dict[str, Any]], evaluate: Score,
+                 fast: Callable[[Sequence[Mapping[str, Any]]], Sequence[float | None]] | None, workers: int, recipe: gridpool.Recipe | None) -> None:
+    """One stage of the two stage grid (SPEC-051 R14): the points scored together, by the fast sweep in one call when there is one (the numbers are in memory: no processes), by the engine otherwise."""
+    if not points:
+        return
+    if fast is None:
+        book.run_many(points, evaluate, workers, recipe)
+        return
+    scores = dict(zip((space.key(p) for p in points), fast(points)))
+    book.run_many(points, lambda p: scores[space.key(p)], 1, None)
+
+
+def _presweep_agreement(space: ParamSpace, ranked: Sequence[Trial], confirmed: Sequence[Trial]) -> float | None:
+    """SPEC-051 R8: the rank correlation between the fast score and the engine score of the confirmed points, or None when it cannot be told (fewer than two confirmed, or no spread in one of the scores)."""
+    from hokma.backtest import sweep
+
+    fast_of = {space.key(t.params): t.objective for t in ranked}
+    pairs = [(fast_of[space.key(t.params)], t.objective) for t in confirmed if t.objective is not None and fast_of.get(space.key(t.params)) is not None]
+    if len(pairs) < 2:
+        return None
+    try:
+        return sweep.rank_correlation([a for a, _b in pairs], [b for _a, b in pairs])
+    except SpecError:
+        return None
+
+
 def _search(spec: BacktestSpec, space: ParamSpace, *, method: str, n: int, objective: str, evaluate: Score, presweep: bool, fast: Callable[[Sequence[Mapping[str, Any]]], Sequence[float | None]] | None,
             hypothesis: str, ledger: Ledger, top_k: int, steps: int, points: list[dict[str, Any]] | None, use_fast: bool, workers: int,
-            recipe: gridpool.Recipe | None = None) -> OptimizationResult:
-    warnings: list[str] = [] if use_fast or not presweep else ["presweep_not_available"]
+            recipe: gridpool.Recipe | None = None, presweep_reason: str | None = None, stage: TwoStage | None = None) -> OptimizationResult:
+    warnings: list[str] = [] if use_fast or not presweep else [f"presweep_not_available:{presweep_reason}" if presweep_reason else "presweep_not_available"]
     first = _Book(ledger, space, spec.strategy_id, hypothesis, "fast" if use_fast else "engine")
     score: Score = evaluate
     if use_fast:
         if points is not None:
-            scores = dict(zip((space.key(p) for p in points), fast(points)))
-            score = lambda p: scores[space.key(p)]                                # noqa: E731 - the batch was scored once, in one pass
+            if stage is None:
+                scores = dict(zip((space.key(p) for p in points), fast(points)))
+                score = lambda p: scores[space.key(p)]                            # noqa: E731 - the batch was scored once, in one pass
         else:
             score = lambda p: fast([p])[0]                                         # noqa: E731
     rejected = 0
-    if method == "grid":
+    if method == "grid" and stage is not None:
+        coarse = [dict(p) for p in stage.coarse]
+        _score_stage(space, first, coarse, evaluate, fast if use_fast else None, workers, recipe)
+        seeds = [t.params for t in sorted((t for t in first.trials if t.objective is not None), key=lambda t: -t.objective)[:FINE_SEEDS]]   # stable: ties keep the grid order
+        fine = fine_points(space, points, seeds, stage.step, {space.key(p) for p in coarse})
+        _score_stage(space, first, fine, evaluate, fast if use_fast else None, workers, recipe)
+        warnings.append(f"two_stage:{len(coarse)}/{len(fine)}/{stage.total}")
+        from hokma.backtest import runlog
+
+        runlog.add(*_t("backtest.log.two_stage", coarse=len(coarse), fine=len(fine), total=stage.total, step=stage.step))
+    elif method == "grid":
         first.run_many(points, score, 1 if use_fast else workers, recipe)          # the fast scores of a batch are numbers already: only engine runs go to processes
     elif method == "tpe":
-        rejected = _tpe(space, first, score, n, spec.seed)
+        rejected = _tpe(space, first, evaluate, n, spec.seed, workers, recipe, fast=fast if use_fast else None)
     else:
-        _refine(space, first, score, n, steps)
+        _refine(space, first, evaluate, n, steps, workers, recipe, fast=fast if use_fast else None)
     trials = list(first.trials)
     hits = first.hits
     official = first
@@ -689,11 +840,14 @@ def _search(spec: BacktestSpec, space: ParamSpace, *, method: str, n: int, objec
         from hokma.backtest import runlog
 
         runlog.add(*_t("backtest.log.confirm_best", count=len(ranked)))
-        for t in ranked:
-            official.run(t.params, evaluate)
+        official.run_many([t.params for t in ranked], evaluate, workers, recipe)          # SPEC-051 R10: the confirmations run together, recorded in the order of the ranking
         trials += official.trials
         hits += official.hits
         warnings.append(f"presweep_top_k:{len(ranked)}")
+        agreement = _presweep_agreement(space, ranked, official.trials)
+        if agreement is not None and agreement < MIN_RANK_CORRELATION:                # R8: it tells, it never stops the search
+            warnings.append(f"presweep_disagrees:{agreement:.2f}")
+            runlog.add(*_t("backtest.log.presweep_disagrees", value=f"{agreement:.2f}", limit=MIN_RANK_CORRELATION), level="warn")
     best = official.best()
     warnings += trial_warning(len(first.trials))
     if rejected:
@@ -884,25 +1038,78 @@ def sweep_points(spec: BacktestSpec, services: Any, data: Any, points: Sequence[
     return sweep.signal_sweep(bars, builder, list(points), costs, per_bar=per_bar), failed
 
 
-def fast_scorer(spec: BacktestSpec, services: Any, data: Any, objective: str) -> Callable[[Sequence[Mapping[str, Any]]], Sequence[float | None]] | None:
-    """The pre-sweep of a strategy: its signal vector for each point (`runner.wish_signals`, the decisions of the strategy with no engine) filled
-    in one pass by `sweep`. None when it cannot stand for the engine run: the objective is a Sharpe, or the strategy uses stops or targets, or does not
-    build. A point whose strategy fails scores None, which the search records as a failed trial."""
+@dataclass(frozen=True)
+class FastPlan:
+    """The answer of `fast_plan`: the fast scorer, or None and why there is none (one of `sweep.UNSUPPORTED`, None when it is not a matter of the strategy)."""
+    fast: Callable[[Sequence[Mapping[str, Any]]], Sequence[float | None]] | None
+    reason: str | None = None
+
+
+def fast_plan(spec: BacktestSpec, services: Any, data: Any, objective: str, workers: int = 1) -> FastPlan:
+    """The pre-sweep of a strategy and, when it cannot stand for the engine, the reason (SPEC-051 R4, R5). A strategy WITHOUT protective orders gives a signal vector (`runner.wish_signals`) that `sweep`
+    fills in one pass. A strategy WITH stop and target gives its orders (`runner.wish_orders`) that `sweep.protective_sweep` fills under the fill model of the engine, the one of NinjaTrader 8. No
+    pre-sweep for a Sharpe objective, nor for a strategy that uses what the sweep does not simulate (a stop that moves, limit entries, partial exits, several legs): the reason says which, and the
+    engine runs every point. The strategy of the spec is tried once here, over the data, to know it before the search starts. A point whose strategy fails scores None, which the search records as
+    a failed trial."""
+    from hokma.backtest import runner, sweep
     from hokma.backtest.runner import StageError
 
     metric = FAST_METRIC.get(objective)
     if metric is None:
-        return None
+        return FastPlan(None, "sharpe_objective")
     try:
-        if services.driver(spec, data).protective_orders:
-            return None
+        protective = services.driver(spec, data).protective_orders
     except StageError:
-        return None
+        return FastPlan(None)
+    if not protective:
+        def fast(points: Sequence[Mapping[str, Any]]) -> Sequence[float | None]:
+            swept, failed = sweep_points(spec, services, data, points)
+            return [None if i in failed else float(v) for i, v in enumerate(swept.scores(metric))]
+        return FastPlan(fast)
+    bars, sheet = data.bars, data.sheet
+    px = sweep.arrays(bars)
+    costs = sweep.sweep_costs(spec.costs, tick_size=sheet.tick_size, multiplier=sheet.multiplier, price=bars[0].open, asset_type=sheet.asset_type)
 
-    def fast(points: Sequence[Mapping[str, Any]]) -> Sequence[float | None]:
-        swept, failed = sweep_points(spec, services, data, points)
-        return [None if i in failed else float(v) for i, v in enumerate(swept.scores(metric))]
-    return fast
+    def one(params: Mapping[str, Any]) -> float:
+        wish = runner.wish_orders(services.driver(spec, data, params), px)
+        return float(sweep.protective_sweep(px, wish, costs).scores(metric)[0])
+
+    try:
+        one({})                                                                         # the strategy of the spec, once: the reason is known before the search starts
+    except sweep.Unsupported as why:
+        return FastPlan(None, why.reason)
+    except (StageError, SpecError):
+        return FastPlan(None)
+
+    def safe(point: Mapping[str, Any]) -> float | None:
+        try:
+            return one(point)
+        except (StageError, SpecError):                                                 # also a point that uses what the sweep cannot simulate: it scores None
+            return None
+
+    def fast_protective(points: Sequence[Mapping[str, Any]]) -> Sequence[float | None]:
+        method = gridpool.start_method()
+        if workers > 1 and len(points) > 1 and method == "fork":                        # a point is seconds of Python: they go to the processes of the grid (fork: the bars and the strategy are inherited)
+            out: list[float | None] = []
+            stream = gridpool.answers([dict(p) for p in points], score=lambda p: safe(p), recipe=None, workers=workers, method=method,
+                                      check=lambda: _checkpoint(spec.strategy_id))
+            try:
+                for answer in stream:
+                    if answer[0] == "crash":
+                        raise RuntimeError(answer[1])
+                    out.append(answer[1])
+                return out
+            except gridpool.PoolFailed:
+                out = []                                                                # the processes do not start here: the points run in this one
+            finally:
+                stream.close()
+        return [safe(p) for p in points]
+    return FastPlan(fast_protective)
+
+
+def fast_scorer(spec: BacktestSpec, services: Any, data: Any, objective: str) -> Callable[[Sequence[Mapping[str, Any]]], Sequence[float | None]] | None:
+    """The pre-sweep of `fast_plan` without the reason."""
+    return fast_plan(spec, services, data, objective).fast
 
 
 def optimize(spec: BacktestSpec, space: ParamSpace, *, method: Literal["grid", "tpe", "refine"], n_trials: int, objective: str, presweep: bool = True,
@@ -924,8 +1131,9 @@ def optimize(spec: BacktestSpec, space: ParamSpace, *, method: Literal["grid", "
     db = services.database()
     data = services.load(spec)
     evaluate = engine_evaluator(spec, lambda params: services.driver(spec, data, params), data.bars, objective)
-    fast = fast_scorer(spec, services, data, objective) if presweep else None
-    workers = grid_workers()
+    workers = grid_workers(len(data.bars))
+    plan = fast_plan(spec, services, data, objective, workers) if presweep else FastPlan(None)
+    fast = plan.fast
     recipe = None if services_kind is None else gridpool.Recipe("engine_score", (json.dumps(spec.canonical(), default=str), objective, services_kind))
     procs = max(1, workers) if gridpool.usable(gridpool.start_method(), recipe) else 1
     low_memory = memory_warning(len(data.bars), procs)
@@ -934,7 +1142,7 @@ def optimize(spec: BacktestSpec, space: ParamSpace, *, method: Literal["grid", "
 
         runlog.add(*_t("backtest.log.memory_estimate", mb=memory_estimate_mb(len(data.bars), procs), bars=len(data.bars), procs=procs), level="warn")
     result = search(spec, space, method=method, n_trials=n_trials, objective=objective, evaluate=evaluate, presweep=presweep, fast=fast,
-                    ledger=DbLedger(db), workers=workers, recipe=recipe)
+                    ledger=DbLedger(db), workers=workers, recipe=recipe, presweep_reason=plan.reason)
     result = dataclasses.replace(result, warnings=(*result.warnings, *low_memory))
     version = engine.status().get("engine_version") or "unknown"
     return dataclasses.replace(result, run_id=save(db, spec, result, engine_version=version))

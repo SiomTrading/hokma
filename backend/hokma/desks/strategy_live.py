@@ -103,7 +103,7 @@ def _undo(database: Database, desk_id: int, registry_id: str, account_id: int, b
         attempt("link", unlink)
 
 
-def turn_on(desk_id: Any, registry_id: Any, account_id: Any, *, symbol: Any = None, bar: Any = None, db: Database | None = None) -> dict[str, Any]:
+def turn_on(desk_id: Any, registry_id: Any, account_id: Any, *, symbol: Any = None, bar: Any = None, contracts: Any = None, db: Database | None = None) -> dict[str, Any]:
     """Link (if it was not), bind the account and run, all or nothing. Refuses a version that is not approved and a call without an account."""
     strategy_runs._ids(desk_id, registry_id, account_id)
     database = _db(db)
@@ -124,7 +124,7 @@ def turn_on(desk_id: Any, registry_id: Any, account_id: Any, *, symbol: Any = No
     try:
         if not before["linked"]:
             strategy_links.set_enabled(desk_id, registry_id, True, db=database)
-        out = strategy_runs.turn_on(desk_id, registry_id, account_id, symbol=symbol, bar=bar, db=database)
+        out = strategy_runs.turn_on(desk_id, registry_id, account_id, symbol=symbol, bar=bar, contracts=contracts, db=database)
         if out.get("state") != "running":
             raise strategy_runs._refused("not_running", "the strategy did not start")
     except BaseException:

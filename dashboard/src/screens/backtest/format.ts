@@ -109,6 +109,28 @@ export function splitCode(raw: string): { code: string; arg: string } {
   return at < 0 ? { code: raw.trim(), arg: "" } : { code: raw.slice(0, at).trim(), arg: raw.slice(at + 1).trim() };
 }
 
+/** The warnings of an optimization that have a text of their own on the Optimizer screen (SPEC-051 R22); any other keeps showing its code. */
+export const OPTIMIZER_NOTICE_CODES = ["presweep_not_available", "presweep_top_k", "presweep_disagrees", "two_stage"] as const;
+
+type Translate = (key: string, params?: Record<string, string | number>) => string;
+
+/** The sentence of a notice code in the language of the screen, or null when the code has no text. `presweep_not_available:{reason}` says why, `two_stage:{coarse}/{fine}/{total}` its three numbers and
+ *  `presweep_disagrees:{value}` the correlation. A reason that this screen does not know is shown as it came. */
+export function noticeSentence(t: Translate, raw: string): string | null {
+  const { code, arg } = splitCode(raw);
+  if (!(NOTICE_CODES as readonly string[]).includes(code)) return null;
+  if (code === "two_stage") {
+    const [coarse = "", fine = "", total = ""] = arg.split("/");
+    return t("verdict.notice.two_stage", { coarse, fine, total });
+  }
+  if (code === "presweep_not_available" && arg !== "") {
+    const key = `verdict.notice.presweep_reason.${arg}`;
+    const known = t(key);
+    return t("verdict.notice.presweep_not_available_because", { reason: known === key ? arg : known });
+  }
+  return t(`verdict.notice.${code}`, { n: arg, part: arg, param: arg, value: arg });
+}
+
 export const NOTICE_CODES = [
   "many_trials",
   "trials_below_columns",
@@ -123,6 +145,8 @@ export const NOTICE_CODES = [
   "edge_of_space",
   "presweep_not_available",
   "presweep_top_k",
+  "presweep_disagrees",
+  "two_stage",
   "constraint_rejections",
   "failed_trials",
   "no_valid_trial",

@@ -13,7 +13,8 @@ const DESK = { id: 3, name: "Opciones" } as unknown as DeskSummary;
 
 const EMPTY: RulesView = {
   desk_id: 3, line: "SWO", legacy: false, fixed: ["contract", "monitor", "premium_selling", "broker_rules"], active: [], proposed: [],
-  catalog: [{ id: "size_premium", unit: "usd", lines: ["SWO"] }, { id: "daily_loss", unit: "usd", lines: null }, { id: "events", unit: "minutes", lines: null }],
+  catalog: [{ id: "size_premium", unit: "usd", lines: ["SWO"] }, { id: "daily_loss", unit: "usd", lines: null }, { id: "events", unit: "minutes", lines: null },
+    { id: "no_trade_days", unit: "days", lines: null }],
   suggested: [{ id: "s_size_premium", kind: "control", control_id: "size_premium", value: 500, unit: "usd" }, { id: "s_i1", kind: "instruction" }],
   assets: [], assets_on: false,
 };
@@ -28,7 +29,7 @@ function server(initial: RulesView) {
     if (method === "POST" && url === "/api/desks/3/rules") {
       state = { ...state, active: [...state.active, body.kind === "instruction"
         ? { id: "i1", kind: "instruction", text: body.text, source: body.source, on: true }
-        : { id: body.control_id, kind: "control", control_id: body.control_id, value: body.value, unit: "usd", source: body.source, on: true }] };
+        : { id: body.control_id, kind: "control", control_id: body.control_id, value: body.value, unit: body.control_id === "no_trade_days" ? "days" : "usd", source: body.source, on: true }] };
     }
     if (method === "DELETE") state = { ...state, active: [] };
     if (url.endsWith("/approve")) state = { ...state, proposed: [], active: [{ id: "i9", kind: "instruction", text: "Cerrar antes de resultados", source: "chat", on: true }] };
@@ -180,6 +181,33 @@ describe("Rules tab (SPEC-025)", () => {
     await userEvent.click(within(block).getByRole("button", { name: t("desks.rules.closed.lift.confirm") }));
     await waitFor(() => expect(calls.some((c) => c.url === "/api/accounts/7/day-close/lift" && c.method === "POST")).toBe(true));
     expect(calls.find((c) => c.url.endsWith("/lift"))?.body).toEqual({ confirm: true });
+  });
+
+  it("adds the days without entries with seven boxes, no mode to answer, and shows them in week order (SPEC-051 R33)", async () => {
+    const calls = server(EMPTY);
+    await open();
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: t("desks.rules.add.pick") }), "no_trade_days");
+    expect(screen.queryByRole("combobox", { name: t("desks.rules.mode.ask") })).not.toBeInTheDocument();       // always a restriction: nothing to ask
+    expect(screen.queryByRole("textbox", { name: t("desks.rules.add.value") })).not.toBeInTheDocument();
+    const add = screen.getByRole("button", { name: t("desks.rules.add.control") });
+    expect(add).toBeDisabled();                                                                                // at least one day
+    const group = screen.getByRole("group", { name: t("desks.rules.days.ask") });
+    expect(within(group).getAllByRole("checkbox")).toHaveLength(7);
+    await userEvent.click(within(group).getByRole("checkbox", { name: t("desks.rules.day.fri") }));
+    await userEvent.click(within(group).getByRole("checkbox", { name: t("desks.rules.day.mon") }));
+    expect(add).toBeEnabled();
+    await userEvent.click(add);
+    await waitFor(() => expect(calls.some((c) => c.method === "POST")).toBe(true));
+    expect(calls.find((c) => c.method === "POST")?.body).toMatchObject({ kind: "control", control_id: "no_trade_days", value: ["mon", "fri"], source: "hand", mode: "restriction" });
+    const active = screen.getByRole("region", { name: t("desks.rules.active.title") });
+    await within(active).findByText(/lunes, viernes/);
+    expect(active).toHaveTextContent(`${t("desks.rules.c.no_trade_days")} lunes, viernes ${t("desks.rules.u.days")}`);
+  });
+
+  it("shows a proposal of days with the saved days", async () => {
+    server({ ...EMPTY, proposed: [{ id: "p3", kind: "control", control_id: "no_trade_days", value: ["fri"], unit: "days", loosens: false, current: null, text: "x" }] });
+    await open();
+    expect(screen.getByRole("region", { name: t("desks.rules.proposed.title") })).toHaveTextContent("viernes");
   });
 
   it("says so when the rules cannot be read", async () => {

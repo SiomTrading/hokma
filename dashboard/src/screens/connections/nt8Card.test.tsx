@@ -145,6 +145,22 @@ describe("SPEC-041: SiomTrading Futures card (via NinjaTrader 8)", () => {
     expect(screen.getByTestId("nt8-card")).toHaveAttribute("data-nt8", "linked");
   });
 
+  it("an AddOn that is connected shows Conectado in the pill even when the membership is not active; the activation line says why", async () => {
+    status = {
+      ...status,
+      membership: "no_session",
+      addon: { connected: true, version: "2.0.0", outdated: false },
+      teams: [team({ connected: true, ip: "127.0.0.1", version: "2.0.0", accounts: 2 })],
+      accounts: 2,
+    };
+    renderWithApp(<Nt8Card />);
+    expect(await screen.findByTestId("nt8-connection")).toHaveTextContent("NinjaTrader conectado · 2 cuentas");
+    expect(screen.getByTestId("nt8-state")).toHaveTextContent(t("connections.state.connected"));
+    expect(screen.getByTestId("nt8-state")).not.toHaveTextContent(t("connections.state.notConnected"));
+    expect(screen.getByTestId("nt8-card")).toHaveAttribute("data-nt8", "linked");
+    expect(screen.getByTestId("nt8-activation")).toHaveTextContent("Inicia sesión en SiomTrading");
+  });
+
   it("two computers connected at once: the line sums their accounts and each one is in the list with its own state", async () => {
     status = {
       ...status,
@@ -198,7 +214,15 @@ describe("SPEC-041: SiomTrading Futures card (via NinjaTrader 8)", () => {
     status = { ...status, membership: "blocked", addon: { connected: true, version: "0.9.0", outdated: true } };
     renderWithApp(<Nt8Card />);
     expect(await screen.findByTestId("nt8-activation")).toHaveTextContent("Actualiza el AddOn");
-    expect(screen.getByTestId("nt8-card")).toHaveAttribute("data-nt8", "off");
+    expect(screen.getByTestId("nt8-card")).toHaveAttribute("data-nt8", "linked");
+  });
+
+  it("a connected AddOn that is out of date keeps the pill on Conectado and says to update it", async () => {
+    status = { ...status, membership: "active", activation_expires_at: "2026-12-13T12:00:00Z", addon: { connected: true, version: "0.9.0", outdated: true } };
+    renderWithApp(<Nt8Card />);
+    expect(await screen.findByTestId("nt8-activation")).toHaveTextContent("Actualiza el AddOn");
+    expect(screen.getByTestId("nt8-card")).toHaveAttribute("data-nt8", "linked");
+    expect(screen.getByTestId("nt8-state")).toHaveTextContent("Conectado");
   });
 
   it("does not warn about the operating system: Hokma may run on a Mac and NinjaTrader on another PC", async () => {

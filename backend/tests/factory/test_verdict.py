@@ -18,7 +18,6 @@ from hokma.backtest import optimize, surface, trials
 from hokma.backtest.optimize import Axis, ParamSpace
 from hokma.factory import audit
 from hokma.factory import evidence_bridge as eb
-from hokma.factory import questions as qs
 from hokma.factory import spec as factory_spec
 from hokma.factory import thresholds as th
 from hokma.factory import verdict
@@ -89,7 +88,7 @@ def live(v):
 
 # ---- OPT-12: evaluate ---------------------------------------------------------------------------------------------------------------------
 
-def test_evaluate_saves_one_row_that_joins_the_audit_with_the_limits_the_answers_and_the_saved_runs(world, evaluated):
+def test_evaluate_saves_one_row_that_joins_the_audit_with_the_limits_what_the_system_reads_and_the_saved_runs(world, evaluated):
     v, inputs = evaluated, world.inputs()
     assert (v.strategy_id, v.strategy_version, v.line, v.cause, v.parent_id, v.actor) == ("cross", 1, "DT", "evaluate", None, "owner")
     assert (v.run_id, v.walkforward_id, v.optimize_id, v.montecarlo_id) == (inputs.run_id, inputs.walkforward_id, inputs.optimize_id, None)
@@ -99,17 +98,20 @@ def test_evaluate_saves_one_row_that_joins_the_audit_with_the_limits_the_answers
     row = stored(world, v.id)
     assert row["thresholds_id"] == v.thresholds.id and row["audit_verdict"] == v.audit_verdict and row["verdict"] == v.verdict
     assert audit.AuditEvidence(**{k: (tuple(x) if k == "edge_of_space" and x is not None else x) for k, x in json.loads(row["evidence_json"]).items()}).n_trials >= 9
-    assert "monte_carlo_missing" in v.notes and [q.key for q in v.questions] == [q.key for q in qs.QUESTIONS]
+    assert "monte_carlo_missing" in v.notes and "open_questions" not in v.to_dict() and not hasattr(v, "questions")
+    assert json.loads(row["answer_ids_json"]) == [] and "questions" not in json.loads(row["report_json"])["context"]
 
 
 def test_the_checks_that_do_not_apply_come_out_as_exclusions_of_the_system_with_their_reason(world, evaluated):
     by_key = {e.key: e for e in evaluated.excluded}
     assert (by_key["survivorship_free"].reason, by_key["survivorship_free"].by) == ("not_applicable:single_instrument", "system")
+    for key in ("holdout_untouched", "capacity"):                                                              # nothing in the system says it: the check leaves the verdict
+        assert (by_key[key].reason, by_key[key].by) == ("not_evaluated:no_source", "system") and checks(evaluated)[key].status == "unknown"
     assert "financing_and_borrow" not in by_key and checks(evaluated)["financing_and_borrow"].status == "na"      # the audit itself says it does not apply
     assert checks(evaluated)["survivorship_free"].status == "unknown"                                          # the audit is not changed: the verdict leaves it out
     with pytest.raises(VerdictError) as caught:
         verdict.include(evaluated.id, ["survivorship_free"], actor="owner", db=world.db)
-    assert caught.value.code == "bad_input" and "answer" in str(caught.value)
+    assert caught.value.code == "bad_input" and "system" in str(caught.value)
 
 
 def test_the_same_saved_facts_give_the_same_input_hash_the_same_verdict_and_no_new_trial(world, evaluated):
@@ -123,7 +125,7 @@ def test_the_same_saved_facts_give_the_same_input_hash_the_same_verdict_and_no_n
     assert len(stored(world, first.id)["inputs_hash"]) == 64
 
 
-def test_evaluate_inherits_the_exclusions_in_force_and_makes_the_ones_of_the_answers_again(world, short):
+def test_evaluate_inherits_the_exclusions_in_force_and_makes_the_ones_of_the_system_again(world, short):
     reds = [i.key for i in short.report.items if i.status == "fail" and i.key not in out(short)]
     assert reds
     child = verdict.exclude(short.id, reds[:1], reason="not for this strategy", actor="owner", db=world.db)
@@ -138,7 +140,7 @@ def test_evaluate_inherits_the_exclusions_in_force_and_makes_the_ones_of_the_ans
 def test_without_a_walk_forward_the_verdict_asks_for_evidence_and_says_why(world, short):
     assert checks(short)["validation_scheme"].status == "unknown" and "no_walk_forward" in short.notes and short.ideal.reason == "no_optimization"
     assert short.ideal.status == "not_found" and short.ideal.params is None
-    assert {s.action for s in short.suggestions} >= {"run_walk_forward", "answer_question"}
+    assert "run_walk_forward" in {s.action for s in short.suggestions} and "answer_question" not in verdict.ACTIONS
 
 
 def test_evaluate_refuses_what_it_cannot_judge_with_the_code_of_its_module(world):
@@ -208,29 +210,29 @@ def expected_sentences(v, language):
         first = cat["verdict.sentence.go"].format(n=len([i for i in live_items if i.status != "na"]))
     else:
         name = cat["verdict.check." + kind[0].key]
-        asked = sum(1 for q in v.questions if q.status == "ask" and verdict.CHECK_OF_QUESTION[q.key] not in out(v))
         if v.verdict == "needs_evidence":
-            first = cat["verdict.sentence.needs_evidence"].format(q=asked, k=len(kind)) if asked else cat["verdict.sentence.needs_evidence_other"].format(k=len(kind), name=name)
+            first = cat["verdict.sentence.needs_evidence"].format(k=len(kind), name=name)
         else:
             first = cat[f"verdict.sentence.{v.verdict}"].format(k=len(kind), name=name)
     ordered = sorted((s for s in v.suggestions if s.key not in out(v)), key=lambda s: (verdict.SEVERITY.index(s.status), s.check))
     if v.verdict == "go" or not ordered:
         third = cat["verdict.sentence.next_go"]
-    elif ordered[0].action == "answer_question":
-        third = cat["verdict.sentence.next_answer"]
     else:
         third = cat["verdict.sentence.next"].format(text=verdict.render_suggestion(ordered[0], language))
     return first, third
 
 
-def test_each_of_the_four_verdicts_gives_its_three_sentences_in_both_languages(world, evaluated):
+def test_each_of_the_four_verdicts_gives_its_three_sentences_in_both_languages(world, evaluated, short):
     def statuses(v, status):
         return [i.key for i in v.report.items if i.status == status and i.key not in out(v)]
 
     chain = [evaluated]
-    for status in ("fail", "unknown", "warn"):
-        assert statuses(chain[-1], status), status                                                              # the premise: this run has all three
+    for status in ("fail", "warn"):
+        assert statuses(chain[-1], status), status                                                              # the premise: this run has both
         chain.append(verdict.exclude(chain[-1].id, statuses(chain[-1], status), reason=None, actor="owner", db=world.db))
+    assert statuses(evaluated, "unknown") == []                                                                 # nothing waits for the owner: the unknown ones left the verdict
+    assert statuses(short, "unknown"), "the run without a walk forward lacks real evidence"
+    chain.insert(1, verdict.exclude(short.id, statuses(short, "fail"), reason=None, actor="owner", db=world.db))
     assert [v.verdict for v in chain] == ["no_go", "needs_evidence", "review", "go"]
     for v in chain:
         for language in ("es", "en"):
@@ -243,7 +245,6 @@ def test_each_of_the_four_verdicts_gives_its_three_sentences_in_both_languages(w
                 assert sentence and "{" not in sentence and not sentence.startswith("verdict.") and chr(0x2014) not in sentence
         assert v.to_dict(language="es")["sentences"] != v.to_dict(language="en")["sentences"]
     assert len({s for v in chain for s in v.to_dict(language="en")["sentences"][:1]}) == 4                      # one different first sentence for each verdict
-    assert chain[1].to_dict(language="en")["sentences"][2] == i18n.catalog("en")["verdict.sentence.next_answer"]
 
 
 def test_recompute_with_new_limits_audits_again_over_the_saved_evidence_and_runs_nothing(world, evaluated):
@@ -251,12 +252,12 @@ def test_recompute_with_new_limits_audits_again_over_the_saved_evidence_and_runs
     new = th.save("DT", {**world.thresholds.values, "pbo_reject": 0.9}, reason="a wider limit", actor="owner", db=world.db)
     try:
         before = counts(world)
-        child = verdict.recompute(evaluated.id, cause="thresholds", actor="owner", services=world.services)
+        child = verdict.recompute(evaluated.id, actor="owner", services=world.services)
         assert counts(world) == before                                                                          # the spread did not change: the neighbors are read, not run
         assert (child.cause, child.parent_id, child.thresholds.id) == ("thresholds", evaluated.id, new.id) and child.thresholds.version == new.version
         assert checks(child)["pbo"].status == "warn" and child.audit_verdict == child.report.verdict and child.verdict == audit.verdict_for(live(child))
         assert child.report != evaluated.report and child.excluded == evaluated.excluded
-        assert verdict.recompute(child.id, cause="thresholds", actor="owner", services=world.services).id == child.id      # nothing changed: the same verdict
+        assert verdict.recompute(child.id, actor="owner", services=world.services).id == child.id      # nothing changed: the same verdict
     finally:
         th.restore("DT", world.thresholds.id, actor="owner", db=world.db)
 
@@ -267,7 +268,7 @@ def test_a_new_neighbor_spread_runs_the_neighbors_that_the_ledger_does_not_have(
     th.save("DT", {**world.thresholds.values, "neighbor_spread": 0.2}, reason="wider neighbors", actor="owner", db=world.db)
     try:
         before = trials.count("cross", db=world.db)
-        child = verdict.recompute(evaluated.id, cause="thresholds", actor="owner", services=world.services)
+        child = verdict.recompute(evaluated.id, actor="owner", services=world.services)
         assert trials.count("cross", db=world.db) - before >= len(new_points)
         evidence = json.loads(stored(world, child.id)["evidence_json"])
         assert set(evidence["neighbor_sharpes"]) == {n.label for n in audit.parameter_neighbors({"fast": 5, "slow": 20}, 0.2)}
@@ -278,29 +279,22 @@ def test_a_new_neighbor_spread_runs_the_neighbors_that_the_ledger_does_not_have(
         th.restore("DT", world.thresholds.id, actor="owner", db=world.db)
 
 
-def test_recompute_with_new_answers_changes_what_depends_on_them_and_runs_nothing(world, evaluated):
-    assert checks(evaluated)["holdout_untouched"].status == "unknown" and checks(evaluated)["capacity"].status == "unknown"
-    qs.answer("cross", 1, "holdout_untouched", "no", note="used it twice", actor="owner", db=world.db)
-    qs.answer("cross", 1, "capacity_checked", "na", note=None, actor="owner", db=world.db)
-    before = counts(world)
-    child = verdict.recompute(evaluated.id, cause="answers", actor="owner", services=world.services)
-    assert counts(world) == before and (child.cause, child.parent_id) == ("answers", evaluated.id)
-    assert checks(child)["holdout_untouched"].status == "fail" and checks(child)["capacity"].status == "unknown"
-    left_out = {e.key: e for e in child.excluded}["capacity"]
-    assert (left_out.reason, left_out.by) == ("owner_said_na", "system")                                       # the audit says unknown; the verdict leaves it out
-    assert len(json.loads(stored(world, child.id)["answer_ids_json"])) == 2
-    assert {q.key: q.answer for q in child.questions if q.status == "answered"} == {"holdout_untouched": "no", "capacity_checked": "na"}
-    assert "reserve_holdout" in {s.action for s in child.suggestions} and "capacity" not in {s.key for s in child.suggestions}
-    assert verdict.recompute(child.id, cause="answers", actor="owner", services=world.services).id == child.id
-    with pytest.raises(VerdictError) as caught:
-        verdict.recompute(child.id, cause="exclude", actor="owner", services=world.services)
-    assert caught.value.code == "bad_input"
+def test_no_check_waits_for_an_answer_of_the_owner_and_what_the_system_cannot_read_never_holds_the_verdict(world, evaluated, short):
+    needs_a_fact = (1, 2, 3, 5, 7, 8, 11, 12, 14)
+    for v in (evaluated, short):
+        by_number = {i.number: i for i in v.report.items}
+        for number in needs_a_fact:
+            item = by_number[number]
+            assert item.status in ("pass", "unknown", "na")                                                       # the system never says fail for a fact it did not read
+            assert item.status != "unknown" or item.key in out(v)                                                 # an unknown one is out of the verdict, so it cannot hold it
+        assert "needs_evidence" != audit.verdict_for(i.status for i in v.report.items if i.key not in out(v) and i.number in needs_a_fact)
+    with pytest.raises(TypeError):
+        verdict.recompute(evaluated.id, cause="answers", actor="owner", services=world.services)                # there is no recompute by answers
 
 
 # ---- OPT-14: the sentences and the table of section 8 -------------------------------------------------------------------------------------
 
 TABLE = [  # (check, status, the note that its rule writes, the changes that section 8 gives)
-    *[(n, "unknown", "no evidence was given", {"answer_question"}) for n in (1, 2, 3, 5, 7, 8, 11, 12, 14)],
     (1, "fail", "later revisions are in the data", {"use_point_in_time_data"}),
     (2, "fail", "survivors only", {"include_delisted"}),
     (3, "fail", "corporate actions not applied", {"apply_corporate_actions"}),
@@ -335,7 +329,7 @@ TABLE = [  # (check, status, the note that its rule writes, the changes that sec
     (23, "fail", "the cost split lacks swap", {"split_costs"}),
     (24, "unknown", "the stats hold no drawdown block", {"report_drawdown"}),
 ]
-NOT_IN_THE_TABLE = [(19, "pass"), (20, "pass"), (10, "pass"), (22, "pass"), (1, "na"), (15, "warn"), (24, "fail"), (13, "unknown"), (21, "unknown")]
+NOT_IN_THE_TABLE = [*[(n, "unknown") for n in (1, 2, 3, 5, 7, 8, 11, 12, 14)], (19, "pass"), (20, "pass"), (10, "pass"), (22, "pass"), (1, "na"), (15, "warn"), (24, "fail"), (13, "unknown"), (21, "unknown")]
 
 
 def report_of(number, status, note):
@@ -365,8 +359,8 @@ def test_a_status_that_the_table_does_not_name_gives_no_change(number, status):
     assert verdict.build_suggestions(report_of(number, status, "x"), audit.AuditEvidence(), {"pbo_reject": 0.5, "pbo_warn": 0.2}, NO_IDEAL, None) == []
 
 
-def test_the_table_has_the_28_codes_of_section_8_and_each_has_its_text_in_both_catalogs():
-    assert set(verdict.ACTIONS) == set().union(*(a for *_x, a in TABLE)) and len(verdict.ACTIONS) == 28
+def test_the_table_has_the_27_codes_of_section_8_and_each_has_its_text_in_both_catalogs():
+    assert set(verdict.ACTIONS) == set().union(*(a for *_x, a in TABLE)) and len(verdict.ACTIONS) == 27
     for language in ("es", "en"):
         catalog = i18n.catalog(language)
         for action in verdict.ACTIONS:
@@ -374,8 +368,6 @@ def test_the_table_has_the_28_codes_of_section_8_and_each_has_its_text_in_both_c
         assert catalog["verdict.action.seek_plateau_no_ideal"]
         for key in (c.key for c in audit.CHECKLIST):
             assert catalog[f"verdict.check.{key}"]
-        for question in qs.QUESTIONS:
-            assert catalog[f"verdict.question.{question.key}"]
     es, en = i18n.catalog("es"), i18n.catalog("en")
     placeholder = re.compile(r"\{([a-z_0-9]+)\}")
     mine = [k for k in en if k.startswith("verdict.")]
@@ -398,8 +390,6 @@ def test_the_text_of_a_change_names_its_numbers_and_the_ideal_when_there_is_one(
     assert "fast=12, slow=160" in verdict.render_suggestion(plateau, "en")
     alone = verdict.build_suggestions(report_of(20, "fail", "fragile"), evidence, values, NO_IDEAL, None)[0]
     assert alone.message == "verdict.action.seek_plateau_no_ideal" and "{" not in verdict.render_suggestion(alone, "es")
-    ask = verdict.build_suggestions(report_of(2, "unknown", "no evidence was given"), evidence, values, NO_IDEAL, None)[0]
-    assert ask.params == {"question": "survivorship_free"} and i18n.catalog("en")["verdict.question.survivorship_free"] in verdict.render_suggestion(ask, "en")
 
 
 def test_the_notes_of_the_real_rules_carry_the_codes_that_the_table_reads(world, evaluated):
@@ -430,13 +420,13 @@ def test_the_suggestions_that_the_owner_took_out_do_not_come_back_until_the_chec
 def test_the_dictionary_of_the_contract_has_every_field_of_section_9_2(world, evaluated):
     body = evaluated.to_dict()
     assert set(body) == {"verdict_id", "strategy_id", "strategy_version", "line", "verdict", "audit_verdict", "advisory", "sentences", "checks", "excluded",
-                         "open_questions", "suggestions", "ideal", "thresholds", "runs", "notes", "created_at"}
+                         "suggestions", "ideal", "thresholds", "runs", "notes", "created_at"}
     assert body["advisory"] is True and body["thresholds"] == {"line": "DT", "version": evaluated.thresholds.version} and len(body["checks"]) == 24
     assert body["runs"] == {"run": evaluated.run_id, "walkforward": evaluated.walkforward_id, "optimize": evaluated.optimize_id, "montecarlo": None}
     assert set(body["checks"][0]) == {"number", "key", "phase", "status", "note", "excluded"} and body["checks"][18]["phase"] == "overfitting"
     assert set(body["ideal"]) == {"status", "params", "plateau_size", "run_id", "reason"} and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", body["created_at"])
     assert all(set(s) == {"check", "key", "status", "action", "text", "params"} and s["action"] in verdict.ACTIONS for s in body["suggestions"])
-    assert all(set(q) == {"key", "scope", "subject"} for q in body["open_questions"]) and {e["key"] for e in body["excluded"]} == out(evaluated)
+    assert {e["key"] for e in body["excluded"]} == out(evaluated)
     assert evaluated.to_dict(language="fr")["sentences"] == body["sentences"]                                   # an unknown language is English
     assert json.loads(json.dumps(body)) == body
 

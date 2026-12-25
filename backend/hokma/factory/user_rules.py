@@ -46,11 +46,11 @@ from hokma.desks.core.hashing import content_hash
 from hokma.desks.trading import sizing
 from hokma.factory import strategy_replay, user_api
 from hokma.factory.indicator_library import LIBRARY
-from hokma.factory.orders import ATR, Pct, Price, Ticks, buy, protective_price, reduce_intent, sell
+from hokma.factory.orders import ATR, Pct, Price, Ticks, Usd, buy, protective_price, reduce_intent, sell
 from hokma.factory.params import Param, ParamSchema
 from hokma.factory.parts import SIZERS, Env, build_part
 from hokma.factory.registry import Entry, Registry
-from hokma.factory.strategy import BadStrategy, BarContext, InitContext, NoEntry, apply_requests
+from hokma.factory.strategy import USD_NEEDS_SIZER, BadStrategy, BarContext, InitContext, NoEntry, apply_requests, contracts_of
 from hokma.factory.strategy import IndicatorRequest as RealRequest
 from hokma.factory.usercode import static_check
 from hokma.sources.ingest import SourceError
@@ -369,10 +369,11 @@ def _read_draft(bank_id: int, bank_slug: str, version: int) -> tuple[str, str]:
 
 
 def save_code(*, rule_id: int, caller: str, dry_run: bool = False, origin: tuple[int | None, str | None] = (None, None), db: Database | None = None,
-              check: Callable[..., dict[str, Any]] | None = None, version: int | None = None) -> dict[str, Any]:
+              check: Callable[..., dict[str, Any]] | None = None, version: int | None = None, default_symbol: Any = None, default_contracts: Any = None) -> dict[str, Any]:
     """Gate 1 and the checks. The code is saved only when a current requirement exists and every check is green; otherwise the answer is the output of the
     checks and nothing is stored. With dry_run the checks run on the draft and nothing is stored either way."""
     who = require_role(caller, CODER, "saving code")
+    symbol, contracts = check_defaults(default_symbol, default_contracts)
     runner = check or run_rule_check
     database = _db(db)
     with database.read() as u:
@@ -395,6 +396,7 @@ def save_code(*, rule_id: int, caller: str, dry_run: bool = False, origin: tuple
     strategy_text, test_text = _read_draft(bank_ref, bank_slug, wanted)
     findings = [{"file": STRATEGY_FILE, **f.to_data()} for f in static_check.check(strategy_text, kind="strategy").findings]
     findings += [{"file": TEST_FILE, **f.to_data()} for f in static_check.check(test_text, kind="test").findings]
+    findings += [{"file": STRATEGY_FILE, **f.to_data()} for f in static_check.size_findings(strategy_text)]      # a new version fixes neither the contracts nor the value of a point (SPEC-050 R8)
     head = strategy_text.lstrip()[:400]
     if code_of(bank_ref) not in head or f"v{wanted}" not in head:
         findings.append({"file": STRATEGY_FILE, "line": 1, "col": 0, "rule": "contract", "message": f"strategy.py starts with a docstring that names the code {code_of(bank_ref)}, the version v{wanted} and the path of the spec"})
@@ -427,7 +429,7 @@ def save_code(*, rule_id: int, caller: str, dry_run: bool = False, origin: tuple
                     "code_bytes": len(strategy_text.encode("utf-8")), "code_text": strategy_text,
                     "cases_json": json.dumps({"test_file": test_text, "test_sha256": hashlib.sha256(test_text.encode("utf-8")).hexdigest()}),
                     "manifest_json": json.dumps(report["manifest"], sort_keys=True), "check_json": "[]", "test_json": json.dumps({k: v for k, v in report.items() if k != "output"}, sort_keys=True),
-                    "status": "draft", "brief_id": int(brief["id"]), "created_by": who,
+                    "status": "draft", "brief_id": int(brief["id"]), "created_by": who, "default_symbol": symbol, "default_contracts": contracts,
                     "origin_desk_id": rule["origin_desk_id"] if rule["origin_desk_id"] is not None else origin[0],
                     "origin_desk_name": rule["origin_desk_name"] if rule["origin_desk_name"] is not None else origin[1]})
                 _event(s, version_id, None, "draft", f"saved with {len(report['tests'])} tests, all green", who)
@@ -438,6 +440,51 @@ def save_code(*, rule_id: int, caller: str, dry_run: bool = False, origin: tuple
         except IntegrityViolation:
             _discard(folder)                                         # another save took the number: try again with the next one
     raise UserRuleError("blocked", "the version could not be saved: try again")
+
+
+def check_defaults(default_symbol: Any, default_contracts: Any) -> tuple[str | None, int | None]:
+    """The symbol and the contracts a version is turned on with (SPEC-050 R9): a root of futures that Hokma lists and a whole number from 1. Both or none."""
+    if default_symbol is None and default_contracts is None:
+        return None, None
+    if default_symbol is None or default_contracts is None:
+        raise UserRuleError("bad_input", "give default_symbol and default_contracts together")
+    from hokma.contracts import expiry
+
+    symbol = str(default_symbol).strip().upper()
+    try:
+        expiry.root_info(symbol)
+    except Exception:                                              # noqa: BLE001  (NoContract: a root the table of futures does not carry)
+        raise UserRuleError("bad_input", f"default_symbol {str(default_symbol)[:20]!r} is not a futures root of Hokma (such as MNQ, NQ, ES or MES)") from None
+    if isinstance(default_contracts, bool) or not isinstance(default_contracts, int) or not 1 <= default_contracts <= sizing.HARD_MAX_CONTRACTS:
+        raise UserRuleError("bad_input", f"default_contracts is a whole number from 1 to {sizing.HARD_MAX_CONTRACTS}")
+    return symbol, default_contracts
+
+
+def version_defaults(registry_id: str, *, db: Database | None = None) -> dict[str, Any]:
+    """The symbol and contracts a version is turned on with and whether its code fixes them (`default_symbol`, `default_contracts` and `fixed_size_in_code`). A registry id that is not
+    a generated strategy (a strategy of the library) has no row: the three are empty and nothing is fixed."""
+    with _db(db).read() as u:
+        row = u.session.one("SELECT default_symbol, default_contracts, fixed_size_in_code FROM user_rule_versions WHERE registry_id = :r", {"r": registry_id})
+    if row is None:
+        return {"default_symbol": None, "default_contracts": None, "fixed_size_in_code": False}
+    return {"default_symbol": row["default_symbol"], "default_contracts": row["default_contracts"], "fixed_size_in_code": bool(row["fixed_size_in_code"])}
+
+
+FIXED_SIZER = "fixed_contracts"
+
+
+def check_fixed_size(registry_id: str, symbol: str | None, contracts: int | None, sizer: str | None = FIXED_SIZER, *, db: Database | None = None) -> None:
+    """SPEC-050 R25: a version that fixes its contracts or the value of a point in its code runs only with its own symbol and contracts. Anything else is refused with
+    `fixed_size_version`, so a version tested with 4 contracts of MNQ never runs with 1 of NQ. The sizer must be `fixed_contracts` too: `sizer_n` means contracts only under that sizer."""
+    found = version_defaults(registry_id, db=db)
+    if not found["fixed_size_in_code"]:
+        return
+    own_symbol, own_contracts = found["default_symbol"], found["default_contracts"]
+    fixes = f"this version fixes {own_contracts} contracts of {own_symbol or 'an unknown symbol'} in its code"
+    if (symbol or "").upper() != (own_symbol or "") or contracts != own_contracts:
+        raise UserRuleError("blocked", f"fixed_size_version: {fixes}; create the next version with the creator to choose the size")
+    if sizer != FIXED_SIZER:                                                                   # the same number under another sizer (risk, volatility) is another size
+        raise UserRuleError("blocked", f"fixed_size_version: {fixes} and runs only with the sizer {FIXED_SIZER}; create the next version with the creator to choose the size")
 
 
 def versions_row(bank_id: int, bank_slug: str, version: int, sha: str, *, author: str, reviewer: str, verdict: str) -> None:
@@ -881,8 +928,8 @@ class UserStrategy:
             self._sizer = build_part(SIZERS, "sizer", kind, params, Env(self._sheet, "DT", self._levels))
         return self._sizer
 
-    def _unit(self, unit: Any, kind: str, side: str, ctx: BarContext, entry: Decimal) -> Price:
-        real = {"price": Price, "ticks": Ticks, "atr": ATR, "pct": Pct}[unit.TYPE](Decimal(repr(float(unit.value))))
+    def _unit(self, unit: Any, kind: str, side: str, ctx: BarContext, entry: Decimal, qty: Decimal | None = None) -> Price:
+        real = {"price": Price, "ticks": Ticks, "atr": ATR, "pct": Pct, "usd": Usd}[unit.TYPE](Decimal(repr(float(unit.value))))
         atr = None
         if isinstance(real, ATR):
             if self._atr is None:
@@ -891,7 +938,7 @@ class UserStrategy:
             if not np.isfinite(value) or value <= 0:
                 raise NoEntry("the ATR is not available yet or is zero")
             atr = Decimal(repr(value))
-        return Price(protective_price(real, side=side, kind=kind, entry=entry, sheet=self._sheet, atr=atr))
+        return Price(protective_price(real, side=side, kind=kind, entry=entry, sheet=self._sheet, atr=atr, qty=qty))
 
     def on_bar(self, ctx: BarContext) -> tuple[Any, ...]:
         series = {name: np.asarray(ctx.series(name)) for name in self._names}
@@ -914,12 +961,21 @@ class UserStrategy:
         try:
             sizer = self._sizer_for(ctx)
             entry = Decimal(repr(float(ctx.series("close").last)))
-            stop = None if decision.stop is None else self._unit(decision.stop, "sl", side, ctx, entry)
-            target = None if decision.target is None else self._unit(decision.target, "tp", side, ctx, entry)
+            in_usd = [u for u in (decision.stop, decision.target) if u is not None and u.TYPE == "usd"]
+            if in_usd and decision.stop is not None and decision.stop.TYPE == "usd" and self.values.get("sizer", "fixed_contracts") == "fixed_risk":
+                raise BadStrategy(USD_NEEDS_SIZER)
+            stop = None if decision.stop is None or decision.stop.TYPE == "usd" else self._unit(decision.stop, "sl", side, ctx, entry)
+            target = None if decision.target is None or decision.target.TYPE == "usd" else self._unit(decision.target, "tp", side, ctx, entry)
             self._levels.stop = stop
             size = sizer.size(signal=SimpleNamespace(value=float(wanted)), ctx=ctx)
             if size is None:
                 return tuple(out)
+            if in_usd:                                       # USD of the position: the sizer gave the contracts first, then the distance in points
+                qty = contracts_of(size)
+                if decision.stop is not None and decision.stop.TYPE == "usd":
+                    stop = self._unit(decision.stop, "sl", side, ctx, entry, qty)
+                if decision.target is not None and decision.target.TYPE == "usd":
+                    target = self._unit(decision.target, "tp", side, ctx, entry, qty)
         except NoEntry:
             return tuple(out)
         make = buy if side == "buy" else sell
