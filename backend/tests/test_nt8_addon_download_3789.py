@@ -95,7 +95,7 @@ def test_known_folder_is_none_outside_windows(monkeypatch):
 def test_the_zip_travels_in_the_package_and_is_the_exported_one():
     assert nt8_addon_file.ASSET.is_file()
     import hashlib
-    assert hashlib.sha256(nt8_addon_file.ASSET.read_bytes()).hexdigest() == "4972934fb10d2073cf6e6bac53d28ef36b8e3662d88810d963b5cb2ea50365dc"
+    assert hashlib.sha256(nt8_addon_file.ASSET.read_bytes()).hexdigest() == "5ed31cb70312fa0c67a48e183e058d228c9644fa951c136d39b8e3ff39e9ce06"
 
 
 @pytest.fixture

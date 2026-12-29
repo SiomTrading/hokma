@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.8.30
+
+- Fixed: The NinjaTrader 8 AddOn is now version 2.2.2: the stop and the target are always placed, even when NinjaTrader is slow to update the position; if the position never shows up, the leftover exits are cancelled; if the broker rejects the stop, the AddOn reacts; no orders are sent to accounts the AddOn is not watching yet; and the "no market data handler to unsubscribe" warning no longer appears when NinjaTrader compiles or closes. Download the new zip from Connections, NinjaTrader 8 and import it again in NinjaTrader (Tools, Import, NinjaScript Add-On).
+
 ## 1.8.29
 
 - Fixed: The NinjaTrader 8 AddOn is now version 2.2.0: the error no longer appears when NinjaTrader is closed, also while the AddOn is syncing data, and the stop is protected after a partial fill. Download the new zip from Connections, NinjaTrader 8 and import it again in NinjaTrader (Tools, Import, NinjaScript Add-On).
