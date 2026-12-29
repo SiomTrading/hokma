@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.8.29
+
+- Fixed: The NinjaTrader 8 AddOn is now version 2.2.0: the error no longer appears when NinjaTrader is closed, also while the AddOn is syncing data, and the stop is protected after a partial fill. Download the new zip from Connections, NinjaTrader 8 and import it again in NinjaTrader (Tools, Import, NinjaScript Add-On).
+
 ## 1.8.28
 
 - New: New tab Registro in the Backtest screen and a log file of its own (<working folder>/logs/optimizer.log, rotated by size, UTF-8, no secrets): the request with its parameters, the source, the contracts joined and the rollovers used, the range asked and the one used, the bars loaded, every combination of a grid with its result, the final summary and every error with its cause and traceback, one line each with the time and the id of the run. The tab has buttons to copy the path and the whole log.
